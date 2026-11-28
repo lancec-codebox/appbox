@@ -54,4 +54,25 @@ public class GpuGateTests
         using (StepDevice.Use("cpu")) Assert.Equal("cpu", StepDevice.Current);
         Assert.Null(StepDevice.Current);
     }
+    [Fact]
+    public async Task A_GPU_phase_orders_the_steps_CPU_first_and_its_sections_take_no_lock()
+    {
+        Assert.Equal(["frames", "sscd", "transcribe", "ocrsubs", "cast", "centers", "thumbs", "sync"],
+            GpuGate.PhaseOrder(["frames", "sscd", "centers", "thumbs", "transcribe", "ocrsubs", "cast", "sync"]));
+        int n = 0; var prev = GpuGate.Unload; GpuGate.Unload = () => n++;
+        try
+        {
+            using (var phase = await GpuGate.PhaseAsync("cuda", default))
+            {
+                Assert.NotNull(phase); GpuGate.SetInPhase(true);
+                var other = GpuGate.SectionAsync("cuda", "sscd", default);   // inside the phase: no wait (the phase holds the lock)
+                Assert.True(other.IsCompleted); (await other)!.Dispose(); Assert.Equal(1, n);   // its models are still released at the section's end
+                Assert.Null(await GpuGate.EnterAsync("cuda", "clip", default));
+                GpuGate.SetInPhase(false);
+            }
+            using var after = await GpuGate.SectionAsync("cuda", "cast", default).WaitAsync(TimeSpan.FromSeconds(5));   // the phase gave the lock back
+            Assert.NotNull(after);
+        }
+        finally { GpuGate.Unload = prev; GpuGate.SetInPhase(false); }
+    }
 }

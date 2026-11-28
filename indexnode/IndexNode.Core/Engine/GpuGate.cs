@@ -19,7 +19,7 @@ public static class GpuGate
     /// <summary>The lock for <paramref name="step"/> on <paramref name="device"/>, or null when the step does not take it (not CUDA, not a GPU step, or the lock is off).</summary>
     public static async Task<IDisposable?> EnterAsync(string? device, string step, CancellationToken ct)
     {
-        if (device != "cuda" || !On || !StepDevice.Capable.Contains(step) || Sectioned.Contains(step)) return null;   // 0.13.98: these take it in sections   // 0.13.96: any GPU-capable step that runs on cuda (precheck and frames too, when set to cuda)
+        if (device != "cuda" || !On || !StepDevice.Capable.Contains(step) || Sectioned.Contains(step) || InPhase) return null;   // 0.13.98: these take it in sections; 0.13.99: a phase holds it   // 0.13.96: any GPU-capable step that runs on cuda (precheck and frames too, when set to cuda)
         var sw = Stopwatch.StartNew();
         await gate.WaitAsync(ct);
         Interlocked.Add(ref WaitedMs, sw.ElapsedMilliseconds);
@@ -51,6 +51,7 @@ public static class GpuGate
     public static async Task<IDisposable?> SectionAsync(string? device, string step, CancellationToken ct)
     {
         if (device != "cuda" || !On) return null;
+        if (InPhase) return new PhaseSection(device, step);   // 0.13.99: the upload's GPU phase holds the lock: only the release at the section's end
         var sw = Stopwatch.StartNew(); await gate.WaitAsync(ct); Waited(step, sw);
         return new Section(device, step);
     }
@@ -58,6 +59,7 @@ public static class GpuGate
     public static IDisposable? SectionSync(string? device, string step, CancellationToken ct)
     {
         if (device != "cuda" || !On) return null;
+        if (InPhase) return new PhaseSection(device, step);
         var sw = Stopwatch.StartNew(); gate.Wait(ct); Waited(step, sw);
         return new Section(device, step);
     }
@@ -68,6 +70,33 @@ public static class GpuGate
     }
     /// <summary>The step loop's release after a whole step: not for sectioned steps (their sections release).</summary>
     public static void AfterWholeStep(string? device, string step, int lanes) { if (!Sectioned.Contains(step)) AfterStep(device, step, lanes); }
+
+    // ------------------------------------------------------------------ 0.13.99: the GPU phase of an upload
+    static readonly AsyncLocal<bool> inPhase = new();
+    /// <summary>True on the flow of an upload whose GPU phase holds the lock.</summary>
+    public static bool InPhase => inPhase.Value;
+    public static bool PhaseOn => Environment.GetEnvironmentVariable("INDEXNODE_GPU_PHASE") != "0";
+    /// <summary>The order of an upload's steps on a CUDA node: the CPU head (frames), the GPU steps back to back, then the CPU tail; anything else keeps its place at the end.</summary>
+    static readonly string[] phaseOrder = ["frames", "sscd", "transcribe", "ocrsubs", "cast", "centers", "thumbs", "dino", "clip", "sync"];
+    public static List<string> PhaseOrder(IEnumerable<string> plan)
+    {
+        var list = plan.ToList();
+        return list.Select((s, i) => (s, i)).OrderBy(x => Array.IndexOf(phaseOrder, x.s) is var k && k >= 0 ? k : phaseOrder.Length + x.i).Select(x => x.s).ToList();
+    }
+    /// <summary>Takes the lock for an upload's GPU phase and marks this flow as in it (the caller ends it with the returned handle, on the same flow).</summary>
+    public static async Task<IDisposable?> PhaseAsync(string? device, CancellationToken ct)
+    {
+        if (device != "cuda" || !On || !PhaseOn) return null;
+        var sw = Stopwatch.StartNew(); await gate.WaitAsync(ct); Waited("gpu phase", sw);
+        return new Held();
+    }
+    public static void SetInPhase(bool v) => inPhase.Value = v;
+
+    sealed class PhaseSection(string device, string step) : IDisposable
+    {
+        int done;
+        public void Dispose() { if (Interlocked.Exchange(ref done, 1) == 0) AfterStep(device, step, 0); }
+    }
 
     sealed class Section(string device, string step) : IDisposable
     {

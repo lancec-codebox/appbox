@@ -573,6 +573,12 @@ public sealed partial class NodeEngine
         }
         var avail = new HashSet<string>(StringComparer.Ordinal);
         JobContext? ctx = null; var ran = new List<string>();
+        // 0.13.99: on a CUDA node, CPU head, then the GPU steps back to back under one lock (the upload's GPU phase), then the CPU tail
+        bool phaseMode = o.Device?.Invoke() == "cuda" && GpuGate.On && GpuGate.PhaseOn;
+        if (phaseMode) plan = GpuGate.PhaseOrder(plan).ToArray();
+        IDisposable? phase = null;
+        try
+        {
         foreach (var step in plan)
         {
             if (token.IsCancellationRequested) return (h.Lost ? Outcome.LeaseLost : Outcome.Released, null, false, ctx);
@@ -583,6 +589,12 @@ public sealed partial class NodeEngine
                 if (avail.Contains(need) || done.Contains(ProducerOf(need) ?? "")) { if (!avail.Contains(need) && !have.Contains(need)) return (Outcome.Permanent, $"invalid: {step} needs {need}, which is missing", false, ctx); continue; }
                 if (have.Contains(need)) { avail.Add(need); continue; }
                 goto notReady;
+            }
+            if (phaseMode)
+            {   // 0.13.99: the phase begins at the first GPU step and ends at the first CPU step after it
+                bool gpuStep = DevOf(step) == "cuda" && GpuGate.Sectioned.Contains(step);
+                if (gpuStep && phase == null) { phase = await GpuGate.PhaseAsync("cuda", token); GpuGate.SetInPhase(phase != null); }
+                else if (!gpuStep && phase != null) { GpuGate.SetInPhase(false); phase.Dispose(); phase = null; }
             }
             w.Run.Info.Stage = step; w.Run.Info.Step = null; RegistryChanged();
             var sj = JobDescriptor.NewStep(step, id); sj.Priority = entry.Priority;
@@ -607,6 +619,8 @@ public sealed partial class NodeEngine
             continue;
             notReady:;
         }
+        }
+        finally { if (phase != null) { GpuGate.SetInPhase(false); phase.Dispose(); } }
         bool complete = StandardSteps.All(done.Contains);
         if (complete)
         {
