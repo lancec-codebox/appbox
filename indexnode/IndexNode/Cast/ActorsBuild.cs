@@ -83,7 +83,7 @@ public static class ActorsBuild
         return picks;
     }
 
-    public static async Task<Drama> LoadDramaAsync(IStore store, Paths paths, string id, Dictionary<string, string> groupOf, Probe? probe, CancellationToken ct, Func<FaceRec, bool>? use = null, bool manual = false)
+    public static async Task<Drama> LoadDramaAsync(IStore store, Paths paths, string id, Dictionary<string, string> groupOf, Probe? probe, CancellationToken ct, Func<FaceRec, bool>? use = null, bool manual = false, Func<List<List<FaceRec>>, Func<FaceRec, int>, Task<List<List<FaceRec>>>>? refine = null)
     {
         var d = new Drama { Id = id, Prod = groupOf.TryGetValue(id, out var g) ? g : id };
         if (!manual && await VideoJson.ReadAsync(store, paths, id, ct) is { } vj && AiHold.Flagged(vj.Root)) { d.Ai = true; d.Skip = "AI"; return d; }   // AI dramas are skipped completely
@@ -93,7 +93,9 @@ public static class ActorsBuild
         d.Faces = CastCandidates.LoadFaces(fj, f16, null, 360, $"{id}/cast/faces.f16"); d.StoredCluster = d.Faces.Select(f => f.Cluster).ToArray();
         var index = d.Faces.Select((f, i) => (f, i)).ToDictionary(x => x.f, x => x.i);
         double thr = fj["threshold"]?.GetValue<double>() ?? CastLogic.BuffaloS.Threshold; int n = 0;
-        foreach (var u in MakeUnits(d.Faces.Where(f => f.Emb.Length > 0 && (use == null || use(f))).ToList(), thr))
+        var made = MakeUnits(d.Faces.Where(f => f.Emb.Length > 0 && (use == null || use(f))).ToList(), thr);
+        if (refine != null) made = await refine(made, f => index[f]);   // 0.13.101: the r50 split of clusters that hold two people (the halves split off come last, so the other units keep their keys)
+        foreach (var u in made)
         {
             var centre = CastLogic.Centroid(u.Select(f => f.Emb)); double child = probe == null ? 0 : u.Average(f => probe.Score(f.Emb));
             if (probe != null && child >= probe.Cut) { d.ChildUnits++; continue; }   // a child unit: left out, with its faces

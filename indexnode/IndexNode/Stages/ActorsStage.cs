@@ -97,11 +97,64 @@ public sealed class ActorsStage(IStore store, ActorsBuild.Probe? probe = null, d
         return map;
     }
 
-    sealed class Built { public string Prod = "", Kind = "new"; public ActorsBuild.Drama D = null!; public List<UnitRec> Units = []; public int Dim, FacesUsed, ChildUnits; }
+    sealed class Built { public string Prod = "", Kind = "new"; public ActorsBuild.Drama D = null!; public List<UnitRec> Units = []; public int Dim, FacesUsed, ChildUnits, Splits; }
+
+    /// <summary>0.13.101 (owner, 2026-11-28: actor 906): a face cluster whose two halves (2-means on the mbf vectors, 20+ faces each) are under this alike in r50 holds two people the small model sees as alike (its split cut is 0.60 in mbf): it is cut in two. The tiebreak cut.</summary>
+    public const double UnitSplitCut = 0.64; public const int SplitRounds = 3, MinHalfVectors = 12;
+    /// <summary>`actors run --rebuild`: this upload's units and r50 vectors are made again even when its files are current (an upload repaired before the r50 split).</summary>
+    public bool Rebuild { get; init; }
+    /// <summary>The r50 split of mixed clusters (off: `--no-unit-split`).</summary>
+    public bool SplitUnits { get; init; } = true;
+
+    /// <summary>The r50 vectors of single faces of ONE upload, each face embedded at most once per job (the split's picks and the units' picks overlap).</summary>
+    sealed class FaceR50(ActorsStage st, ActorsIO io, string id, int threads)
+    {
+        public readonly Dictionary<int, float[]> Vec = new(); public int Dim, NoLandmarks, Embedded; readonly HashSet<int> tried = new();
+        public async Task EnsureAsync(IEnumerable<int> faces, CancellationToken ct)
+        {
+            var need = faces.Where(tried.Add).OrderBy(x => x).ToArray(); if (need.Length == 0) return;
+            if (st.MakeR50 == null) throw new InvalidOperationException("the r50 vectors of the units cannot be computed (no model)");
+            var r = (await CastReembed.RunManyAsync(io.Store, io.Paths, id, [new("w600k_r50", st.MakeR50)], st.Decode, threads, ct, onlyFaces: need))[0];
+            Dim = r.Dim; NoLandmarks += r.NoLandmarks; Embedded += r.Idx!.Length;
+            for (int k = 0; k < r.Idx.Length; k++) { var v = new float[r.Dim]; Buffer.BlockCopy(r.F32, k * r.Dim * 4, v, 0, r.Dim * 4); Vec[r.Idx[k]] = v; }
+        }
+    }
+
+    /// <summary>The r50 split: each cluster of 40+ faces is halved (2-means, mbf); up to 30 faces of each half are embedded with r50; halves under <see cref="UnitSplitCut"/> alike become two units. The larger half keeps the cluster's place, the other goes to the end of the list; both are checked again (at most <see cref="SplitRounds"/> rounds).</summary>
+    async Task<(List<List<FaceRec>> Units, int Splits)> SplitMixedAsync(List<List<FaceRec>> made, Func<FaceRec, int> ix, FaceR50 faces, string id, CancellationToken ct)
+    {
+        var res = made.ToList(); var work = Enumerable.Range(0, res.Count).ToList(); int splits = 0;
+        int[] Pick(List<FaceRec> l) => CastReembed.PickPerGroup(l.Select(f => (I: ix(f), G: 0, T: f.T, Q: f.Quality)), R50Faces);
+        for (int round = 0; round < SplitRounds && work.Count > 0; round++)
+        {
+            var cand = new List<(int At, List<FaceRec> A, List<FaceRec> B, int[] Pa, int[] Pb)>();
+            foreach (var i in work)
+            {
+                var l = res[i]; if (l.Count < 2 * ActorsBuild.SplitHalf || CastRecluster.Bisect(l) is not { } bs) continue;
+                var a = l.Where((f, k) => !bs.Side[k]).ToList(); var b = l.Where((f, k) => bs.Side[k]).ToList(); if (a.Count < ActorsBuild.SplitHalf || b.Count < ActorsBuild.SplitHalf) continue;
+                cand.Add((i, a, b, Pick(a), Pick(b)));
+            }
+            if (cand.Count == 0) break;
+            await faces.EnsureAsync(cand.SelectMany(c => c.Pa.Concat(c.Pb)), ct);
+            var next = new List<int>();
+            foreach (var c in cand)
+            {
+                var va = c.Pa.Where(faces.Vec.ContainsKey).Select(f => faces.Vec[f]).ToList(); var vb = c.Pb.Where(faces.Vec.ContainsKey).Select(f => faces.Vec[f]).ToList();
+                if (va.Count < MinHalfVectors || vb.Count < MinHalfVectors) continue;   // too few faces with landmarks to judge
+                double cos = CastLogic.Cosine(CastLogic.Centroid(va), CastLogic.Centroid(vb)); if (cos >= UnitSplitCut) continue;
+                var (keep, off) = c.A.Count >= c.B.Count ? (c.A, c.B) : (c.B, c.A);
+                res[c.At] = keep; res.Add(off); next.Add(c.At); next.Add(res.Count - 1); splits++;
+                Log.Info($"cast repair {id}: a cluster of {keep.Count + off.Count} faces holds two people (halves {keep.Count} + {off.Count}, r50 {cos:F3} under {UnitSplitCut}): split");
+            }
+            work = next;
+        }
+        return (res, splits);
+    }
 
     /// <summary>The units of ONE upload from its cast files (cast/faces.json, faces.f16, clusters.json) and its grouping record: a join uses only the faces on its retained frames, anything else all faces. The same code makes an upload's own units and a predecessor's, so the keys are identical.</summary>
-    async Task<Built> BuildUnitsAsync(ActorsIO io, string id, JsonObject rec, Dictionary<string, string> groupOf, CancellationToken ct)
+    async Task<Built> BuildUnitsAsync(ActorsIO io, string id, JsonObject rec, Dictionary<string, string> groupOf, CancellationToken ct, FaceR50? faces = null)
     {
+        int splits = 0;
         var paths = io.Paths; var prop = rec["proposal"] as JsonObject; var kind = (string?)prop?["kind"] ?? "new"; var joinUp = (string?)prop?["joinUpload"]; var retained = (string?)rec["retainedFile"];
         Func<FaceRec, bool>? use = null;
         if (kind == GroupProposal.JoinKind && prop?["mixed"]?.GetValue<bool>() != true && retained != null)
@@ -110,8 +163,9 @@ public sealed class ActorsStage(IStore store, ActorsBuild.Probe? probe = null, d
             var sorted = (await z.ReadBlocksAsync(Enumerable.Range(0, h.K).ToList(), CenterSearch.MergeGap, CenterSearch.MaxMerged, ct)).SelectMany(b => b.Members.Times).OrderBy(x => x).ToArray(); use = f => HasTime(sorted, f.T);
         }
         var prod = groupOf.GetValueOrDefault(id) ?? (joinUp != null ? groupOf.GetValueOrDefault(joinUp) ?? joinUp : id); groupOf[id] = prod;
-        var d = await ActorsBuild.LoadDramaAsync(io.Store, paths, id, groupOf, probe, ct, use, manual: true);   // the AI rule is applied by the caller
-        var b2 = new Built { Prod = prod, Kind = kind, D = d, ChildUnits = d.ChildUnits, Dim = d.Faces.FirstOrDefault(f => f.Emb.Length > 0)?.Emb.Length ?? 0, FacesUsed = d.Faces.Count(f => f.Emb.Length > 0 && (use == null || use(f))) };
+        var d = await ActorsBuild.LoadDramaAsync(io.Store, paths, id, groupOf, probe, ct, use, manual: true,   // the AI rule is applied by the caller
+            refine: faces == null || !SplitUnits || MakeR50 == null ? null : async (made, ix) => { var r = await SplitMixedAsync(made, ix, faces, id, ct); splits = r.Splits; return r.Units; });   // 0.13.101: this upload's own units only (a predecessor still in its own cast step is read without it)
+        var b2 = new Built { Prod = prod, Kind = kind, D = d, Splits = splits, ChildUnits = d.ChildUnits, Dim = d.Faces.FirstOrDefault(f => f.Emb.Length > 0)?.Emb.Length ?? 0, FacesUsed = d.Faces.Count(f => f.Emb.Length > 0 && (use == null || use(f))) };
         foreach (var u in d.Units)
         {
             var pick = CastReembed.PickPerGroup(u.Faces.Select(f => (I: f, G: 0, T: d.Faces[f].T, Q: d.Faces[f].Quality)), R50Faces);
@@ -238,7 +292,7 @@ public sealed class ActorsStage(IStore store, ActorsBuild.Probe? probe = null, d
     async Task<Own> EnsureOwnAsync(ActorsIO io, string id, JsonObject rec, Dictionary<string, string> groupOf, UnitDoc? exDoc, int threads, CancellationToken ct)
     {
         var grp = UnitDoc.GrpOf(rec); var rf = ActorsData.R50File(io.Paths, id);
-        if (exDoc is { Gen: UnitDoc.CurrentGen } && exDoc.Grp == grp && await io.GetFreshAsync(rf, ct) is { } r50c && R50Doc.FromBytes(r50c.Data, rf) is { } r50d && exDoc.Units.All(u => r50d.Units.ContainsKey(u.Key)))
+        if (!Rebuild && exDoc is { Gen: UnitDoc.CurrentGen } && exDoc.Grp == grp && await io.GetFreshAsync(rf, ct) is { } r50c && R50Doc.FromBytes(r50c.Data, rf) is { } r50d && exDoc.Units.All(u => r50d.Units.ContainsKey(u.Key)))
         {
             var (pr, kd) = ProdKindOf(rec, id, groupOf); var v = new Dictionary<string, float[]>(StringComparer.Ordinal); foreach (var u in exDoc.Units) v[u.Key] = r50d.Units[u.Key];
             return new Own(new Built { Prod = pr, Kind = kd, Units = exDoc.Units, Dim = exDoc.Dim, FacesUsed = exDoc.FacesUsed, ChildUnits = exDoc.ChildUnits }, v, true, 0);
@@ -246,8 +300,10 @@ public sealed class ActorsStage(IStore store, ActorsBuild.Probe? probe = null, d
         Built me; Dictionary<string, float[]> own50; int dim;
         using (StageZipStore.WholeZips())   // cast.zip and frames.zip come down whole, once, for the units and the r50 pass together
         {
-            me = await BuildUnitsAsync(io, id, rec, groupOf, ct);
-            (own50, dim) = await OwnR50Async(io, id, me.Units, threads, ct);
+            var fr = new FaceR50(this, io, id, threads);
+            me = await BuildUnitsAsync(io, id, rec, groupOf, ct, fr);
+            (own50, dim) = await OwnR50Async(io, id, me.Units, threads, ct, fr);
+            if (me.Splits > 0 || Rebuild) Log.Info($"cast repair {id}: {me.Units.Count} units, {me.Splits} clusters split by r50, {fr.Embedded} faces embedded with r50");
         }
         await WriteOwnR50Async(io, id, own50, dim, ct);
         return new Own(me, own50, false, own50.Count);
@@ -273,19 +329,18 @@ public sealed class ActorsStage(IStore store, ActorsBuild.Probe? probe = null, d
     }
 
     /// <summary>The r50 vector of every unit of THIS upload: the centre of the w600k_r50 vectors of its picked faces (up to 30, one per character-unit), from its own cast.zip crops and frames.zip landmarks. One model pass over all the picked faces.</summary>
-    async Task<(Dictionary<string, float[]> Vecs, int Dim)> OwnR50Async(ActorsIO io, string id, List<UnitRec> units, int threads, CancellationToken ct)
+    async Task<(Dictionary<string, float[]> Vecs, int Dim)> OwnR50Async(ActorsIO io, string id, List<UnitRec> units, int threads, CancellationToken ct, FaceR50? faces = null)
     {
         var res = new Dictionary<string, float[]>(StringComparer.Ordinal); var all = units.SelectMany(u => u.Pick).Distinct().OrderBy(x => x).ToArray(); if (all.Length == 0) return (res, 0);
         if (MakeR50 == null) throw new InvalidOperationException("the r50 vectors of the units cannot be computed (no model)");
-        var r = (await CastReembed.RunManyAsync(io.Store, io.Paths, id, [new("w600k_r50", MakeR50)], Decode, threads, ct, onlyFaces: all))[0];
-        var row = new Dictionary<int, int>(); for (int k = 0; k < r.Idx!.Length; k++) row[r.Idx[k]] = k;
+        faces ??= new FaceR50(this, io, id, threads); int nl0 = faces.NoLandmarks; await faces.EnsureAsync(all, ct);   // 0.13.101: the faces the split already embedded are not embedded again
         foreach (var u in units)
         {
-            var vs = u.Pick.Where(row.ContainsKey).Select(f => { var v = new float[r.Dim]; for (int d = 0; d < r.Dim; d++) v[d] = BitConverter.ToSingle(r.F32, (row[f] * r.Dim + d) * 4); return v; }).ToList();
+            var vs = u.Pick.Where(faces.Vec.ContainsKey).Select(f => faces.Vec[f]).ToList();
             if (vs.Count > 0) res[u.Key] = CastLogic.Centroid(vs);   // a unit whose picked faces all lack landmarks gets no r50 row (the tiebreak reads it as no r50)
         }
-        if (r.NoLandmarks > 0) Log.Info($"cast repair: {r.NoLandmarks} of {all.Length} faces have no landmarks (no r50 for {units.Count(u => !res.ContainsKey(u.Key))} units)");   // {id}
-        return (res, r.Dim);
+        if (faces.NoLandmarks > nl0) Log.Info($"cast repair: {faces.NoLandmarks - nl0} of {all.Length} faces have no landmarks (no r50 for {units.Count(u => !res.ContainsKey(u.Key))} units)");   // {id}
+        return (res, faces.Dim);
     }
 
     /// <summary>A predecessor whose cast-repair is not done (it runs on another lane): the r50 vectors of the <paramref name="keys"/> units computed here from its cast and frames (one whole read of each zip), in memory only: nothing is written for another upload.</summary>

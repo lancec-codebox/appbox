@@ -27,17 +27,17 @@ public class ActorsBuildTests
     static byte[] Solid((byte R, byte G, byte B) c) { var d = new byte[W * H * 3]; for (int i = 0; i < W * H; i++) { d[i * 3] = c.R; d[i * 3 + 1] = c.G; d[i * 3 + 2] = c.B; } return Imaging.EncodeJpeg(new Rgb(d, W, H), 95); }
 
     /// <summary>A drama of n faces with centre vector <paramref name="centre"/>, on three solid-colour frames (t=1..3); cast files and frames as the cast step writes them.</summary>
-    internal static async Task Drama(FakeStore fs, string id, float[] centre, (byte, byte, byte) colour, int n = 16, bool ai = false, int seed = 1)
+    internal static async Task Drama(FakeStore fs, string id, float[] centre, (byte, byte, byte) colour, int n = 16, bool ai = false, int seed = 1, ((byte, byte, byte) Colour, float[] Centre)? second = null)   // second (0.13.101): a second person in the SAME cluster: the odd faces, on the second frame, in their own colour
     {
-        var rnd = new Random(seed); var jpgs = Enumerable.Range(0, 3).Select(_ => Solid(colour)).ToList(); var all = jpgs.SelectMany(j => j).ToArray(); long off = 0; var rows = new List<ChunkFrame>();
+        var rnd = new Random(seed); var jpgs = Enumerable.Range(0, 3).Select(k => Solid(k == 1 && second != null ? second.Value.Colour : colour)).ToList(); var all = jpgs.SelectMany(j => j).ToArray(); long off = 0; var rows = new List<ChunkFrame>();
         for (int s = 0; s < 3; s++) { rows.Add(new ChunkFrame(s, s + 1.0, s + 1.0, [], null, off, jpgs[s].Length)); off += jpgs[s].Length; }
         await fs.PutAsync(P.Video(id, "frames/0000.mjpeg"), all, null, null, false, default);
         await fs.PutAsync(P.Video(id, "frames/0000.json"), FrameChunks.JpegIndexJson("0000", 0, W, H, 3, rows), null, null, false, default);
         await fs.PutAsync(P.Video(id, "frames/manifest.json"), FrameChunks.ManifestJson("frames", W, H, 0, 3, [("0000", 0, 3, all.Length)], container: "mjpeg", codec: "jpeg"), null, null, false, default);
         var kps = new[] { 46f, 64f, 74f, 64f, 60f, 76f, 50f, 90f, 70f, 90f };
-        var fj = Enumerable.Range(0, n).Select(i => new { i, t = 1.0 + i % 3 + (i / 3) * 0.001 * 0, box = new[] { 10f, 10f, 80f, 100f }, score = 0.9, blur = 100.0, quality = 0.3 + 0.01 * i, other = 0.0, sub = false, pitch = 0.0, eyes = 0.0, cluster = 0, kps }).ToList();
+        var fj = Enumerable.Range(0, n).Select(i => new { i, t = 1.0 + i % (second == null ? 3 : 2) + (i / 3) * 0.001 * 0, box = new[] { 10f, 10f, 80f, 100f }, score = 0.9, blur = 100.0, quality = 0.3 + 0.01 * i, other = 0.0, sub = false, pitch = 0.0, eyes = 0.0, cluster = 0, kps }).ToList();
         await fs.PutAsync(P.Video(id, "cast/faces.json"), JsonSerializer.SerializeToUtf8Bytes(new { v = 1, model = "buffalo_s", dim = Dim, threshold = 0.65, keyframes = 3, source = new { width = W, height = H }, faces = fj }), null, null, false, default);
-        var f16 = new byte[n * Dim * 2]; for (int i = 0; i < n; i++) { var v = Noisy(centre, rnd); for (int d = 0; d < Dim; d++) BitConverter.TryWriteBytes(f16.AsSpan((i * Dim + d) * 2, 2), (Half)v[d]); }
+        var f16 = new byte[n * Dim * 2]; for (int i = 0; i < n; i++) { var v = Noisy(second != null && i % 2 == 1 ? second.Value.Centre : centre, rnd); for (int d = 0; d < Dim; d++) BitConverter.TryWriteBytes(f16.AsSpan((i * Dim + d) * 2, 2), (Half)v[d]); }
         await fs.PutAsync(P.Video(id, "cast/faces.f16"), f16, null, null, false, default);
         await fs.PutAsync(P.Video(id, "cast/clusters.json"), JsonSerializer.SerializeToUtf8Bytes(new { v = 1, clusters = new[] { new { id = 0, faces = n, main = true } } }), null, null, false, default);
         if (ai) await fs.PutAsync(P.Video(id, "video.json"), JsonSerializer.SerializeToUtf8Bytes(new { v = 1, id, ai = new { score = 0.99, flag = true, source = "test" } }), null, null, false, default);

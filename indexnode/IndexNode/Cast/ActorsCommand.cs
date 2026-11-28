@@ -44,7 +44,7 @@ public static class ActorsCommand
     {
         double cut = a.Get("tiebreak-cut") is { } tc ? double.Parse(tc, CultureInfo.InvariantCulture) : 0.64; string? path = null; var gate = new object();
         string Path_() { lock (gate) return path ??= CastReembed.ModelPathAsync("w600k_r50", http, default).GetAwaiter().GetResult(); }
-        return new ActorsStage(store, probe, cut, dry, outLocal) { MakeR50 = () => new ArcFace(Path_(), 1) };
+        return new ActorsStage(store, probe, cut, dry, outLocal) { MakeR50 = () => new ArcFace(Path_(), 1), Rebuild = a.Has("rebuild"), SplitUnits = !a.Has("no-unit-split") };   // 0.13.101
     }
 
     public static async Task<int> RunAsync(Args a)
