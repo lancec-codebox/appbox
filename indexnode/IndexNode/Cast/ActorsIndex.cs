@@ -157,19 +157,98 @@ public sealed class ActorsIndex
         return res.OrderByDescending(x => x.Item3).ToList();
     }
 
+    /// <summary>0.13.100: an actor's two r50 halves must be at least this alike (the tiebreak cut). On index v453 (57,020 units): 20 of 8,926 actors with 2+ units fall under it, none between 0.60 and 0.64.</summary>
+    public const double CohesionCut = 0.64;
+    public sealed class FoldNote { public int Split, Parts; public List<string> Mixed = []; public List<string> Lines = []; }
+
+    static float[] Norm1(float[] v) { double s = 0; foreach (var x in v) s += (double)x * x; s = Math.Sqrt(s); var o = new float[v.Length]; if (s > 0) for (int i = 0; i < v.Length; i++) o[i] = (float)(v[i] / s); return o; }
+    static float[] CentreOf(float[][] m, bool[] side, bool want) { var c = new float[m[0].Length]; for (int i = 0; i < m.Length; i++) if (side[i] == want) for (int d = 0; d < c.Length; d++) c[d] += m[i][d]; return Norm1(c); }
+
+    /// <summary>2-means over unit vectors (rows already length 1), started from the row least like the rest and the row least like that one, so the result does not depend on anything but the rows and their order. Null when one side is empty.</summary>
+    public static (bool[] Side, float[] C0, float[] C1)? Halves(float[][] m)
+    {
+        if (m.Length < 2) return null;
+        var tot = new float[m[0].Length]; foreach (var v in m) for (int d = 0; d < tot.Length; d++) tot[d] += v[d];
+        int i0 = 0; double best = double.MaxValue; for (int i = 0; i < m.Length; i++) { double s = CastLogic.Cosine(m[i], tot); if (s < best) { best = s; i0 = i; } }
+        int i1 = 0; best = double.MaxValue; for (int i = 0; i < m.Length; i++) { double s = CastLogic.Cosine(m[i], m[i0]); if (s < best) { best = s; i1 = i; } }
+        float[] c0 = m[i0], c1 = m[i1]; bool[]? side = null;
+        for (int it = 0; it < 20; it++)
+        {
+            var now = new bool[m.Length]; int n1 = 0; for (int i = 0; i < m.Length; i++) if (now[i] = CastLogic.Cosine(m[i], c1) > CastLogic.Cosine(m[i], c0)) n1++;
+            if (n1 == 0 || n1 == m.Length) return null;
+            bool same = side != null && now.AsSpan().SequenceEqual(side); side = now; c0 = CentreOf(m, side, false); c1 = CentreOf(m, side, true); if (same) break;
+        }
+        return (side!, c0, c1);
+    }
+
+    /// <summary>One component of linked units -> the actors it holds. While the two r50 halves of a group of units are under <paramref name="cut"/> alike, the group is two people and is cut in two (each half is checked again).
+    /// A unit with a link into the other half that also matches the other half's centre at the cut or more is a mix of both people (one face cluster of an upload holding two actors): it stands alone, and its key goes to <paramref name="mixed"/>.
+    /// Units without an r50 vector go with the half they have more links into.</summary>
+    public static List<List<string>> SplitByR50(List<string> comp, Func<string, float[]?> r50, Dictionary<string, HashSet<string>> adj, double cut, List<string> mixed)
+    {
+        var res = new List<List<string>>(); var vec = new Dictionary<string, float[]>(StringComparer.Ordinal);
+        foreach (var k in comp) if (r50(k) is { Length: > 0 } v) vec[k] = Norm1(v);
+        Go(comp); return res.OrderBy(c => c[0], StringComparer.Ordinal).ToList();
+        void Go(List<string> keys)
+        {
+            var ks = keys.Where(vec.ContainsKey).OrderBy(k => k, StringComparer.Ordinal).ToList(); var m = ks.Select(k => vec[k]).ToArray();
+            if (Halves(m) is not { } h || CastLogic.Cosine(h.C0, h.C1) >= cut) { res.Add(keys.OrderBy(k => k, StringComparer.Ordinal).ToList()); return; }
+            var side = new Dictionary<string, bool>(StringComparer.Ordinal); for (int i = 0; i < ks.Count; i++) side[ks[i]] = h.Side[i];
+            var mx = new List<string>();
+            for (int i = 0; i < ks.Count; i++)
+            {
+                bool s = h.Side[i]; if (!adj.TryGetValue(ks[i], out var nb) || !nb.Any(o => side.TryGetValue(o, out var so) && so != s)) continue;
+                if (CastLogic.Cosine(m[i], s ? h.C0 : h.C1) >= cut) mx.Add(ks[i]);
+            }
+            int nB = h.Side.Count(x => x), nA = ks.Count - nB; if (mx.Count > 2 && mx.Count >= Math.Min(nA, nB)) mx.Clear();   // not one bridge between two people: only cut
+            var a = ks.Where(k => !side[k] && !mx.Contains(k)).ToList(); var b = ks.Where(k => side[k] && !mx.Contains(k)).ToList();
+            foreach (var k in keys.Where(k => !vec.ContainsKey(k)).OrderBy(k => k, StringComparer.Ordinal))
+            {
+                var nb = adj.GetValueOrDefault(k); int la = nb == null ? 0 : a.Count(nb.Contains), lb = nb == null ? 0 : b.Count(nb.Contains); (la >= lb ? a : b).Add(k);
+            }
+            foreach (var k in mx) { mixed.Add(k); res.Add([k]); }
+            if (a.Count > 0) Go(a); if (b.Count > 0) Go(b);
+        }
+    }
+
     /// <summary>Connected components of the linked units (an edge to a unit that has no file is ignored). Each component takes the older (smallest) of the actor ids its units already had, a new id when none had one, and every other id it held becomes a redirect to it. New ids are handed out in the order of each component's smallest unit key, so the result does not depend on the order the uploads ran in. The state is written with If-Match; on a lost race the fold is redone on the state that won.</summary>
-    public static async Task<Dictionary<string, string>> FoldActorsAsync(ActorsIO io, List<string> keys, List<(string Unit, string Other)> edges, Dictionary<string, string> prev, CancellationToken ct)
+    /// <remarks>0.13.100 (owner, 2026-11-28: actor 906 held two people): with <paramref name="r50"/>, each component is first split by <see cref="SplitByR50"/>, so a unit that mixes two people cannot join their actors.
+    /// An id is kept by ONE component, the one holding most of its units (ties: the smaller first key); the other components that carried it take a new id.</remarks>
+    public static async Task<Dictionary<string, string>> FoldActorsAsync(ActorsIO io, List<string> keys, List<(string Unit, string Other)> edges, Dictionary<string, string> prev, CancellationToken ct, Func<string, float[]?>? r50 = null, double cut = CohesionCut, FoldNote? note = null)
     {
         var at = new Dictionary<string, int>(StringComparer.Ordinal); for (int i = 0; i < keys.Count; i++) at[keys[i]] = i;
         var parent = Enumerable.Range(0, keys.Count).ToArray(); int Find(int x) { while (parent[x] != x) { parent[x] = parent[parent[x]]; x = parent[x]; } return x; }
         foreach (var (a, b) in edges) if (at.TryGetValue(a, out var i) && at.TryGetValue(b, out var j)) { int ri = Find(i), rj = Find(j); if (ri != rj) parent[ri] = rj; }
         var comps = Enumerable.Range(0, keys.Count).GroupBy(Find).Select(g => g.Select(i => keys[i]).OrderBy(k => k, StringComparer.Ordinal).ToList()).OrderBy(c => c[0], StringComparer.Ordinal).ToList();
+        if (r50 != null)
+        {
+            var adj = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+            foreach (var (a, b) in edges) if (at.ContainsKey(a) && at.ContainsKey(b)) { (adj.TryGetValue(a, out var sa) ? sa : adj[a] = new(StringComparer.Ordinal)).Add(b); (adj.TryGetValue(b, out var sb) ? sb : adj[b] = new(StringComparer.Ordinal)).Add(a); }
+            var cut2 = new List<List<string>>();
+            foreach (var c in comps)
+            {
+                if (c.Count < 2) { cut2.Add(c); continue; }
+                var mixed = new List<string>(); var parts = SplitByR50(c, r50, adj, cut, mixed); cut2.AddRange(parts);
+                if (parts.Count > 1 && note != null)
+                {
+                    note.Split++; note.Parts += parts.Count; note.Mixed.AddRange(mixed);
+                    var was = c.Select(k => prev.GetValueOrDefault(k, "")).Where(x => x.Length > 0).GroupBy(x => x).OrderByDescending(g => g.Count()).Select(g => g.Key).FirstOrDefault() ?? "new";
+                    note.Lines.Add($"{was}: {c.Count} units -> " + string.Join(" + ", parts.Where(p => !(p.Count == 1 && mixed.Contains(p[0]))).OrderByDescending(p => p.Count).Take(8).Select(p => p.Count)) + (mixed.Count > 0 ? $"; mixed: {string.Join(", ", mixed.Take(4))}" : ""));
+                }
+            }
+            comps = cut2.OrderBy(c => c[0], StringComparer.Ordinal).ToList();
+        }
         for (int attempt = 0; attempt < 10; attempt++)
         {
             var (st, etag) = await ActorsData.LoadStateAsync(io, ct); var before = st.ToBytes(); var res = new Dictionary<string, string>(StringComparer.Ordinal); var now = Protocol.NowUtc();
-            foreach (var c in comps)
+            // 0.13.100: who keeps each existing id: the component holding most of its units (the components are in first-key order, so a tie keeps the earlier one)
+            var held = comps.Select(c => c.Select(k => prev.GetValueOrDefault(k, "")).Where(a => a.Length > 0).Select(st.Resolve).GroupBy(x => x, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.Count(), StringComparer.Ordinal)).ToList();
+            var owner = new Dictionary<string, (int Comp, int N)>(StringComparer.Ordinal);
+            for (int ci = 0; ci < comps.Count; ci++) foreach (var kv in held[ci]) if (!owner.TryGetValue(kv.Key, out var o) || kv.Value > o.N) owner[kv.Key] = (ci, kv.Value);
+            for (int ci = 0; ci < comps.Count; ci++)
             {
-                var roots = c.Select(k => prev.GetValueOrDefault(k, "")).Where(a => a.Length > 0).Select(st.Resolve).Distinct(StringComparer.Ordinal).OrderBy(x => x, StringComparer.Ordinal).ToList();
+                var c = comps[ci];
+                var roots = held[ci].Keys.Where(a => owner[a].Comp == ci).OrderBy(x => x, StringComparer.Ordinal).ToList();
                 var id = roots.Count == 0 ? st.Alloc() : roots[0];
                 if (roots.Count > 1) { var by = c.FirstOrDefault(k => !prev.ContainsKey(k)) ?? c[0]; foreach (var o in roots.Skip(1)) st.Merge(o, id, by, now); }
                 foreach (var k in c) res[k] = id;
@@ -180,10 +259,10 @@ public sealed class ActorsIndex
         throw new IOException("actors/state.json kept changing");
     }
 
-    public sealed record BuildReport(bool UpToDate, int Version, int Uploads, int Units, int Vectors, int Reused, int Read, string Note) { public int R50Rows { get; init; } public int R50Read { get; init; } public int Resolved { get; init; } public int Pending { get; init; } public int Actors { get; init; } public int ActorsMulti { get; init; } }
+    public sealed record BuildReport(bool UpToDate, int Version, int Uploads, int Units, int Vectors, int Reused, int Read, string Note) { public int R50Rows { get; init; } public int R50Read { get; init; } public int Resolved { get; init; } public int Pending { get; init; } public int Actors { get; init; } public int ActorsMulti { get; init; } public int GuardSplit { get; init; } public int GuardParts { get; init; } public IReadOnlyList<string> Mixed { get; init; } = []; }
 
     /// <summary>Builds the next version from the units/ and r50/ listings, carrying forward the head's rows of every upload whose unit-file AND r50-file ETags did not change (only the changed files are read); head.json moves with If-Match. Band pairs a job had to skip (no r50 for a partner) are settled here from the r50 rows. <paramref name="full"/>: nothing is carried forward. Dry run: nothing written.</summary>
-    public static async Task<BuildReport> BuildAsync(ActorsIO store, CancellationToken ct, Func<string, Task<bool>>? isAi = null, int keep = 2, double tiebreakCut = 0.64, bool full = false)
+    public static async Task<BuildReport> BuildAsync(ActorsIO store, CancellationToken ct, Func<string, Task<bool>>? isAi = null, int keep = 2, double tiebreakCut = 0.64, bool full = false, bool guard = true)
     {
         var paths = store.Paths; var (head, headEtag) = await LoadAsync(store, ct, withVec: true);
         var list = (await store.ListAsync(ActorsData.UnitsDir(paths), ct)).Where(e => e.Name.EndsWith(".bin", StringComparison.Ordinal)).ToList();
@@ -245,15 +324,19 @@ public sealed class ActorsIndex
             if (still.Count > 0) pending[id] = still; else pending.Remove(id);
         }
         var prevActor = new Dictionary<string, string>(StringComparer.Ordinal); if (head != null) foreach (var u in head.Uploads) foreach (var x in u.Units) prevActor[x.Key] = x.Actor;
-        var actorOf = await FoldActorsAsync(store, ups.SelectMany(u => u.Units.Select(x => x.Key)).ToList(), links.Values.SelectMany(x => x).ToList(), prevActor, ct);
+        float[]? R50Plain(string k) { if (r50ByKey.TryGetValue(k, out var v)) return v; if (r50HeadRow.TryGetValue(k, out var hr) && head?.R50Vec != null) { v = new float[r50dim]; for (int d = 0; d < r50dim; d++) v[d] = (float)BitConverter.ToHalf(head.R50Vec, (hr * r50dim + d) * 2); return v; } return null; }   // not kept: one actor's rows at a time
+        var fold = new FoldNote();
+        var actorOf = await FoldActorsAsync(store, ups.SelectMany(u => u.Units.Select(x => x.Key)).ToList(), links.Values.SelectMany(x => x).ToList(), prevActor, ct, guard ? R50Plain : null, CohesionCut, fold);
+        foreach (var line in fold.Lines.Take(40)) Log.Info("actors-index: two people in one actor, split: " + line);
         ups = ups.Select(u => (u.Id, u.ETag, u.Units.Select(x => x with { Actor = actorOf[x.Key] }).ToList())).ToList();
         int ver = (head?.Version ?? 0) + 1; int nUnits = ups.Sum(u => u.Units.Count); int nPending = pending.Sum(kv => kv.Value.Count);
         var actorStats = ActorRows.Stats(ups); int nActors = actorStats.Count, nMulti = ActorRows.Multi(actorStats);   // 0.13.38: the distinct actors (after the fold) and those in 2+ productions
-        var rep = new BuildReport(false, ver, ups.Count, nUnits, row, reused, read, $"v{ver}: {ups.Count} uploads, {nUnits} units, {row} vectors, {row50} r50 rows ({reused} uploads carried forward, {read} read, {r50read} r50 files read; {resolved} skipped band pairs settled, {nPending} still pending); {nActors} actors, {nMulti} in 2+ productions") { R50Rows = row50, R50Read = r50read, Resolved = resolved, Pending = nPending, Actors = nActors, ActorsMulti = nMulti };
+        var rep = new BuildReport(false, ver, ups.Count, nUnits, row, reused, read, $"v{ver}: {ups.Count} uploads, {nUnits} units, {row} vectors, {row50} r50 rows ({reused} uploads carried forward, {read} read, {r50read} r50 files read; {resolved} skipped band pairs settled, {nPending} still pending); {nActors} actors, {nMulti} in 2+ productions" + (fold.Split > 0 ? $"; {fold.Split} linked groups held two people and were kept apart as {fold.Parts} actors ({fold.Mixed.Count} mixed units stand alone)" : "")) { R50Rows = row50, R50Read = r50read, Resolved = resolved, Pending = nPending, Actors = nActors, ActorsMulti = nMulti, GuardSplit = fold.Split, GuardParts = fold.Parts, Mixed = fold.Mixed };
         if (store.Dry) return rep with { Note = "would write " + rep.Note };
         var dir = ActorsData.VersionDir(paths, ver);
         var uj = new JsonArray(ups.Select(u => { var o = new JsonObject { ["id"] = u.Id, ["etag"] = u.ETag, ["units"] = new JsonArray(u.Units.Select(x => { var xo = new JsonObject { ["key"] = x.Key, ["actor"] = x.Actor, ["prod"] = x.Prod, ["n"] = x.N, ["row"] = x.Row, ["rows"] = x.Rows }; if (x.R50 >= 0) xo["r50"] = x.R50; return (JsonNode)xo; }).ToArray()) }; if (r50tag.TryGetValue(u.Id, out var rt)) o["r50etag"] = rt; if (r50dim > 0 && u.Units.Any(x => x.R50 >= 0)) o["r50dim"] = r50dim; return (JsonNode)o; }).ToArray());
         await store.PutAsync(dir + "links.json", Encoding.UTF8.GetBytes(new JsonObject(links.Where(kv => kv.Value.Count > 0).OrderBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => KeyValuePair.Create(kv.Key, (JsonNode?)new JsonArray(kv.Value.Select(p => (JsonNode)new JsonArray(p.Item1, p.Item2)).ToArray())))).ToJsonString()), null, false, false, ct);
+        if (fold.Mixed.Count > 0) await store.PutAsync(dir + "mixed.json", Encoding.UTF8.GetBytes(new JsonArray(fold.Mixed.OrderBy(k => k, StringComparer.Ordinal).Select(k => (JsonNode)JsonValue.Create(k)).ToArray()).ToJsonString()), null, false, false, ct);   // 0.13.100: the units that mix two people (each stands alone); no file when there are none
         await store.PutAsync(dir + "pending.json", Encoding.UTF8.GetBytes(new JsonObject(pending.OrderBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => KeyValuePair.Create(kv.Key, (JsonNode?)new JsonArray(kv.Value.Select(p => (JsonNode)new JsonArray(p.Unit, p.Other, p.Cos)).ToArray())))).ToJsonString()), null, false, false, ct);
         var mb = new byte[mean.Length * 4]; Buffer.BlockCopy(mean, 0, mb, 0, mb.Length);
         await store.PutAsync(dir + "uploads.json", Encoding.UTF8.GetBytes(uj.ToJsonString()), null, false, false, ct); await store.PutAsync(dir + "mean.f32", mb, null, false, false, ct);

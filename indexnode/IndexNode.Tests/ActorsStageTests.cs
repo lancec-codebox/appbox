@@ -29,7 +29,7 @@ public class ActorsStageTests
     {
         var fs = new FakeStore(); var st = StageOn(fs); var io = new ActorsIO(fs, P);
         float[] a = WithCos(1, 1), f = WithCos(0.5, 6);
-        await Drama(fs, "dA", a, (200, 150, 100), seed: 1); await Drama(fs, "dB", WithCos(0.80, 1), (10, 10, 10), seed: 2); await Drama(fs, "dF", f, (30, 30, 250), seed: 3);
+        await Drama(fs, "dA", a, (200, 150, 100), seed: 1); await Drama(fs, "dB", WithCos(0.80, 1), (10, 10, 10), seed: 2); await Drama(fs, "dF", f, (210, 140, 110), seed: 3);   // 0.13.100: the same person as A by r50 (colour), so E joining A and F is a real merge; two people stay apart (ActorsFoldGuardTests)
         await Drama(fs, "dC", WithCos(0.72, 2), (200, 150, 100), seed: 4); await Drama(fs, "dE", Sum(a, f), (90, 90, 90), seed: 5);
         foreach (var id in new[] { "dA", "dB", "dF", "dC", "dE" }) await Group(fs, id);
         var rA = await st.RunAsync(io, "dA", false, 2, default, []); var rB = await st.RunAsync(io, "dB", false, 2, default, ["dA"]); var rF = await st.RunAsync(io, "dF", false, 2, default, ["dA", "dB"]);
