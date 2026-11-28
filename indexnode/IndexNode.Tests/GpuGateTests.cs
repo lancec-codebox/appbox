@@ -18,4 +18,17 @@ public class GpuGateTests
         var third = GpuGate.EnterAsync("cuda", "cast", default); await Task.Delay(50); Assert.False(third.IsCompleted);
         got!.Dispose(); (await third.WaitAsync(TimeSpan.FromSeconds(5)))!.Dispose();
     }
+    [Fact]
+    public void Models_are_released_after_a_GPU_step_only_on_a_one_lane_cuda_node()
+    {
+        int n = 0; var prev = GpuGate.Unload; GpuGate.Unload = () => n++;
+        try
+        {
+            GpuGate.AfterStep("cuda", "cast", 1); Assert.Equal(1, n);       // released
+            GpuGate.AfterStep("cuda", "frames", 1); Assert.Equal(1, n);     // a CPU step: nothing to release
+            GpuGate.AfterStep("cuda", "sscd", 2); Assert.Equal(1, n);       // two lanes: the other lane may be using them
+            GpuGate.AfterStep("cpu", "sscd", 1); Assert.Equal(1, n);        // a CPU node
+        }
+        finally { GpuGate.Unload = prev; }
+    }
 }

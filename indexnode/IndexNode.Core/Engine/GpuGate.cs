@@ -27,5 +27,19 @@ public static class GpuGate
         return new Held();
     }
 
+    /// <summary>0.13.95: releases every loaded GPU model (set by the node: the shared ONNX sessions and the sherpa recognisers). The CUDA arenas keep their memory between
+    /// runs, so on a 1-lane T4 the models of sscd, transcribe, OCR and cast together held 15.9 of 16 GB and cast failed to allocate (2026-11-28, 0.13.94, two uploads).</summary>
+    public static Action? Unload;
+    public static int Unloads;
+
+    /// <summary>0.13.95: after a GPU step on a 1-lane CUDA node, release the loaded models so the next step starts on a clean card (each model then loads once per upload).
+    /// Never with more lanes (another lane may be using them). Env INDEXNODE_GPU_UNLOAD=0 keeps them loaded.</summary>
+    public static void AfterStep(string? device, string step, int lanes)
+    {
+        if (device != "cuda" || lanes != 1 || !Steps.Contains(step) || Unload == null || Environment.GetEnvironmentVariable("INDEXNODE_GPU_UNLOAD") == "0") return;
+        var sw = Stopwatch.StartNew(); Unload(); Interlocked.Increment(ref Unloads);
+        Log.Info($"gpu: models released after {step} ({sw.Elapsed.TotalSeconds:0.0}s)");
+    }
+
     sealed class Held : IDisposable { int released; public void Dispose() { if (Interlocked.Exchange(ref released, 1) == 0) gate.Release(); } }
 }

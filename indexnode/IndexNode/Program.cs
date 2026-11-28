@@ -337,6 +337,7 @@ public static class Commands
             StepVersions.SetCode("cast", StepVersions.CastRepaired); StepVersions.SetCode("actors", StepVersions.ActorsLinked);
         }   // no probe: no handler, so the node never claims actors
         foreach (var st in Protocol.StepStages) handlers[st] = handlers["process"]; // a step job is a process job with one step
+        GpuGate.Unload = () => { OrtOptions.UnloadShared(); Transcribe.UnloadRecognizers(); };   // 0.13.95: used on a 1-lane CUDA node after each GPU step
         var limits = BuildLimits(a, cfg, nodeId);
         var ai = AiConfig.Resolve(cfg.Ai, k => a.Get(k), Environment.GetEnvironmentVariable);
         Redact.Register(ai.Key);
