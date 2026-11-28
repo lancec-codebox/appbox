@@ -178,7 +178,8 @@ public sealed class ProcessStage(Tools tools, IStore store, NodeConfig config, H
                 var model = await Sscd.EnsureModelAsync(config, http, ct);
                 ChunkDir fs; string fdir; using (StageZipStore.WholeZips()) { fs = await FrameSet(); fdir = await FramesDir(); }   // 0.13.37: frames.zip comes down whole, once (not 43 ranged reads)
                 var box = await FrameChunks.EnsureBoxAsync(wst, paths, id, fs, fdir, ct);
-                var bytes = await Sscd.DescribeAsync(tools, model, fdir, fs.Count, ctx.ThreadShare(), p => ctx.Report("sscd", p), ct, box);
+                byte[] bytes;
+                using (await GpuGate.SectionAsync(OrtOptions.Device, "sscd", ct)) bytes = await Sscd.DescribeAsync(tools, model, fdir, fs.Count, ctx.ThreadShare(), p => ctx.Report("sscd", p), ct, box);   // 0.13.98: the lock covers the model work only
                 await FrameChunks.PutVectorsAsync(wst, paths, id, "sscd", fs, bytes, Sscd.Dim, new { model = Sscd.ModelId(model), inputSize = Sscd.ShortSide, prune = new { cosine = FrameSettings.From(config).SscdCosine, lookback = FrameSettings.From(config).LookbackSeconds } }, ct);
                 // second pruning pass: SSCD cosine over the same look-back window; the pruned frames stay stored, sscd/keep.json and the spans say which stand for which
                 var fset = FrameSettings.From(config);
@@ -242,12 +243,16 @@ public sealed class ProcessStage(Tools tools, IStore store, NodeConfig config, H
                 ctx.Report("cast", null);
                 var castDir = Path.Combine(work, "castout");
                 var shotsB = (await store.GetAsync(paths.Video(id, "frames/shots.json"), ct))?.Data;
-                if (StageSteps.FramesAreJpeg(await FrameSet(), shotsB))
-                    Log.Info($"process {id}: cast (frames) {await StageSteps.CastAsync(tools, http, await FrameSet(), shotsB, duration, ctx.ThreadShare(), work, Put, p => ctx.Report("cast", p), ct, ocrLines: (await store.GetAsync(paths.Video(id, "ocr/lines.json"), ct))?.Data)}");
+                var castFrames = await FrameSet(); var castOcr = (await store.GetAsync(paths.Video(id, "ocr/lines.json"), ct))?.Data;   // 0.13.98: fetched before the lock
+                if (StageSteps.FramesAreJpeg(castFrames, shotsB))
+                {
+                    string castMsg; using (await GpuGate.SectionAsync(OrtOptions.Device, "cast", ct)) castMsg = await StageSteps.CastAsync(tools, http, castFrames, shotsB, duration, ctx.ThreadShare(), work, Put, p => ctx.Report("cast", p), ct, ocrLines: castOcr);
+                    Log.Info($"process {id}: cast (frames) {castMsg}");
+                }
                 else
                 {
                 var kfs = await FrameChunks.DownloadAsync(store, paths, id, "keyframes", Path.Combine(work, "kfchunks"), ct) ?? throw new InvalidOperationException($"{id} has no keyframes/ chunks yet (run the frames step)");
-                var msg = await CastStage.RunAsync(tools, http, video, duration, castDir, new CastStage.Options(config.CastModel ?? "buffalo_l", ctx.ThreadShare()), s => ctx.Report("cast", s), ct, null, kfs);
+                string msg; using (await GpuGate.SectionAsync(OrtOptions.Device, "cast", ct)) msg = await CastStage.RunAsync(tools, http, video, duration, castDir, new CastStage.Options(config.CastModel ?? "buffalo_l", ctx.ThreadShare()), s => ctx.Report("cast", s), ct, null, kfs);
                 Log.Info($"process {id}: cast {msg}");
                 foreach (var f in Directory.GetFiles(Path.Combine(castDir, "cast")))
                     await wst.PutAsync(paths.Video(id, "cast/" + Path.GetFileName(f)), await File.ReadAllBytesAsync(f, ct), null, null, false, ct, f.EndsWith(".jpg") ? "image/jpeg" : f.EndsWith(".f16") ? "application/octet-stream" : "application/json");
@@ -256,7 +261,7 @@ public sealed class ProcessStage(Tools tools, IStore store, NodeConfig config, H
             }
             if (steps.Contains("cast") && CastRepair != null && (need["cast"] || Has("cast/clusters.json")))
             {   // 0.13.32: the cast step builds the repaired cast state after a fresh cast, or alone (repair mode: no detection, no video) for an upload whose cast is stored and whose recorded version is below the required one
-                ctx.Report("cast", "repair"); if (stepJob && !need["cast"] && !Redo) ctx.Mode = "repair"; bool made; using (StageZipStore.OnlyZips("cast.zip", "frames.zip")) made = await CastRepair(ctx, ct);   // the repair reads these two zips whole, once, and no other ctx.StepVersion = made ? StepVersions.CastRepaired : 1;
+                ctx.Report("cast", "repair"); if (stepJob && !need["cast"] && !Redo) ctx.Mode = "repair"; bool made; using (StageZipStore.OnlyZips("cast.zip", "frames.zip")) using (await GpuGate.SectionAsync(OrtOptions.Device, "cast", ct)) made = await CastRepair(ctx, ct);   // 0.13.98: its face model runs on the card: a section of its own   // the repair reads these two zips whole, once, and no other ctx.StepVersion = made ? StepVersions.CastRepaired : 1;
                 if (stepJob && !need["cast"] && !Redo) { Log.Info($"process {id}: cast repair done (repair mode: no other output is touched)"); return; }   // 0.13.32: a repair claim touches cast.zip and frames.zip and its own files under index/actors/ only
             }
             if (need["describe"])

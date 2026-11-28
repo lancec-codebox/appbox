@@ -10,13 +10,20 @@ public class GpuGateTests
     {
         Assert.Null(await GpuGate.EnterAsync("cpu", "sscd", default));      // a CPU node: no lock
         Assert.Null(await GpuGate.EnterAsync("cuda", "centers", default));  // a step that never uses the card: no lock
-        var first = await GpuGate.EnterAsync("cuda", "sscd", default); Assert.NotNull(first);
-        var second = GpuGate.EnterAsync("cuda", "transcribe", default);
-        await Task.Delay(100); Assert.False(second.IsCompleted);           // waits for the card
-        first!.Dispose(); first.Dispose();                                  // a second Dispose releases nothing
-        using var got = await second.WaitAsync(TimeSpan.FromSeconds(5)); Assert.NotNull(got);
-        var third = GpuGate.EnterAsync("cuda", "cast", default); await Task.Delay(50); Assert.False(third.IsCompleted);
-        got!.Dispose(); (await third.WaitAsync(TimeSpan.FromSeconds(5)))!.Dispose();
+        Assert.Null(await GpuGate.EnterAsync("cuda", "sscd", default));     // 0.13.98: sectioned steps take the lock in sections, not for the whole step
+        var prev = GpuGate.Unload; GpuGate.Unload = null;
+        try
+        {
+            var first = await GpuGate.SectionAsync("cuda", "sscd", default); Assert.NotNull(first);
+            var second = GpuGate.SectionAsync("cuda", "transcribe", default);
+            await Task.Delay(100); Assert.False(second.IsCompleted);           // waits for the card
+            first!.Dispose(); first.Dispose();                                  // a second Dispose releases nothing
+            using var got = await second.WaitAsync(TimeSpan.FromSeconds(5)); Assert.NotNull(got);
+            var third = GpuGate.EnterAsync("cuda", "clip", default); await Task.Delay(50); Assert.False(third.IsCompleted);   // a whole-step lock waits for a section too
+            got!.Dispose(); (await third.WaitAsync(TimeSpan.FromSeconds(5)))!.Dispose();
+            Assert.Null(GpuGate.SectionSync("cpu", "transcribe", default));   // a CPU node: no section lock
+        }
+        finally { GpuGate.Unload = prev; }
     }
     [Fact]
     public void Models_are_released_after_a_GPU_step_on_a_cuda_node()

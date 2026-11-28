@@ -39,10 +39,11 @@ public static class StageSteps
         // 0.13.94: the frames step on this node may have found the band and decoded it already (OcrBandTap); anything that does not match and OCR decodes the video itself
         var tap = tapId != null && OcrBandTap.On ? OcrBandTap.Load(tapId, w, h, duration) : null;
         if (tapId != null) Log.Info($"ocrsubs {tapId}: {(tap == null ? "no band from the frames step's decode: decoding the video" : tap.NoBand ? "the frames step found no subtitle band" : $"the band from the frames step's decode ({tap.Parts.Count} parts)")}");
-        var band = tap != null ? (tap.NoBand ? null : ((int Y, int H)?)(tap.Y, tap.H)) : await OcrSubs.FindBandAsync(tools, det, rec, dict, video, w, h, 0, duration, workers, _ => { }, ct);
         OcrResult res;
+        var section = await GpuGate.SectionAsync(OrtOptions.Device, "ocrsubs", ct);   // 0.13.98: the band search and the reading; the result files are written after it
         try
         {
+        var band = tap != null ? (tap.NoBand ? null : ((int Y, int H)?)(tap.Y, tap.H)) : await OcrSubs.FindBandAsync(tools, det, rec, dict, video, w, h, 0, duration, workers, _ => { }, ct);
         if (band == null) { progress("no subtitle band: no burned-in subtitles"); res = new OcrResult([], [], 0, 0, w, 0, 0); }
         else
         {
@@ -50,7 +51,7 @@ public static class StageSteps
             res = await OcrSubs.ReadAsync(tools, video, det, rec, dict, w, h, band.Value.Y, band.Value.H, 0, duration, workers, progress, ct, exactSegments: true, bandParts: tap?.Parts.ToList());
         }
         }
-        finally { if (tapId != null) OcrBandTap.Delete(tapId); }
+        finally { section?.Dispose(); if (tapId != null) OcrBandTap.Delete(tapId); }
         var enc = System.Text.Encoding.UTF8;
         await put("ocr/subs.zh.vtt", enc.GetBytes(OcrCues.ToVtt(res.Zh, false)), "text/vtt");
         await put("ocr/subs.zh-Hans.vtt", enc.GetBytes(OcrCues.ToVtt(res.Zh, true)), "text/vtt");

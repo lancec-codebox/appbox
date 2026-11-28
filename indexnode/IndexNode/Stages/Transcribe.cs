@@ -262,7 +262,9 @@ public static class Transcribe
         // the recognisers load while voice detection runs (12 copies of the 234 MB model took ~5.5 s)
         // SharedModel: one loaded recogniser, called from every worker at once (ONNX Runtime sessions allow concurrent runs; each stream is its own)
         int nrec = SharedModel ? 1 : Math.Max(1, workers); var recs = new OfflineRecognizer[nrec]; long loadTicks = Stopwatch.GetTimestamp();
-        var loading = Task.Run(() => Parallel.For(0, nrec, i => recs[i] = SharedModel ? SharedRecognizer(modelPath, tokensPath, threadsPer) : NewRecognizer(modelPath, tokensPath, threadsPer)), ct);
+        // 0.13.98: on the card the recogniser is taken inside the GPU section (after voice detection); the background reload after the last section has it loaded already
+        bool onCard = Provider == "cuda";
+        var loading = onCard ? Task.CompletedTask : Task.Run(() => Parallel.For(0, nrec, i => recs[i] = SharedModel ? SharedRecognizer(modelPath, tokensPath, threadsPer) : NewRecognizer(modelPath, tokensPath, threadsPer)), ct);
         var found = new List<(int Start, float[] Samples)>[pieces];
         Parallel.For(0, pieces, new ParallelOptions { MaxDegreeOfParallelism = pieces, CancellationToken = ct }, k =>
         {
@@ -286,6 +288,10 @@ public static class Transcribe
         double vadSecs = wall.Elapsed.TotalSeconds, speech = segs.Sum(s => s.Samples.Length) / (double)SampleRate;
         progress($"voice detection: {segs.Count} segments, {speech:F0}s of speech in {vadSecs:F1}s ({pieces} pieces)");
 
+        var section = onCard ? GpuGate.SectionSync(OrtOptions.Device, "transcribe", ct) : null;
+        try
+        {
+        if (onCard) { loadTicks = Stopwatch.GetTimestamp(); for (int i = 0; i < nrec; i++) recs[i] = SharedModel ? SharedRecognizer(modelPath, tokensPath, threadsPer) : NewRecognizer(modelPath, tokensPath, threadsPer); }
         loading.Wait(ct); double loadSecs = (Stopwatch.GetTimestamp() - loadTicks) / (double)Stopwatch.Frequency, waitLoad = wall.Elapsed.TotalSeconds - vadSecs;
         var res = new AsrSegment?[segs.Count]; int next = -1, done = 0; batch = Math.Max(1, batch); long decodeSum = 0;
         // 0.13.83: on CUDA one recogniser decodes batches by audio length (longest first); on the CPU the workers take fixed-size batches in order, as before
@@ -325,6 +331,8 @@ public static class Transcribe
         if (!SharedModel) foreach (var rr in recs) rr.Dispose(); // the shared one lives as long as the process
         Log.Info($"transcribe: provider {Provider}, {(SharedModel ? "one shared model, " : "")}voice detection {vadSecs:F1}s ({pieces} pieces), recognition {wall.Elapsed.TotalSeconds - vadSecs:F1}s ({segs.Count} segments, {speech:F0}s of speech; {(plan != null ? $"1 recogniser, {plan.Count} batches of <= {GpuBatchSeconds:F0}s" : $"{workers} recognisers x {threadsPer} thread(s), batch {batch}")}), wall {wall.Elapsed.TotalSeconds:F1}s; model load {loadSecs:F1}s (alongside voice detection; {waitLoad:F1}s waited after it), decode time summed over recognisers {decodeSum / (double)Stopwatch.Frequency:F1}s");
         return res.Where(r => r != null).Select(r => r!).ToList();
+        }
+        finally { section?.Dispose(); }
     }
 
     public const double LanguageChunkSeconds = 15;

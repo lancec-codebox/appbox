@@ -553,7 +553,7 @@ public sealed partial class NodeEngine
             using (await GpuGate.EnterAsync(pdev, "precheck", token))
             {
                 try { await pre.RunAsync(pctx); }   // throws DuplicateFound for a skip (nothing was deleted or rewritten: the done line marks the video for `indexnode trash empty`)
-                finally { GpuGate.AfterStep(pdev, "precheck", o.Workers); }
+                finally { GpuGate.AfterWholeStep(pdev, "precheck", o.Workers); }
             }
         }
         // the pre-check's decision (PASS included) goes on the final done line, read from the record the stage wrote
@@ -595,7 +595,7 @@ public sealed partial class NodeEngine
                 using (await GpuGate.EnterAsync(sdev, step, token))
                 {   // 0.13.92: one GPU step on the card at a time, across lanes; 0.13.95: its GPU models are released after it (even when it failed)
                     try { await handlers[step].RunAsync(ctx); }
-                    finally { GpuGate.AfterStep(sdev, step, o.Workers); }
+                    finally { GpuGate.AfterWholeStep(sdev, step, o.Workers); }   // 0.13.98: sectioned steps release at the end of each section
                 }
             }   // 0.13.32: each step has its own named budget
             done.Add(step); ran.Add(step); avail.Add(step + ".zip");

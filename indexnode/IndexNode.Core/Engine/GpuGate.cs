@@ -19,7 +19,7 @@ public static class GpuGate
     /// <summary>The lock for <paramref name="step"/> on <paramref name="device"/>, or null when the step does not take it (not CUDA, not a GPU step, or the lock is off).</summary>
     public static async Task<IDisposable?> EnterAsync(string? device, string step, CancellationToken ct)
     {
-        if (device != "cuda" || !On || !StepDevice.Capable.Contains(step)) return null;   // 0.13.96: any GPU-capable step that runs on cuda (precheck and frames too, when set to cuda)
+        if (device != "cuda" || !On || !StepDevice.Capable.Contains(step) || Sectioned.Contains(step)) return null;   // 0.13.98: these take it in sections   // 0.13.96: any GPU-capable step that runs on cuda (precheck and frames too, when set to cuda)
         var sw = Stopwatch.StartNew();
         await gate.WaitAsync(ct);
         Interlocked.Add(ref WaitedMs, sw.ElapsedMilliseconds);
@@ -40,6 +40,39 @@ public static class GpuGate
         if (device != "cuda" || !StepDevice.Capable.Contains(step) || Unload == null || Environment.GetEnvironmentVariable("INDEXNODE_GPU_UNLOAD") == "0") return;
         var sw = Stopwatch.StartNew(); Unload(); Interlocked.Increment(ref Unloads);
         Log.Info($"gpu: models released after {step} ({sw.Elapsed.TotalSeconds:0.0}s)");
+    }
+
+    /// <summary>0.13.98 (owner: "Build a finer-grained lock"): steps that take the lock only around their model work (<see cref="SectionAsync"/>), so their CPU work
+    /// (frames out of the zip, audio decode, voice detection, clustering, the zip and its upload) runs beside the other lane's model work.</summary>
+    public static readonly IReadOnlySet<string> Sectioned = new HashSet<string>(StringComparer.Ordinal) { "sscd", "transcribe", "ocrsubs", "cast" };
+
+    /// <summary>0.13.98: the lock for one section of model work. Its models are taken inside it, and at its end they are released (and loaded again in the background), so
+    /// one section at a time means one model's working memory on the card. Null off CUDA or with the lock off.</summary>
+    public static async Task<IDisposable?> SectionAsync(string? device, string step, CancellationToken ct)
+    {
+        if (device != "cuda" || !On) return null;
+        var sw = Stopwatch.StartNew(); await gate.WaitAsync(ct); Waited(step, sw);
+        return new Section(device, step);
+    }
+    /// <summary>The same, for code that is not async (transcribe's decode loop).</summary>
+    public static IDisposable? SectionSync(string? device, string step, CancellationToken ct)
+    {
+        if (device != "cuda" || !On) return null;
+        var sw = Stopwatch.StartNew(); gate.Wait(ct); Waited(step, sw);
+        return new Section(device, step);
+    }
+    static void Waited(string step, Stopwatch sw)
+    {
+        Interlocked.Add(ref WaitedMs, sw.ElapsedMilliseconds);
+        if (sw.Elapsed.TotalSeconds >= 1) Log.Info($"gpu: {step} waited {sw.Elapsed.TotalSeconds:0.0}s for the card");
+    }
+    /// <summary>The step loop's release after a whole step: not for sectioned steps (their sections release).</summary>
+    public static void AfterWholeStep(string? device, string step, int lanes) { if (!Sectioned.Contains(step)) AfterStep(device, step, lanes); }
+
+    sealed class Section(string device, string step) : IDisposable
+    {
+        int done;
+        public void Dispose() { if (Interlocked.Exchange(ref done, 1) != 0) return; try { AfterStep(device, step, 0); } finally { gate.Release(); } }
     }
 
     sealed class Held : IDisposable { int released; public void Dispose() { if (Interlocked.Exchange(ref released, 1) == 0) gate.Release(); } }
