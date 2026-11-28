@@ -129,15 +129,39 @@ public static class Transcribe
     {
         var key = $"{Path.GetFullPath(modelPath)}|{Math.Max(1, threads)}|{Provider}";
         Lazy<OfflineRecognizer> l;
-        lock (recognisers) { if (!recognisers.TryGetValue(key, out l!)) recognisers[key] = l = new Lazy<OfflineRecognizer>(() => NewRecognizer(modelPath, tokensPath, threads), LazyThreadSafetyMode.ExecutionAndPublication); }
+        lock (recognisers) { recSpecs[key] = (modelPath, tokensPath, threads); if (!recognisers.TryGetValue(key, out l!)) recognisers[key] = l = new Lazy<OfflineRecognizer>(() => NewRecognizer(modelPath, tokensPath, threads), LazyThreadSafetyMode.ExecutionAndPublication); }
         return l.Value;
     }
 
-    /// <summary>Disposes the shared recognisers (a batch does this after the transcribe stage).</summary>
-    public static int UnloadRecognizers()
+    static readonly Dictionary<string, (string Model, string Tokens, int Threads)> recSpecs = new();
+
+    /// <summary>0.13.96: disposes the CUDA recognisers (sherpa cannot release only its working memory) and returns how to load each again (the caller does, in the background).</summary>
+    public static List<Action> UnloadCudaReloadable()
     {
+        var rs = new List<OfflineRecognizer>(); var again = new List<Action>();
+        lock (recognisers)
+            foreach (var k in recognisers.Keys.Where(k => k.EndsWith("|cuda", StringComparison.Ordinal)).ToList())
+            {
+                if (recognisers[k].IsValueCreated)
+                {
+                    rs.Add(recognisers[k].Value);
+                    if (recSpecs.TryGetValue(k, out var sp)) again.Add(() => { using (StepDevice.Use("cuda")) SharedRecognizer(sp.Model, sp.Tokens, sp.Threads); });
+                }
+                recognisers.Remove(k);
+            }
+        foreach (var r in rs) try { r.Dispose(); } catch { }
+        return again;
+    }
+
+    /// <summary>Disposes the shared recognisers (a batch does this after the transcribe stage).</summary>
+    public static int UnloadRecognizers(bool cudaOnly = false)
+    {   // 0.13.96: cudaOnly: only the recognisers on the card
         List<OfflineRecognizer> rs = new();
-        lock (recognisers) { foreach (var l in recognisers.Values) if (l.IsValueCreated) rs.Add(l.Value); recognisers.Clear(); }
+        lock (recognisers)
+        {
+            foreach (var k in recognisers.Keys.Where(k => !cudaOnly || k.EndsWith("|cuda", StringComparison.Ordinal)).ToList())
+            { if (recognisers[k].IsValueCreated) rs.Add(recognisers[k].Value); recognisers.Remove(k); }
+        }
         foreach (var r in rs) try { r.Dispose(); } catch { }
         return rs.Count;
     }

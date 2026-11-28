@@ -19,7 +19,7 @@ public static class GpuGate
     /// <summary>The lock for <paramref name="step"/> on <paramref name="device"/>, or null when the step does not take it (not CUDA, not a GPU step, or the lock is off).</summary>
     public static async Task<IDisposable?> EnterAsync(string? device, string step, CancellationToken ct)
     {
-        if (device != "cuda" || !On || !Steps.Contains(step)) return null;
+        if (device != "cuda" || !On || !StepDevice.Capable.Contains(step)) return null;   // 0.13.96: any GPU-capable step that runs on cuda (precheck and frames too, when set to cuda)
         var sw = Stopwatch.StartNew();
         await gate.WaitAsync(ct);
         Interlocked.Add(ref WaitedMs, sw.ElapsedMilliseconds);
@@ -32,11 +32,12 @@ public static class GpuGate
     public static Action? Unload;
     public static int Unloads;
 
-    /// <summary>0.13.95: after a GPU step on a 1-lane CUDA node, release the loaded models so the next step starts on a clean card (each model then loads once per upload).
-    /// Never with more lanes (another lane may be using them). Env INDEXNODE_GPU_UNLOAD=0 keeps them loaded.</summary>
+    /// <summary>0.13.95: after a GPU step, release the loaded GPU models so the next step starts on a clean card (each model then loads once per upload). 0.13.96: on any
+    /// number of lanes: every use of the card is now under the lock (a step that does not take it runs on the CPU), and only CUDA sessions are released, so another lane's
+    /// CPU models are untouched. Env INDEXNODE_GPU_UNLOAD=0 keeps them loaded.</summary>
     public static void AfterStep(string? device, string step, int lanes)
     {
-        if (device != "cuda" || lanes != 1 || !Steps.Contains(step) || Unload == null || Environment.GetEnvironmentVariable("INDEXNODE_GPU_UNLOAD") == "0") return;
+        if (device != "cuda" || !StepDevice.Capable.Contains(step) || Unload == null || Environment.GetEnvironmentVariable("INDEXNODE_GPU_UNLOAD") == "0") return;
         var sw = Stopwatch.StartNew(); Unload(); Interlocked.Increment(ref Unloads);
         Log.Info($"gpu: models released after {step} ({sw.Elapsed.TotalSeconds:0.0}s)");
     }

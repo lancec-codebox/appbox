@@ -142,6 +142,8 @@ public sealed class EngineOptions
     public bool AiStages { get; init; }
     /// <summary>The compute device named in the timing line of a job ("cpu", "cuda"); the desktop sets it from its ONNX settings.</summary>
     public Func<string>? Device { get; init; }
+    /// <summary>0.13.96: --step-device entries (step -> cpu|cuda); see <see cref="StepDevice.For"/>.</summary>
+    public IReadOnlyDictionary<string, string>? StepDevices { get; init; }
     public int ThreadsPerWorker => ThreadSplit.PerWorker(Threads, Workers, WorkerThreads);
     /// <summary>Stop after this long with no job running (a container job that was started for a marker and has no more work); null: never.</summary>
     public TimeSpan? ExitWhenIdle { get; init; }

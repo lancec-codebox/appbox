@@ -7,7 +7,8 @@ namespace IndexNode;
 public static class OrtOptions
 {
     /// <summary>"cpu" (default) or "cuda"; set once at start by `run --gpu` / `--device` / INDEXNODE_DEVICE.</summary>
-    public static string Device { get; set; } = "cpu";
+    public static string Device { get => StepDevice.Current ?? device; set => device = value; }   // 0.13.96: inside a step, that step's device (StepDevice)
+    static string device = "cpu";
     public static int DeviceId { get; set; }
     public static bool Cuda => Device == "cuda";
     /// <summary>Strict mode (INDEXNODE_CUDA_STRICT=1): refuse any graph node on the CPU. Default: the CUDA provider must load and be registered, small shape ops may stay on the CPU.</summary>
@@ -92,14 +93,38 @@ public static class OrtOptions
     {
         var key = $"{Path.GetFullPath(path)}|{Device}:{DeviceId}|{intraThreads}|{convSearch}";
         Lazy<InferenceSession> l;
-        lock (shared) { if (!shared.TryGetValue(key, out l!)) shared[key] = l = new Lazy<InferenceSession>(() => Session(path, intraThreads, quiet, convSearch), LazyThreadSafetyMode.ExecutionAndPublication); }
+        lock (shared) { specs[key] = (path, intraThreads, quiet, convSearch); if (!shared.TryGetValue(key, out l!)) shared[key] = l = new Lazy<InferenceSession>(() => Session(path, intraThreads, quiet, convSearch), LazyThreadSafetyMode.ExecutionAndPublication); }
         return l.Value;
     }
-    /// <summary>Disposes every shared session and forgets it: the next Shared() loads again. A batch calls this between stages so only one stage's models are in memory; nothing may be running on them.</summary>
-    public static int UnloadShared()
+    static readonly Dictionary<string, (string Path, int Threads, bool Quiet, string? Conv)> specs = new();
+
+    /// <summary>0.13.96 (owner: "release not the model but its shared memory"): disposes the CUDA sessions (weights and the arena that holds the step's working memory) and
+    /// returns, for each, how to load it again: the caller loads them again at once, in the background, so the weights are back before the next step and the arena starts empty.</summary>
+    public static List<Action> UnloadCudaReloadable()
     {
+        var sessions = new List<InferenceSession>(); var again = new List<Action>();
+        lock (shared)
+            foreach (var k in shared.Keys.Where(k => k.Contains("|cuda:", StringComparison.Ordinal)).ToList())
+            {
+                if (shared[k].IsValueCreated)
+                {
+                    sessions.Add(shared[k].Value);
+                    if (specs.TryGetValue(k, out var sp)) again.Add(() => { using (StepDevice.Use("cuda")) Shared(sp.Path, sp.Threads, sp.Quiet, sp.Conv); });
+                }
+                shared.Remove(k);
+            }
+        foreach (var s in sessions) try { s.Dispose(); } catch { }
+        return again;
+    }
+    /// <summary>Disposes every shared session and forgets it: the next Shared() loads again. A batch calls this between stages so only one stage's models are in memory; nothing may be running on them.</summary>
+    public static int UnloadShared(bool cudaOnly = false)
+    {   // 0.13.96: cudaOnly: only the sessions on the card (another lane may be using its CPU sessions)
         List<InferenceSession> sessions = new();
-        lock (shared) { foreach (var l in shared.Values) if (l.IsValueCreated) sessions.Add(l.Value); shared.Clear(); }
+        lock (shared)
+        {
+            foreach (var k in shared.Keys.Where(k => !cudaOnly || k.Contains("|cuda:", StringComparison.Ordinal)).ToList())
+            { if (shared[k].IsValueCreated) sessions.Add(shared[k].Value); shared.Remove(k); }
+        }
         foreach (var s in sessions) try { s.Dispose(); } catch { }
         return sessions.Count;
     }

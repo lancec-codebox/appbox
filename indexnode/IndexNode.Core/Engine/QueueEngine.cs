@@ -16,6 +16,8 @@ public sealed partial class NodeEngine
     private readonly ConcurrentDictionary<string, DateTimeOffset> stageBackoff = new();
     private readonly string instanceTag = Guid.NewGuid().ToString("N")[..6];
     private OpCounter ops => o.Ops ?? OpCounter.Current;
+    /// <summary>0.13.96: the device a step runs on (the node's device, or its --step-device entry, or the CUDA default).</summary>
+    private string DevOf(string step) => StepDevice.For(step, o.Device?.Invoke() ?? "cpu", o.StepDevices);
 
     /// <summary>Whether this node runs a queue stage at all (its --stages, the AI opt-in, control.json, a bot back-off).</summary>
     private bool StageEnabled(string stage)
@@ -546,7 +548,13 @@ public sealed partial class NodeEngine
             w.Run.Info.Stage = "precheck"; w.Run.Info.Step = null; RegistryChanged();
             var pj = JobDescriptor.NewStep("precheck", id); pj.Priority = entry.Priority;
             var pctx = NewContext(lane, w, "precheck", pj, w.Local, done.ToArray(), token);
-            await pre.RunAsync(pctx);   // throws DuplicateFound for a skip (nothing was deleted or rewritten: the done line marks the video for `indexnode trash empty`)
+            var pdev = DevOf("precheck");   // 0.13.96: on a CUDA node the pre-check runs on the CPU by default (no wait for the card)
+            using (StepDevice.Use(pdev))
+            using (await GpuGate.EnterAsync(pdev, "precheck", token))
+            {
+                try { await pre.RunAsync(pctx); }   // throws DuplicateFound for a skip (nothing was deleted or rewritten: the done line marks the video for `indexnode trash empty`)
+                finally { GpuGate.AfterStep(pdev, "precheck", o.Workers); }
+            }
         }
         // the pre-check's decision (PASS included) goes on the final done line, read from the record the stage wrote
         string? pcDecision = null; System.Text.Json.Nodes.JsonObject? pcRec = null, pcRoot = null;
@@ -582,10 +590,12 @@ public sealed partial class NodeEngine
             using (o.Meter.BeginStep(o.Meter.Limits.StepLimitFor("process:" + step), $"[process:{step}#{lane}] {id}"))   // the step's marks count against its own budget too
             {
                 await MarkStartAsync(w, step);
-                using (await GpuGate.EnterAsync(o.Device?.Invoke(), step, token))
-                {   // 0.13.92: one GPU step on the card at a time, across lanes; 0.13.95: on one lane its models are released after it (even when it failed)
+                var sdev = DevOf(step);   // 0.13.96: the step's own device (--step-device; on a CUDA node frames runs on the CPU by default)
+                using (StepDevice.Use(sdev))
+                using (await GpuGate.EnterAsync(sdev, step, token))
+                {   // 0.13.92: one GPU step on the card at a time, across lanes; 0.13.95: its GPU models are released after it (even when it failed)
                     try { await handlers[step].RunAsync(ctx); }
-                    finally { GpuGate.AfterStep(o.Device?.Invoke(), step, o.Workers); }
+                    finally { GpuGate.AfterStep(sdev, step, o.Workers); }
                 }
             }   // 0.13.32: each step has its own named budget
             done.Add(step); ran.Add(step); avail.Add(step + ".zip");

@@ -9,7 +9,7 @@ public class GpuGateTests
     public async Task Two_GPU_steps_on_cuda_run_one_at_a_time_and_cpu_steps_do_not_wait()
     {
         Assert.Null(await GpuGate.EnterAsync("cpu", "sscd", default));      // a CPU node: no lock
-        Assert.Null(await GpuGate.EnterAsync("cuda", "frames", default));   // a CPU step: no lock
+        Assert.Null(await GpuGate.EnterAsync("cuda", "centers", default));  // a step that never uses the card: no lock
         var first = await GpuGate.EnterAsync("cuda", "sscd", default); Assert.NotNull(first);
         var second = GpuGate.EnterAsync("cuda", "transcribe", default);
         await Task.Delay(100); Assert.False(second.IsCompleted);           // waits for the card
@@ -19,16 +19,32 @@ public class GpuGateTests
         got!.Dispose(); (await third.WaitAsync(TimeSpan.FromSeconds(5)))!.Dispose();
     }
     [Fact]
-    public void Models_are_released_after_a_GPU_step_only_on_a_one_lane_cuda_node()
+    public void Models_are_released_after_a_GPU_step_on_a_cuda_node()
     {
         int n = 0; var prev = GpuGate.Unload; GpuGate.Unload = () => n++;
         try
         {
             GpuGate.AfterStep("cuda", "cast", 1); Assert.Equal(1, n);       // released
-            GpuGate.AfterStep("cuda", "frames", 1); Assert.Equal(1, n);     // a CPU step: nothing to release
-            GpuGate.AfterStep("cuda", "sscd", 2); Assert.Equal(1, n);       // two lanes: the other lane may be using them
-            GpuGate.AfterStep("cpu", "sscd", 1); Assert.Equal(1, n);        // a CPU node
+            GpuGate.AfterStep("cuda", "centers", 1); Assert.Equal(1, n);    // a step that never uses the card: nothing to release
+            GpuGate.AfterStep("cuda", "sscd", 2); Assert.Equal(2, n);       // 0.13.96: two lanes too (every use of the card is under the lock)
+            GpuGate.AfterStep("cpu", "sscd", 1); Assert.Equal(2, n);        // a CPU node: nothing more
         }
         finally { GpuGate.Unload = prev; }
+    }
+    [Fact]
+    public void Each_step_runs_on_its_chosen_device_and_a_CPU_node_stays_on_the_CPU()
+    {
+        var chosen = StepDevice.Parse("sscd=cpu,frames=cuda");
+        Assert.Equal("cpu", StepDevice.For("precheck", "cuda", null));     // CUDA defaults: the pre-check and frames on the CPU
+        Assert.Equal("cpu", StepDevice.For("frames", "cuda", null));
+        Assert.Equal("cuda", StepDevice.For("transcribe", "cuda", null));
+        Assert.Equal("cpu", StepDevice.For("sscd", "cuda", chosen));        // the flag wins
+        Assert.Equal("cuda", StepDevice.For("frames", "cuda", chosen));
+        Assert.Equal("cpu", StepDevice.For("cast", "cpu", chosen));         // a CPU node never uses the card
+        Assert.Equal("cuda", StepDevice.For("centers", "cuda", chosen));    // not a model step: the node's device
+        Assert.Throws<ArgumentException>(() => StepDevice.Parse("centers=cpu"));
+        Assert.Throws<ArgumentException>(() => StepDevice.Parse("sscd=gpu"));
+        using (StepDevice.Use("cpu")) Assert.Equal("cpu", StepDevice.Current);
+        Assert.Null(StepDevice.Current);
     }
 }

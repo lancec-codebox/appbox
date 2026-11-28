@@ -50,7 +50,7 @@ public sealed class Args
 public static class Program
 {
     public const string Usage = """
-        indexnode run [--shadow --out-local <dir> [--set versions.cast=2]... [--with-import process,group]] [--set stage.check=stop]... (0.13.89: a live node's own stage switches, stop|drain only) [--no-precheck] [--stages download,process,comments] [--no-refresh] [--gpu] [--device cpu|cuda] [--exit-when-idle 10m] [--allow-out-of-region] [--lanes 1] [--ai-stages] [--gpu-fallback 30m|off] [--once] [--max-jobs N] [--jobs process=2,download=1] [--threads N] [--node-name N]
+        indexnode run [--shadow --out-local <dir> [--set versions.cast=2]... [--with-import process,group]] [--set stage.check=stop]... (0.13.89: a live node's own stage switches, stop|drain only) [--step-device precheck=cpu,frames=cpu,sscd=cuda] (0.13.96: per-step device on a CUDA node; these two are the defaults) [--no-precheck] [--stages download,process,comments] [--no-refresh] [--gpu] [--device cpu|cuda] [--exit-when-idle 10m] [--allow-out-of-region] [--lanes 1] [--ai-stages] [--gpu-fallback 30m|off] [--once] [--max-jobs N] [--jobs process=2,download=1] [--threads N] [--node-name N]
                       [--status-out <file> [--status-every 60s]] [--budget N] [--schedule "<cron>" --window 3h] [--ai-base-url U --ai-key K --ai-text-model M --ai-vision-model M --ai-api chat|responses|auto --ai-session-id S]
         indexnode cast recluster <id>|--ids <file> [--merge-at D] [--split [--split-sim S] [--split-min N]] [--threshold T] [--min-faces N] [--local <root>] [--out-local <dir>]   (0.13.23: re-clusters a drama's stored faces (cast.zip), read-only; old against new groups, merges with distances, proposed splits)
         indexnode cast reembed <id>|--ids <file> --rec w600k_mbf|w600k_r50|glintr100 [--rec-path <file.onnx>] [--decoder libjpeg|ffmpeg] [--fp32] [--out-local <dir>] [--threads N] [--local <root>]   (0.13.23, a dev tool; --fp32 also writes faces_<model>.f32, unrounded: re-embeds a drama's stored faces from the stored frames and landmarks with another recognizer; writes faces_<model>.f16 + json locally, read-only on the store)
@@ -337,14 +337,26 @@ public static class Commands
             StepVersions.SetCode("cast", StepVersions.CastRepaired); StepVersions.SetCode("actors", StepVersions.ActorsLinked);
         }   // no probe: no handler, so the node never claims actors
         foreach (var st in Protocol.StepStages) handlers[st] = handlers["process"]; // a step job is a process job with one step
-        GpuGate.Unload = () => { OrtOptions.UnloadShared(); Transcribe.UnloadRecognizers(); };   // 0.13.95: used on a 1-lane CUDA node after each GPU step
+        GpuGate.Unload = () =>
+        {   // 0.13.96: after each GPU step its GPU models are disposed (that frees the working memory the arenas hold) and loaded again at once, in the background
+            var again = OrtOptions.UnloadCudaReloadable(); again.AddRange(Transcribe.UnloadCudaReloadable());
+            if (again.Count == 0 || Environment.GetEnvironmentVariable("INDEXNODE_GPU_RELOAD") == "0") return;
+            _ = Task.Run(() =>
+            {
+                var sw = System.Diagnostics.Stopwatch.StartNew(); int ok = 0;
+                foreach (var load in again) try { load(); ok++; } catch (Exception e) when (e is not OutOfMemoryException) { Log.Info("gpu: loading a model again failed (" + e.Message + "); the next step loads it"); }
+                Log.Info($"gpu: {ok} model(s) loaded again in the background ({sw.Elapsed.TotalSeconds:0.0}s)");
+            });
+        };
+        var stepDevices = StepDevice.Parse(a.Get("step-device"));   // 0.13.96
+        if (OrtOptions.Device == "cuda") Console.Error.WriteLine("indexnode: step devices: " + string.Join(", ", StepDevice.Capable.OrderBy(x => x).Select(s => $"{s}={StepDevice.For(s, "cuda", stepDevices)}")));
         var limits = BuildLimits(a, cfg, nodeId);
         var ai = AiConfig.Resolve(cfg.Ai, k => a.Get(k), Environment.GetEnvironmentVariable);
         Redact.Register(ai.Key);
         ProcessStage.Ai = ai;
         var opts = new EngineOptions
         {
-            Device = () => OrtOptions.Device,
+            Device = () => OrtOptions.Device, StepDevices = stepDevices,
             NodeId = nodeId, Name = nodeName, AiStages = aiStages && ai.Configured, Ready = new ReadyOptions(cfg.Actors?.IndexMinUploads ?? 25, cfg.Actors?.IndexMaxWaitMinutes ?? 10),
             Version = typeof(Program).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "0.1.0",
             Steps = ProcessStage.SupportedSteps(cfg),
