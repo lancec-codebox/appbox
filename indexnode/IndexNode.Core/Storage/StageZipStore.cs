@@ -383,10 +383,13 @@ public sealed partial class StageZipStore(IStore inner, string cacheDir) : IStor
                 foreach (var e in old.Entries.Values.Where(e => !files.ContainsKey(e.Name) && !e.Name.StartsWith(StageLayout.CropsDir, StringComparison.Ordinal)))
                 { var f = Path.Combine(work, "old-" + H(e.Name)); await File.WriteAllBytesAsync(f, await ZipFormat.ReadMemberAsync(old.Src, e, ct), ct); files[e.Name] = f; }
             var zip = Path.Combine(work, stage + ".zip");
-            var built = await StageZipBuilder.BuildAsync(stage, files, p.Downloaded, zip, ct);
+            var swc = System.Diagnostics.Stopwatch.StartNew();   // 0.13.97 (owner: "I don't know if we have any measurements on that"): the commit's own time, by part
+            var built = await StageZipBuilder.BuildAsync(stage, files, p.Downloaded, zip, ct); double tBuild = swc.Elapsed.TotalSeconds;
             var prefix = blob[..(blob.Length - $"videos/{videoId}/{stage}.zip".Length)];
-            var md = await StageZipBuilder.MetadataAsync(inner, prefix, videoId, stage, ZipFormat.Sha256Of(zip), nodeId, built.Summary, ct);
-            var wrote = await inner.PutZipAsync(blob, zip, md, null, onlyIfNew, ct);
+            var sha = ZipFormat.Sha256Of(zip); double tSha = swc.Elapsed.TotalSeconds - tBuild;
+            var md = await StageZipBuilder.MetadataAsync(inner, prefix, videoId, stage, sha, nodeId, built.Summary, ct); double tMeta = swc.Elapsed.TotalSeconds - tBuild - tSha;
+            var wrote = await inner.PutZipAsync(blob, zip, md, null, onlyIfNew, ct); double tUp = swc.Elapsed.TotalSeconds - tBuild - tSha - tMeta;
+            Log.Info($"commit {videoId}/{stage}.zip: {new FileInfo(zip).Length / 1048576.0:F1} MB in {built.Entries.Count} members{(merge ? " (merged)" : "")}: build {tBuild:F2}s, sha256 {tSha:F2}s, inputs {tMeta:F2}s, upload {tUp:F2}s, total {swc.Elapsed.TotalSeconds:F2}s");
             views.TryRemove(blob, out _); absent.Clear();
             if (pending.TryRemove(blob, out _)) { try { Directory.Delete(StageDir(blob), true); } catch { } }
             return wrote;
