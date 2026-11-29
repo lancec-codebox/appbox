@@ -19,7 +19,7 @@ public sealed class ClassifyStage(IStore store, Func<DateTimeOffset>? clock = nu
     public static int Batch = int.TryParse(Environment.GetEnvironmentVariable("INDEXNODE_CLASSIFY_BATCH"), out var cb0) && cb0 > 0 ? cb0 : AiBatch;
     public static int Parallel = int.TryParse(Environment.GetEnvironmentVariable("INDEXNODE_CLASSIFY_PARALLEL"), out var cp0) && cp0 > 0 ? cp0 : 4;
     /// <summary>The singleton is due again this long after a run that left nothing unclassified.</summary>
-    public static readonly TimeSpan IdleEvery = TimeSpan.FromMinutes(10);
+    public static readonly TimeSpan IdleEvery = TimeSpan.FromMinutes(10), FailedEvery = TimeSpan.FromMinutes(5);
     private readonly Func<DateTimeOffset> now = clock ?? (() => DateTimeOffset.UtcNow);
     /// <summary>The AI for classification (chat + model), or null when this node has none.</summary>
     public Func<(IChat Chat, string Model)?> Ai { get; init; } = () => null;
@@ -45,13 +45,19 @@ public sealed class ClassifyStage(IStore store, Func<DateTimeOffset>? clock = nu
                         if (part.Any(p => p.Id == o["id"]!.ToString())) got.TryAdd(o["id"]!.ToString(), o);
                 }
                 catch (OperationCanceledException) { throw; }
-                catch (Exception e) when (!first) { Log.Info($"classify: asking again for {part.Count} left-out upload(s) failed ({e.Message})"); }
+                catch (Exception e) when (first && IsFiltered(e)) { Log.Info($"classify: the AI endpoint's content filter blocked the answer for {part.Count} upload(s); asking in smaller batches"); }   // 0.13.110
+                catch (Exception e) when (!first) { Log.Info($"classify: asking again for {part.Count} left-out upload(s) failed ({Short(e.Message)})"); }
             }
             remaining = batch.Where(e => !got.ContainsKey(e.Id)).ToList(); last = size; first = false;
             if (remaining.Count > 0) Log.Info($"classify: the AI left out {remaining.Count} of {batch.Count} upload(s) (e.g. {remaining[0].Id}); asking again{(size > 1 ? " in smaller batches" : "")}");
         }
         return (got, remaining);
     }
+
+    /// <summary>0.13.110 (2026-11-29, wupeter DeepSeek-V4.1-Flash-1017): the endpoint's content filter blocks a whole answer when one title trips it (400, finish_reason content_filter);
+    /// the batch is then split like one the AI left uploads out of, down to single uploads, and a single upload still blocked counts as a miss.</summary>
+    public static bool IsFiltered(Exception e) => e.Message.Contains("content_filter", StringComparison.Ordinal);
+    static string Short(string m) => m.Length > 200 ? m[..200] + "..." : m;
 
     public static string Blob(Paths paths, string id) => $"{paths.Prefix}classify/{id}.json";
 
@@ -173,13 +179,22 @@ public sealed class ClassifyStage(IStore store, Func<DateTimeOffset>? clock = nu
         var answers = batches.Select(async batch =>
         {
             await gate.WaitAsync(ct);
-            try { var es = batch.Select(x => new ClassifyEntry { Id = x.Id, Title = x.Job.Title, Duration = x.Job.Duration, ChannelName = x.Job.ChannelName }).ToList(); return (es, await AskAsync(chat0, model0, null, es, ct)); }
+            var es = batch.Select(x => new ClassifyEntry { Id = x.Id, Title = x.Job.Title, Duration = x.Job.Duration, ChannelName = x.Job.ChannelName }).ToList();
+            try { return (es, await AskAsync(chat0, model0, null, es, ct), (Exception?)null); }
+            catch (Exception e) when (e is not OperationCanceledException) { return (es, (new Dictionary<string, JsonObject>(), es), e); }   // 0.13.110: one failed call loses only its own batch
             finally { gate.Release(); }
         }).ToList();
+        int failedBatches = 0; Exception? firstError = null;
         for (int bi = 0; bi < batches.Count; bi++)
         {
             var batch = batches[bi]; var model = model0;
-            var (entries, (byId, missing)) = await answers[bi];
+            var (entries, (byId, missing), err) = await answers[bi];
+            if (err != null)
+            {   // 0.13.110: the call failed (not an answer that left uploads out): its uploads stay unclassified, with no miss counted, and come back in a later run
+                failedBatches++; firstError ??= err;
+                Log.Info($"classify: an AI call for {batch.Count} upload(s) failed ({Short(err.Message)}); they stay unclassified for a later run");
+                continue;
+            }
             foreach (var (x, e) in batch.Zip(entries).Where(p => !byId.ContainsKey(p.Second.Id)))
             {
                 // no answer even one at a time: it stays unclassified with a counter; the third miss gives up on it
@@ -196,11 +211,14 @@ public sealed class ClassifyStage(IStore store, Func<DateTimeOffset>? clock = nu
                 await Decide(x.Id, x.Job, c, o["kind"]?.ToString() ?? "", (o["reason"]?.ToString() ?? "") + (o["language"] is { } l ? $" [{l}]" : ""), "ai", model, true); aiCount++;
             }
         }
+        bool allFailed = batches.Count > 0 && failedBatches == batches.Count;   // 0.13.110: every AI call failed (the endpoint down?): the run ends and is due again after FailedEvery, not at once
+        if (allFailed) Log.Info($"classify: all {batches.Count} AI call(s) failed (e.g. {Short(firstError!.Message)}); the next run in {FailedEvery.TotalMinutes:F0} min");
         await Flush();
         job.Attempts = 0; job.LastError = null; job.LastPolled = at;
         if (onWork) { job.Entries = null; job.Result = await RunResults.SpillAsync(store, paths, ClassifyJobs.Subject, result!, ct); }
         bool more = all.Count > todo.Count;   // (a drama left unclassified after a miss is picked up again in the next round)
-        ctx.NextDue = Protocol.Utc(more ? now() : now() + IdleEvery);
+        ctx.NextDue = Protocol.Utc(allFailed ? now() + FailedEvery : more || failedBatches > 0 ? now() : now() + IdleEvery);
+        if (allFailed) job.LastError = "classify: every AI call failed: " + Short(firstError!.Message);
         Log.Info($"classify all: {todo.Count} of {all.Count} unclassified: {stored} already decided, {rule} too short, {dead} unavailable, {aiCount} by AI{(noAnswer > 0 ? $", {noAnswer} without an AI answer" : "")}; {yes} candidate(s), {no} rejected{(more ? "; more remain" : "")}");
     }
 }

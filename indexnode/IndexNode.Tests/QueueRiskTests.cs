@@ -49,7 +49,7 @@ public class QueueRiskTests : IDisposable
     sealed class Chat(Func<string, int, string> answer) : IChat
     {
         public readonly List<string> Prompts = [];
-        public Task<string> ChatAsync(string model, JsonNode content, CancellationToken ct) { var p = content.GetValue<string>(); Prompts.Add(p); return Task.FromResult(answer(p, Prompts.Count)); }
+        public Task<string> ChatAsync(string model, JsonNode content, CancellationToken ct) { var p = content.GetValue<string>(); int n; lock (Prompts) { Prompts.Add(p); n = Prompts.Count; } return Task.FromResult(answer(p, n)); }
     }
     static List<string> IdsIn(string p) => p.Split('\n').Where(l => Regex.IsMatch(l, @"^v\d{10} \|")).Select(l => l[..11]).ToList();
     static string Reply(IEnumerable<string> ids) => "{\"videos\":[" + string.Join(",", ids.Select(i => $"{{\"id\":\"{i}\",\"candidate\":true,\"kind\":\"full\",\"language\":\"zh\",\"reason\":\"r\"}}")) + "]}";
@@ -113,6 +113,42 @@ public class QueueRiskTests : IDisposable
         Assert.DoesNotContain(s.Blobs.Keys, k => k.Contains("/classify/", StringComparison.Ordinal) && k.EndsWith(".json", StringComparison.Ordinal));   // and no decision blob per upload
         Assert.Contains("shorter than 60 min", q.Read(st => st.Entry(Id(0), "download"))!.LastError);
         Assert.All(Enumerable.Range(1, 4), i => Assert.Equal("pending", q.Read(st => st.Entry(Id(i), "download"))!.State));
+    }
+
+    [Fact]
+    public async Task A_batch_the_content_filter_blocks_is_split_down_to_the_one_upload_that_trips_it()
+    {
+        var (s, q) = await Q();
+        for (int i = 1; i <= 40; i++) await AddUnclassified(q, i);
+        var chat = new Chat((p, n) => IdsIn(p).Contains(Id(7))
+            ? throw new InvalidOperationException("400 from the AI endpoint: {\"choices\":[{\"finish_reason\":\"content_filter\"}]}") : Reply(IdsIn(p)));
+        await RunAll(s, q, chat);
+        Assert.Equal(39, Enumerable.Range(1, 40).Count(i => q.Read(st => st.Entry(Id(i), "download"))!.State == "pending"));
+        var left = q.Read(st => st.Entry(Id(7), "download"))!;
+        Assert.Equal(Tags.Unclassified, left.State); Assert.Equal(1, left.Job!.ClassifyMisses);   // blocked even alone: a miss, asked again in a later run
+    }
+
+    [Fact]
+    public async Task One_failed_ai_call_loses_only_its_own_batch_and_the_run_comes_back_at_once()
+    {
+        var (s, q) = await Q();
+        for (int i = 0; i < 80; i++) await AddUnclassified(q, i);
+        var chat = new Chat((p, n) => IdsIn(p).Contains(Id(50)) ? throw new InvalidOperationException("500 from the AI endpoint: busy") : Reply(IdsIn(p)));
+        var ctx = await RunAll(s, q, chat);
+        Assert.All(Enumerable.Range(0, 40), i => Assert.Equal("pending", q.Read(st => st.Entry(Id(i), "download"))!.State));
+        Assert.All(Enumerable.Range(40, 40), i => { var e = q.Read(st => st.Entry(Id(i), "download"))!; Assert.Equal(Tags.Unclassified, e.State); Assert.Null(e.Job!.ClassifyMisses); });   // no miss counted for a failed call
+        Assert.Equal(Protocol.Utc(Now), ctx.NextDue);
+    }
+
+    [Fact]
+    public async Task When_every_ai_call_fails_nothing_is_decided_and_the_next_run_waits_five_minutes()
+    {
+        var (s, q) = await Q();
+        for (int i = 0; i < 50; i++) await AddUnclassified(q, i);
+        var chat = new Chat((p, n) => throw new InvalidOperationException("503 from the AI endpoint: down"));
+        var ctx = await RunAll(s, q, chat);
+        Assert.All(Enumerable.Range(0, 50), i => Assert.Equal(Tags.Unclassified, q.Read(st => st.Entry(Id(i), "download"))!.State));
+        Assert.Equal(Protocol.Utc(Now + ClassifyStage.FailedEvery), ctx.NextDue);
     }
 
     [Fact]
