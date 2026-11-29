@@ -72,7 +72,9 @@ public sealed class ClassifyStage(IStore store, Func<DateTimeOffset>? clock = nu
 
     public async Task RunAsync(JobContext ctx)
     {
-        if (ctx.Job.JobId == ClassifyJobs.SingletonId) { await RunAllAsync(ctx); return; }
+        // 0.13.109: the engine names the job after its queue subject ("classify"), not the singleton's own id ("all"): both mean the singleton. Before, a claimed singleton
+        // fell through to the per-channel path below (2026-11-29: a store read and write per upload, and the 404s of the reads opened the storage breaker after 58 uploads)
+        if (ctx.Job.JobId is ClassifyJobs.SingletonId or ClassifyJobs.Subject) { await RunAllAsync(ctx); return; }
         var job = ctx.Job; var ct = ctx.Token; var paths = ctx.Paths;
         var entries = job.Entries ?? [];
         ctx.Report("classify", $"{entries.Count} uploads of {job.Name}");

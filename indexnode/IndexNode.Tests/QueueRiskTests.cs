@@ -99,6 +99,23 @@ public class QueueRiskTests : IDisposable
     }
 
     [Fact]
+    public async Task A_singleton_claimed_through_the_engine_runs_the_all_path_and_reads_no_blob_per_upload()
+    {
+        var (s, q) = await Q();
+        await AddUnclassified(q, 0, duration: 30 * 60); for (int i = 1; i < 5; i++) await AddUnclassified(q, i, duration: 70 * 60);
+        await ClassifyJobs.EnsureSingletonAsync(q, default);
+        var entry = q.Read(st => st.Entry(ClassifyJobs.Subject, "classify"))!;
+        var job = NodeEngine.BodyOf(entry, ClassifyJobs.Subject);   // what the engine hands the stage: the job named after its subject
+        var ctx = new JobContext { Job = job, Stage = "classify", BlobName = ClassifyJobs.Subject, Worker = 1, Queue = q, Store = s, Paths = P, NodeId = "n", Token = default, ThreadShare = () => 1, Report = (_, _) => { } };
+        int gets = s.Gets.Count; var chat = Omits([]);
+        await new ClassifyStage(s, () => Now) { Ai = () => (chat, "m") }.RunAsync(ctx);
+        Assert.DoesNotContain(s.Gets.Skip(gets), g => g.Contains("/classify/", StringComparison.Ordinal));   // no stored-decision read per upload
+        Assert.DoesNotContain(s.Blobs.Keys, k => k.Contains("/classify/", StringComparison.Ordinal) && k.EndsWith(".json", StringComparison.Ordinal));   // and no decision blob per upload
+        Assert.Contains("shorter than 60 min", q.Read(st => st.Entry(Id(0), "download"))!.LastError);
+        Assert.All(Enumerable.Range(1, 4), i => Assert.Equal("pending", q.Read(st => st.Entry(Id(i), "download"))!.State));
+    }
+
+    [Fact]
     public async Task The_ai_gets_40_uploads_per_request_and_a_run_takes_the_oldest_400()
     {
         var (s, q) = await Q();
