@@ -107,6 +107,18 @@ public class DownloadRunsTests
     }
 
     [Fact]
+    public async Task The_next_classify_hand_over_carries_each_uploads_misses_so_far()
+    {
+        var unc = QLine.Add("u3", "download", new JobDescriptor { Stage = "download", JobId = "u3", AddedAt = At, Title = "silent", Duration = 3000, ChannelName = "c", ClassifyMisses = 2 }, At, 0, null, "unclassified");
+        var r = await Rig.Make(QLine.Add("classify", "classify", new JobDescriptor { Stage = "classify", JobId = "all", Name = "classify all", AddedAt = At }, At), unc);
+        await r.S.PutAsync(P.Control, System.Text.Encoding.UTF8.GetBytes("{\"v\":1,\"classify\":\"on\"}"), null, null, false, default);
+        Assert.Equal(1, await r.Svc.TopUpAsync(default));
+        var handed = r.Work.Read(w => w.Subjects["classify"].Entries["classify"].Job!);
+        var batch = System.Text.Json.JsonSerializer.Deserialize<List<ClassifyEntry>>(r.S.Blobs[handed.InputBlob!].Data, Protocol.Json)!;
+        Assert.Equal(2, batch.Single().Misses);   // 0.13.114: before, the hand-over dropped it and every run started the upload at 0 misses
+    }
+
+    [Fact]
     public async Task Without_anything_to_classify_the_singleton_stays_in_the_full_queue()
     {
         var r = await Rig.Make(QLine.Add("classify", "classify", new JobDescriptor { Stage = "classify", JobId = "all", AddedAt = At }, At));

@@ -86,7 +86,7 @@ public static class ClassifyJobs
         {
             if (res.Count >= max) break;
             var t = x.Entry.Job?.Title; if (t != null && t.Length > 160) t = t[..160];
-            var e = new ClassifyEntry { Id = x.Id, Title = t, Duration = x.Entry.Job?.Duration, ChannelName = x.Entry.Job?.ChannelName, Availability = x.Entry.Job?.Availability };
+            var e = new ClassifyEntry { Id = x.Id, Title = t, Duration = x.Entry.Job?.Duration, ChannelName = x.Entry.Job?.ChannelName, Availability = x.Entry.Job?.Availability, Misses = x.Entry.Job?.ClassifyMisses };   // 0.13.114: with its misses
             int n = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(e).Length + 1;
             if (res.Count > 0 && bytes + n > maxBytes) break;
             res.Add(e); bytes += n;

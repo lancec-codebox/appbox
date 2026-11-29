@@ -147,7 +147,7 @@ public sealed class ClassifyStage(IStore store, Func<DateTimeOffset>? clock = nu
         bool onWork = queue.Paths.IsWorkQueue; var result = onWork ? new RunResult { Decisions = [] } : null;
         if (onWork && (job.Entries == null || job.Entries.Count == 0) && job.InputBlob != null && await store.GetAsync(job.InputBlob, ct) is { } ib)   // 0.13.108: the batch handed over in a blob
             job.Entries = JsonSerializer.Deserialize<List<ClassifyEntry>>(ib.Data, Protocol.Json) ?? [];
-        var all = onWork ? (job.Entries ?? []).Select(e => (Id: e.Id, Entry: new QEntry { Stage = "download", Job = new JobDescriptor { Stage = "download", JobId = e.Id, Title = e.Title, Duration = e.Duration, ChannelName = e.ChannelName, Availability = e.Availability } })).ToList() : ClassifyJobs.ListUnclassified(queue);   // from the queue's memory: no listing, no reads
+        var all = onWork ? (job.Entries ?? []).Select(e => (Id: e.Id, Entry: new QEntry { Stage = "download", Job = new JobDescriptor { Stage = "download", JobId = e.Id, Title = e.Title, Duration = e.Duration, ChannelName = e.ChannelName, Availability = e.Availability, ClassifyMisses = e.Misses } })).ToList() : ClassifyJobs.ListUnclassified(queue);   // 0.13.114: with its misses   // from the queue's memory: no listing, no reads
         var todo = onWork ? all : all.Take(MaxPerRun).ToList();   // 0.13.108: on the work queue the service already sized the batch
         ctx.Report("classify", $"{todo.Count} of {all.Count} unclassified");
         if (job.CountDay != at[..10]) { job.CountDay = at[..10]; job.Classified = 0; job.Rejected = 0; }

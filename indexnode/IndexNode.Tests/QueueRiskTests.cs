@@ -180,6 +180,19 @@ public class QueueRiskTests : IDisposable
     }
 
     [Fact]
+    public async Task On_the_work_queue_an_upload_handed_over_with_two_misses_is_given_up_at_its_third()
+    {
+        var (s, _) = await Q();
+        var work = new JobQueue(s, P.DownloadWork, "t"); await work.LoadAsync(default);
+        var job = new JobDescriptor { Stage = "classify", JobId = ClassifyJobs.Subject, Entries = [new ClassifyEntry { Id = Id(1), Title = "A drama", Duration = 90 * 60, ChannelName = "Chan", Misses = 2 }, new ClassifyEntry { Id = Id(2), Title = "A drama", Duration = 90 * 60, ChannelName = "Chan" }] };
+        var ctx = new JobContext { Job = job, Stage = "classify", BlobName = ClassifyJobs.Subject, Worker = 1, Queue = work, Store = s, Paths = P, NodeId = "n", Token = default, ThreadShare = () => 1, Report = (_, _) => { } };
+        await new ClassifyStage(s, () => Now) { Ai = () => (Omits([Id(1), Id(2)]), "m") }.RunAsync(ctx);
+        var res = (await RunResults.ResolveAsync(s, job.Result!, default))!;
+        var d1 = res.Decisions!.Single(d => d.Id == Id(1)); Assert.Equal(false, d1.Candidate); Assert.Equal("no AI answer", d1.Kind);
+        var d2 = res.Decisions!.Single(d => d.Id == Id(2)); Assert.Null(d2.Candidate); Assert.Equal(1, d2.Misses);
+    }
+
+    [Fact]
     public async Task The_ai_gets_40_uploads_per_request_and_a_run_takes_the_oldest_400()
     {
         var (s, q) = await Q();

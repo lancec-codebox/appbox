@@ -388,6 +388,8 @@ public sealed class ClassifyEntry
     public string? Title { get; set; }
     public double? Duration { get; set; }
     public string? ChannelName { get; set; }
+    /// <summary>0.13.114: the upload's AI misses so far (JobDescriptor.ClassifyMisses), carried to the node so the third miss gives it up; before, every hand-over started at 0 and the unanswered few looped forever. Absent when none, so the hand-over's size is unchanged.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] public int? Misses { get; set; }
 }
 
 public sealed class CompressSettings
