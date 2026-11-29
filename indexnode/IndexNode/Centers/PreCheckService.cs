@@ -92,6 +92,16 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
     }
 
     /// <summary>The inline sample check: the sample files the sample stage uploaded (index/videos/&lt;id&gt;/sample/) read from the store, the same two-segment decision as the check stage, the full record back. WRITES NOTHING (the caller holds the lease and writes video.json and the queue lines). Runs in a step scope of the storage breaker; the answer carries its op counts.</summary>
+    /// <summary>0.13.113 (owner 2026-11-29: the per-video record says whether an upload is a duplicate, of what, and when): the check's record goes into the upload's media table row
+    /// here, in region (s_precheck and its query fields checkDecision/checkMatch/checkGroup/checkAt): one Merge, no read. The sample node that asked (a runner) writes only video.json,
+    /// so before this a check reached the row only when processing later rewrote the whole document, and a duplicate (never processed) never did. A failed write is logged, never fails the check.</summary>
+    public static async Task RecordRowAsync(IStore store, string id, JsonObject rec, CancellationToken ct)
+    {
+        if (MediaTables.For(store) is not { } table) return;
+        try { await table.MergeAsync(MediaTables.Upload, id, MediaRecords.Props(new JsonObject { ["precheck"] = rec.DeepClone() }, ["precheck"]), ct); }
+        catch (Exception e) when (e is not OperationCanceledException) { Log.Info($"serve: check {id}: the media table row was not updated ({Redact.Sas(e.Message)})"); }
+    }
+
     public async Task<JsonObject> CheckAsync(string id, bool excludeSelf, CancellationToken ct)
     {
         if (!System.Text.RegularExpressions.Regex.IsMatch(id, "^[A-Za-z0-9_-]{6,40}$")) throw new ArgumentException("id is not a video id");
@@ -108,6 +118,7 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
             var ctx = new JobContext { Job = job, Stage = "check", Store = store, Paths = paths, NodeId = "serve", Token = ct, ThreadShare = () => threads, Report = (_, _) => { } };
             var run = await stage.AnalyzeSampleAsync(ctx, null, ct, strict: true);
             var rec = run!.Record;
+            await RecordRowAsync(store, id, rec, ct);   // 0.13.113
             var rows = meter.StepTable();
             var ops = new JsonObject { ["total"] = meter.StepOps, ["failed"] = rows.Sum(r => r.Failed), ["notModified"] = rows.Sum(r => r.NotModified), ["top"] = new JsonArray(rows.OrderByDescending(r => r.Count).Take(5).Select(r => (JsonNode?)new JsonObject { ["site"] = r.Site, ["op"] = r.Op, ["count"] = r.Count, ["failed"] = r.Failed }).ToArray()) };
             Interlocked.Increment(ref checks);
@@ -384,6 +395,8 @@ public static class ServeCommand
             Console.WriteLine($"serve: SHADOW: reads the real store, writes nothing to it; every write goes under {od}");
         }
         else if (a.Get("out-local") != null) throw new ArgumentException("--out-local goes with --shadow (serve writes to the store it reads unless it runs in shadow)");
+        // 0.13.113: the serve attaches the media table too (before, only the `run` path did, so a serve given the table SAS wrote no row). Not in shadow, not on a local folder.
+        if (store is RestStore && !string.IsNullOrWhiteSpace(cfg.MediaTableSas) && !a.Has("no-table")) { MediaTables.Attach(store, new RestMediaTable(http, cfg.MediaTableSas)); Console.WriteLine("serve: media table attached (writes; reads follow control media-table-read)"); }
         store = StageZipStore.Wrap(store, zips);
         if (inL != null) store = new MeteredStore(store);   // a RestStore meters itself; a local folder is counted here, so /v1/check reports its ops either way
         int threads = Math.Max(1, a.Get("threads") is { } t ? int.Parse(t) : cfg.EffectiveThreads); int port = a.Get("port") is { } p ? int.Parse(p) : 8080;
