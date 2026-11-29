@@ -253,6 +253,24 @@ public sealed class SearchIndexCache(string root, TimeSpan recheck, Func<DateTim
     SearchData? mem; DateTimeOffset checkedAt = DateTimeOffset.MinValue; string? headEtag;
     public int HeadReads { get; private set; }
     public int Downloads { get; private set; }
+    public int Pruned { get; private set; }
+    /// <summary>0.13.102: only the loaded version stays in the local cache: the other v&lt;N&gt; folders beside it are deleted. Every version used to stay (about 100 MB each, a new one every 15-20 minutes),
+    /// which filled the search service's 20 GB disk in about a day (2026-11-28: "No space left on device", every check and frame lookup failing until the replica was replaced). Returns the folders deleted.</summary>
+    public static int PruneOthers(string root, string keepDir)
+    {
+        int n = 0;
+        try
+        {
+            var keep = Path.GetFullPath(Path.Combine(root, keepDir.TrimEnd('/'))); var parent = Path.GetDirectoryName(keep); if (parent == null || !Directory.Exists(parent)) return 0;
+            foreach (var d in Directory.GetDirectories(parent, "v*"))
+            {
+                if (string.Equals(Path.GetFullPath(d), keep, StringComparison.Ordinal) || !int.TryParse(Path.GetFileName(d)[1..], out _)) continue;
+                try { Directory.Delete(d, true); n++; } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            }
+        }
+        catch (IOException) { } catch (UnauthorizedAccessException) { }
+        return n;
+    }
     /// <summary>0.13.31: the loaded index with no store read and no wait (null before the first load). A search uses it: the version moves only when GetAsync (start-up, the refresh loop) sees head.yaml change.</summary>
     public SearchData? Loaded => Volatile.Read(ref mem);
 
@@ -297,6 +315,7 @@ public sealed class SearchIndexCache(string root, TimeSpan recheck, Func<DateTim
                 if (d.Catalog != null) await local.PutAsync(dir + Catalog.File, d.Catalog.ToGzip(), null, null, false, ct, "application/gzip");
                 await local.PutAsync(dir + "bits.bin", d.Bits, null, null, false, ct, "application/octet-stream");   // last: a half-written folder fails the load above and is fetched again
             }
+            Pruned += PruneOthers(root, SearchData.Dir(paths, version));   // 0.13.102
             return mem = d;
         }
         finally { gate.Release(); }
