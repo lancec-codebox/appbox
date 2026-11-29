@@ -151,6 +151,34 @@ public class QueueRiskTests : IDisposable
         Assert.Equal(Protocol.Utc(Now + ClassifyStage.FailedEvery), ctx.NextDue);
     }
 
+    sealed class HangingChat(string hangOn) : IChat
+    {
+        public async Task<string> ChatAsync(string model, JsonNode content, CancellationToken ct)
+        {
+            var p = content.GetValue<string>();
+            if (IdsIn(p).Contains(hangOn)) await Task.Delay(Timeout.Infinite, ct);
+            return Reply(IdsIn(p));
+        }
+    }
+
+    [Fact]
+    public async Task An_ai_call_that_hangs_times_out_and_loses_only_its_own_batch()
+    {
+        var (s, q) = await Q();
+        for (int i = 0; i < 80; i++) await AddUnclassified(q, i);
+        var was = ClassifyStage.CallTimeout; ClassifyStage.CallTimeout = TimeSpan.FromMilliseconds(300);
+        try
+        {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var ctx = await RunAll(s, q, new HangingChat(Id(50)));
+            Assert.True(sw.Elapsed < TimeSpan.FromSeconds(20));
+            Assert.All(Enumerable.Range(0, 40), i => Assert.Equal("pending", q.Read(st => st.Entry(Id(i), "download"))!.State));
+            Assert.All(Enumerable.Range(40, 40), i => Assert.Equal(Tags.Unclassified, q.Read(st => st.Entry(Id(i), "download"))!.State));
+            Assert.Equal(Protocol.Utc(Now), ctx.NextDue);
+        }
+        finally { ClassifyStage.CallTimeout = was; }
+    }
+
     [Fact]
     public async Task The_ai_gets_40_uploads_per_request_and_a_run_takes_the_oldest_400()
     {

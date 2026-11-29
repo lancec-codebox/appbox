@@ -20,6 +20,8 @@ public sealed class ClassifyStage(IStore store, Func<DateTimeOffset>? clock = nu
     public static int Parallel = int.TryParse(Environment.GetEnvironmentVariable("INDEXNODE_CLASSIFY_PARALLEL"), out var cp0) && cp0 > 0 ? cp0 : 4;
     /// <summary>The singleton is due again this long after a run that left nothing unclassified.</summary>
     public static readonly TimeSpan IdleEvery = TimeSpan.FromMinutes(10), FailedEvery = TimeSpan.FromMinutes(5);
+    /// <summary>0.13.112: the longest one AI call may take (env INDEXNODE_CLASSIFY_CALL_TIMEOUT, seconds; default 180). A timed-out call is a failed call: its batch stays for a later run.</summary>
+    public static TimeSpan CallTimeout = TimeSpan.FromSeconds(int.TryParse(Environment.GetEnvironmentVariable("INDEXNODE_CLASSIFY_CALL_TIMEOUT"), out var ctt) && ctt > 0 ? ctt : 180);
     private readonly Func<DateTimeOffset> now = clock ?? (() => DateTimeOffset.UtcNow);
     /// <summary>The AI for classification (chat + model), or null when this node has none.</summary>
     public Func<(IChat Chat, string Model)?> Ai { get; init; } = () => null;
@@ -40,7 +42,11 @@ public sealed class ClassifyStage(IStore store, Func<DateTimeOffset>? clock = nu
                 var part = remaining.Skip(i).Take(size).ToList();
                 try
                 {
-                    var res = await chat.JsonAsync(model, JsonValue.Create(Prompt(channel, part))!, "submit_classification", ct);
+                    // 0.13.112: one AI call gets CallTimeout (2026-11-29: a call to the gateway hung 20 min under the HTTP client's 30-min timeout while the lease kept the job alive)
+                    using var call = CancellationTokenSource.CreateLinkedTokenSource(ct); call.CancelAfter(CallTimeout);
+                    JsonObject res;
+                    try { res = await chat.JsonAsync(model, JsonValue.Create(Prompt(channel, part))!, "submit_classification", call.Token); }
+                    catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw new TimeoutException($"the AI call for {part.Count} upload(s) took longer than {CallTimeout.TotalSeconds:F0} s"); }
                     foreach (var o in ((res["videos"] as JsonArray) ?? []).OfType<JsonObject>().Where(o => o["id"] != null))
                         if (part.Any(p => p.Id == o["id"]!.ToString())) got.TryAdd(o["id"]!.ToString(), o);
                 }
