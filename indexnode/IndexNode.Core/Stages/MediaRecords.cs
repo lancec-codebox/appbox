@@ -5,7 +5,7 @@ namespace IndexNode;
 
 /// <summary>
 /// 0.13.37: the per-upload row of the Azure Table `media` (PartitionKey "upload", RowKey the upload id). Every top-level section of video.json is one JSON-string property of the row, named s_&lt;section&gt;; the flat query fields are
-/// written by the section that owns them (grouping: seq, kind, joinUpload; ai: aiFlag, aiScore; youtube: title, channel, duration, the curated metadata; speech: speechLanguage). The stretches of a grouping record and any section over
+/// written by the section that owns them (grouping: seq, kind, joinUpload, groupedAt; precheck: checkDecision, checkMatch, checkGroup, checkAt; ai: aiFlag, aiScore; youtube: title, channel, duration, the curated metadata; speech: speechLanguage). The stretches of a grouping record and any section over
 /// <see cref="MediaTables.MaxStringChars"/> characters stay in the per-upload blobs (the row's inBlob lists them).
 /// </summary>
 public static class MediaRecords
@@ -68,6 +68,10 @@ public static class MediaRecords
                 break;
             case "grouping":
                 Put("seq", sec["seq"]); var prop = sec["proposal"] as JsonObject; Put("kind", prop?["kind"]); Put("joinUpload", prop?["joinUpload"]);
+                Put("groupedAt", sec["at"]);   // 0.13.111: when the group step decided (new drama, or joined to joinUpload's)
+                break;
+            case "precheck":   // 0.13.111 (owner 2026-11-29): the sample check's duplicate decision, what it matched and WHEN, as query fields
+                Put("checkDecision", sec["decision"]); Put("checkMatch", sec["matchUpload"]); Put("checkGroup", sec["groupId"]); Put("checkAt", sec["at"]);
                 break;
             case "ai": Put("aiFlag", sec["flag"]); Put("aiScore", sec["score"]); break;
             case "speech": Put("speechLanguage", sec["language"]); break;
@@ -87,7 +91,7 @@ public static class MediaRecords
         }
         return root;
     }
-    static readonly HashSet<string> Flats = new(StringComparer.Ordinal) { "title", "description", "channel", "uploader", "channelId", "uploadDate", "availability", "subtitleLanguages", "autoCaptionLanguages", "subtitleFormats", "audioLanguages", "audioLanguage", "kind", "joinUpload", "speechLanguage", "data", "seqBlob", InBlob, DocRev };
+    static readonly HashSet<string> Flats = new(StringComparer.Ordinal) { "title", "description", "channel", "uploader", "channelId", "uploadDate", "availability", "subtitleLanguages", "autoCaptionLanguages", "subtitleFormats", "audioLanguages", "audioLanguage", "kind", "joinUpload", "groupedAt", "checkDecision", "checkMatch", "checkGroup", "checkAt", "speechLanguage", "data", "seqBlob", InBlob, DocRev };
 
     /// <summary>The sections that differ between two documents (added, changed or removed), as top-level names.</summary>
     public static List<string> Changed(JsonObject before, JsonObject after)

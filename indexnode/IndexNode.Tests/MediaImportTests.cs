@@ -12,6 +12,23 @@ public class MediaImportTests
     }));
 
     [Fact]
+    public void A_row_carries_the_duplicate_decision_what_it_matched_and_when_as_query_fields()
+    {
+        var docs = new Dictionary<string, VideoJson.Doc>
+        {
+            ["d1"] = new(null, new JsonObject { ["v"] = 1, ["id"] = "d1",
+                ["precheck"] = new JsonObject { ["decision"] = "duplicate", ["matchUpload"] = "m1", ["groupId"] = "g-1", ["at"] = "2026-11-25T23:31:59Z" } }),
+            ["j1"] = new(null, new JsonObject { ["v"] = 1, ["id"] = "j1",
+                ["precheck"] = new JsonObject { ["decision"] = "new", ["at"] = "2026-11-28T10:00:00Z" },
+                ["grouping"] = new JsonObject { ["seq"] = 7, ["at"] = "2026-11-28T11:00:00Z", ["proposal"] = new JsonObject { ["kind"] = "join", ["joinUpload"] = "m2" } } }),
+        };
+        var rows = MediaImport.BuildRows(docs).ToDictionary(r => r.Id, r => r.Props);
+        Assert.Equal(("duplicate", "m1", "g-1", "2026-11-25T23:31:59Z"), ((string)rows["d1"]["checkDecision"]!, (string)rows["d1"]["checkMatch"]!, (string)rows["d1"]["checkGroup"]!, (string)rows["d1"]["checkAt"]!));
+        Assert.Equal(("new", "2026-11-28T10:00:00Z"), ((string)rows["j1"]["checkDecision"]!, (string)rows["j1"]["checkAt"]!));
+        Assert.Equal(("join", "m2", "2026-11-28T11:00:00Z"), ((string)rows["j1"]["kind"]!, (string)rows["j1"]["joinUpload"]!, (string)rows["j1"]["groupedAt"]!));
+    }
+
+    [Fact]
     public async Task Local_then_apply_equals_direct_batches_are_100_and_a_rerun_changes_nothing()
     {
         var rows = MediaImport.BuildRows(Docs(250)); var rep = MediaImport.Plan(rows, 250);
