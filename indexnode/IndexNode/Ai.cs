@@ -103,6 +103,8 @@ public sealed class AiClient(HttpClient http, AiConfig cfg) : IChat
     }
 
     private const string MaxTokens = "max_tokens", MaxCompletion = "max_completion_tokens";
+    /// <summary>Experiment: reasoning_effort for chat models (env INDEXNODE_AI_REASONING, e.g. high); unset = the model's default (no thinking for DeepSeek V4.1 Flash).</summary>
+    public static string? Reasoning = Environment.GetEnvironmentVariable("INDEXNODE_AI_REASONING");
     private readonly ConcurrentDictionary<string, string> tokenParam = new();
 
     /// <summary>Chat POST with the output budget under the spelling the model needs (gpt-* models: max_completion_tokens); one 400 naming the parameter retries with the other spelling, remembered per model.</summary>
@@ -110,6 +112,7 @@ public sealed class AiClient(HttpClient http, AiConfig cfg) : IChat
     {
         var first = tokenParam.GetValueOrDefault(model) ?? (IsGpt(model) ? MaxCompletion : MaxTokens);
         body[first] = MaxOutputTokens;
+        if (Reasoning is { Length: > 0 } re && !IsGpt(model)) body["reasoning_effort"] = re;   // experiment (owner 2026-11-29: "I don't know if we're using thinking at all"): DeepSeek V4.1 on wupeter takes none | high | max; nothing is sent unless set
         var r = await PostAsync("/chat/completions", body, ct);
         if (r.Status == 400 && r.Body.Contains(first, StringComparison.Ordinal))
         {

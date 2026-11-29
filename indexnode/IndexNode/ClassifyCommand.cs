@@ -72,21 +72,27 @@ public static class ClassifyCommand
         if (!ai.Configured) throw new InvalidOperationException("no AI endpoint");
         var model = ai.TextModel ?? throw new InvalidOperationException("no ai.text-model");
         var entries = System.Text.Json.JsonSerializer.Deserialize<List<ClassifyEntry>>(File.ReadAllText(inFile), Protocol.Json) ?? [];
+        if (a.Get("ai-reasoning") is { } re) AiClient.Reasoning = re;   // none | high | max
+        int par = a.Get("parallel") is { } pp ? Math.Max(1, int.Parse(pp)) : 1, size = a.Get("batch") is { } bb ? Math.Max(1, int.Parse(bb)) : ClassifyStage.AiBatch;
         using var http = Commands.NewHttp(); var client = new AiClient(http, ai);
         var res = new System.Text.Json.Nodes.JsonObject(); int missing = 0; var sw = System.Diagnostics.Stopwatch.StartNew();
-        for (int i = 0; i < entries.Count; i += ClassifyStage.AiBatch)
+        var gate = new SemaphoreSlim(par); var tasks = new List<Task>(); var lk = new object();
+        for (int i0 = 0; i0 < entries.Count; i0 += size)
         {
-            var batch = entries.Skip(i).Take(ClassifyStage.AiBatch).ToList();
+            int i = i0; var batch = entries.Skip(i).Take(size).ToList(); await gate.WaitAsync();
+            tasks.Add(Task.Run(async () => { try {
             try
             {
                 var (got, miss) = await ClassifyStage.AskAsync(client, model, null, batch, default);
-                foreach (var kv in got) res[kv.Key] = kv.Value.DeepClone(); missing += miss.Count;
+                lock (lk) { foreach (var kv in got) res[kv.Key] = kv.Value.DeepClone(); missing += miss.Count; }
             }
-            catch (Exception e) when (e is not OperationCanceledException) { Console.Error.WriteLine($"batch {i / ClassifyStage.AiBatch}: {Redact.Sas(e.Message)}"); foreach (var x in batch) res[x.Id] = new System.Text.Json.Nodes.JsonObject { ["error"] = Redact.Sas(e.Message) }; }
-            Console.Error.WriteLine($"{Math.Min(i + ClassifyStage.AiBatch, entries.Count)}/{entries.Count} ({sw.Elapsed.TotalSeconds:F0}s)");
+            catch (Exception e) when (e is not OperationCanceledException) { Console.Error.WriteLine($"batch {i / size}: {Redact.Sas(e.Message)}"); lock (lk) foreach (var x in batch) res[x.Id] = new System.Text.Json.Nodes.JsonObject { ["error"] = Redact.Sas(e.Message) }; }
+            Console.Error.WriteLine($"{Math.Min(i + size, entries.Count)}/{entries.Count} ({sw.Elapsed.TotalSeconds:F0}s)");
+            } finally { gate.Release(); } }));
         }
+        await Task.WhenAll(tasks);
         File.WriteAllText(outFile, res.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }));
-        Console.WriteLine($"classify whatif ({model}): {entries.Count} uploads, {res.Count} answered, {missing} left out by the AI, {sw.Elapsed.TotalSeconds:F0}s -> {outFile}");
+        Console.WriteLine($"classify whatif ({model}, reasoning {AiClient.Reasoning ?? "default"}, batch {size} x {par} in parallel): {entries.Count} uploads, {res.Count} answered, {missing} left out by the AI, {sw.Elapsed.TotalSeconds:F0}s -> {outFile}");
         return 0;
     }
 
