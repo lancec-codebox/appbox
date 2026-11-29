@@ -14,6 +14,8 @@ public sealed class AvailabilityStage(ITools tools, IStore store, Func<DateTimeO
 {
     private readonly Func<DateTimeOffset> now = clock ?? (() => DateTimeOffset.UtcNow);
     public const string SweepId = "sweep";
+    /// <summary>0.13.106: at most this many videos a run are mapped to their channel through info.json (inside download.zip, about 12 store ops each).</summary>
+    public const int InfoFallback = 50;
     public static string MembersBlob(Paths p) => $"{p.Prefix}channels/members.json";
     public static string StateBlob(Paths p, string id) => $"{p.Prefix}videos/{id}/availability.json";
     public static string SummaryBlob(Paths p) => $"{p.Prefix}availability.json";
@@ -38,8 +40,22 @@ public sealed class AvailabilityStage(ITools tools, IStore store, Func<DateTimeO
         ctx.Report("availability", $"{tracked.Count} tracked videos");
         // 2. each video's channel, read once and remembered
         var members = await J(MembersBlob(paths), ct) ?? new JsonObject(); int learned = 0;
-        foreach (var id in tracked.Where(id => members[id] == null))
-            if (await J(paths.Video(id, "info.json"), ct) is { } info && info["channel_id"]?.ToString() is { Length: > 0 } cid) { members[id] = cid; members[id + "|name"] = info["channel"]?.ToString(); learned++; }
+        // 0.13.106: the channel of each video from its video.json (youtube.channelId) through the aggregate, read once; info.json sits inside download.zip, where one read cost about
+        // 12 store ops, and the first sweep of 2026-11-29 spent its 12,000-op budget on the first 1,000 of 5,500 videos. info.json stays the fallback for at most InfoFallback videos a run.
+        var need = tracked.Where(id => members[id] == null).ToList(); int unmapped = 0;
+        if (need.Count > 0)
+        {
+            var docs = await VideoJson.ReadManyAsync(store, paths, need, ct, all: true);
+            int fallback = 0;
+            foreach (var id in need)
+            {
+                var yt = docs.TryGetValue(id, out var d) ? d?.Root["youtube"] as JsonObject : null;
+                if (yt?["channelId"]?.ToString() is { Length: > 0 } cid) { members[id] = cid; members[id + "|name"] = yt["channel"]?.ToString(); learned++; continue; }
+                if (fallback++ < InfoFallback && await J(paths.Video(id, "info.json"), ct) is { } info && info["channel_id"]?.ToString() is { Length: > 0 } c2) { members[id] = c2; members[id + "|name"] = info["channel"]?.ToString(); learned++; continue; }
+                unmapped++;
+            }
+            if (unmapped > 0) Log.Info($"availability: {unmapped} tracked videos have no channel yet (no youtube.channelId in video.json; the next sweep tries again)");
+        }
         if (learned > 0) await store.PutAsync(MembersBlob(paths), Encoding(members), null, null, false, ct);
         var byChannel = tracked.Where(id => members[id] != null).GroupBy(id => members[id]!.ToString()).ToDictionary(g => g.Key, g => g.ToList());
         // 3. a channel is "ingest" when it has a watch job (its new uploads are classified and downloaded), else "check" only (owner, 2026-11-14):

@@ -120,4 +120,17 @@ public class AvailabilityTests
         await new AvailabilityStage(yt.Tools(), s, () => Now.AddDays(2)).RunAsync(new JobContext { Job = AvailabilityStage.NewSweep(), Stage = "availability", BlobName = "sweep", LeaseId = "l", Worker = 1, Queue = await Loaded(s), Store = s, Paths = P, NodeId = "n", Token = default, ThreadShare = () => 1, Report = (_, _) => { } });
         var c2 = J(s, AvailabilityStage.SummaryBlob(P))["channelList"]!.AsArray().OfType<JsonObject>().First(o => o["id"]!.ToString() == C2); Assert.Equal((1, 0), ((int)c2["added"]!, (int)c2["dropped"]!));
     }
+
+    [Fact]
+    public async Task The_channel_comes_from_video_json_and_info_json_is_not_read_for_it()
+    {
+        var s = new FakeStore(); var yt = new Yt();
+        var q = new JobQueue(s, P, "t"); await q.LoadAsync(default);
+        await q.AppendLinesAsync([QLine.Add(Id('v'), "download", new JobDescriptor { Stage = "download", JobId = Id('v') }, "2026-11-14T00:00:00Z", null, null, "done")], default);
+        await VideoJson.UpdateAsync(s, P, Id('v'), r => r["youtube"] = new JsonObject { ["channelId"] = C2, ["channel"] = "Chan" }, default);
+        yt.Channels[C2] = [Id('v')];
+        await Sweep(s, yt);
+        Assert.DoesNotContain(s.Gets, g => g.EndsWith("info.json", StringComparison.Ordinal));
+        var sum = J(s, AvailabilityStage.SummaryBlob(P)); Assert.Equal(1, (int)sum["mapped"]!); Assert.Equal(C2, sum["channelList"]![0]!["id"]!.ToString());
+    }
 }
