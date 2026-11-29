@@ -64,9 +64,9 @@ public class QueueRiskTests : IDisposable
         await new ClassifyStage(s, () => Now) { Ai = () => (chat, "m") }.RunAllAsync(ctx);
         return ctx;
     }
-    static async Task AddUnclassified(JobQueue q, int i, int priority = 0)
+    static async Task AddUnclassified(JobQueue q, int i, int priority = 0, double? duration = 90 * 60)
     {
-        var d = JobDescriptor.NewDownload("https://www.youtube.com/watch?v=" + Id(i), 480, null); d.JobId = Id(i); d.Title = "A drama"; d.Duration = 90 * 60; d.ChannelName = "Chan"; d.AddedAt = $"2026-11-17T10:{i / 60:D2}:{i % 60:D2}Z"; d.Priority = priority;
+        var d = JobDescriptor.NewDownload("https://www.youtube.com/watch?v=" + Id(i), 480, null); d.JobId = Id(i); d.Title = "A drama"; d.Duration = duration; d.ChannelName = "Chan"; d.AddedAt = $"2026-11-17T10:{i / 60:D2}:{i % 60:D2}Z"; d.Priority = priority;
         await ClassifyJobs.CreateUnclassifiedAsync(q, d, default);
     }
 
@@ -77,6 +77,25 @@ public class QueueRiskTests : IDisposable
         for (int i = 0; i < 5; i++) await AddUnclassified(q, i);            // older, priority 0
         for (int i = 5; i < 8; i++) await AddUnclassified(q, i, 200);       // newer, a source at 200
         Assert.Equal([Id(5), Id(6), Id(7), Id(0), Id(1), Id(2), Id(3), Id(4)], ClassifyJobs.ListUnclassified(q).Select(x => x.Id));
+    }
+
+    [Fact]
+    public async Task Under_an_hour_and_without_a_length_are_excluded_by_rule_and_only_the_rest_goes_to_the_ai_in_parallel()
+    {
+        var (s, q) = await Q();
+        await AddUnclassified(q, 0, duration: 59 * 60); await AddUnclassified(q, 1, duration: null); await AddUnclassified(q, 2, duration: 0);
+        for (int i = 3; i < 103; i++) await AddUnclassified(q, i, duration: 61 * 60);
+        var was = (ClassifyStage.Batch, ClassifyStage.Parallel); ClassifyStage.Batch = 25; ClassifyStage.Parallel = 3;
+        try
+        {
+            var chat = Omits([]); await RunAll(s, q, chat);
+            Assert.Equal(4, chat.Prompts.Count); Assert.All(chat.Prompts, p => Assert.Equal(25, IdsIn(p).Count));   // 100 uploads, 25 a call
+            Assert.DoesNotContain(chat.Prompts, p => IdsIn(p).Contains(Id(0)) || IdsIn(p).Contains(Id(1)) || IdsIn(p).Contains(Id(2)));
+            Assert.Contains("shorter than 60 min", q.Read(st => st.Entry(Id(0), "download"))!.LastError);
+            Assert.All(new[] { Id(1), Id(2) }, id => Assert.Contains("no length", q.Read(st => st.Entry(id, "download"))!.LastError));
+            Assert.All(Enumerable.Range(3, 100), i => Assert.Equal("pending", q.Read(st => st.Entry(Id(i), "download"))!.State));
+        }
+        finally { (ClassifyStage.Batch, ClassifyStage.Parallel) = was; }
     }
 
     [Fact]

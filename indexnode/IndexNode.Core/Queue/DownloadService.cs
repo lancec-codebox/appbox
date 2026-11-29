@@ -363,7 +363,10 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
         var due = full.Read(st => st.Subjects.Values.Where(s => s.ClaimBy == null).SelectMany(s => s.Entries.Values.Where(e => IsRun(e.Stage) && Ready(e, now) && QueueSplit.RefreshSeedable(e, dyn, cls)).Select(e => (s.Id, E: e))).ToList())
             .Where(x => !have.Contains(x.Id + "/" + x.E.Stage)).OrderByDescending(x => x.E.Priority).ThenBy(x => x.E.Due, StringComparer.Ordinal).ThenBy(x => x.Id, StringComparer.Ordinal).ToList();
         if (due.Count == 0) return 0;
-        var unclassified = due.Any(x => x.E.Stage == "classify") ? ClassifyJobs.HandOver(ClassifyJobs.ListUnclassified(full), ClassifyBatch) : [];   // 0.13.105: capped by size, so the line fits the queue
+        var unclassified = due.Any(x => x.E.Stage == "classify") ? ClassifyJobs.ListUnclassified(full).Take(ClassifyBatch).Select(x => new ClassifyEntry { Id = x.Id, Title = x.Entry.Job?.Title, Duration = x.Entry.Job?.Duration, ChannelName = x.Entry.Job?.ChannelName, Availability = x.Entry.Job?.Availability }).ToList() : [];
+        string? classifyBlob = null;   // 0.13.108: the batch goes over in a blob (a queue line held only about 60 uploads); the line carries the blob's name
+        if (unclassified.Count > 0 && store != null) { classifyBlob = work.Paths.Prefix + "jobs/download/results/classify-input.json"; await store.PutAsync(classifyBlob, System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(unclassified), null, null, false, ct); }
+        else if (unclassified.Count > 0) unclassified = ClassifyJobs.HandOver(unclassified.Select(e => (e.Id, new QEntry { Job = new JobDescriptor { Title = e.Title, Duration = e.Duration, ChannelName = e.ChannelName, Availability = e.Availability } })), ClassifyBatch);   // no store (tests): 0.13.105's size cap
         string? availBlob = null;
         if (due.Any(x => x.E.Stage == "availability")) { if (store == null) due = due.Where(x => x.E.Stage != "availability").ToList(); else availBlob = await WriteAvailabilityInputAsync(ct); }
         if (due.Count == 0) return 0;
@@ -376,7 +379,7 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
                 {
                     if (st.Entry(id, e.Stage) != null) continue;
                     var j = Sources.Clone(e.Job ?? new JobDescriptor { Stage = e.Stage, JobId = id }); j.Result = null;
-                    if (e.Stage == "classify") { if (unclassified.Count == 0) continue; j.Entries = unclassified; }
+                    if (e.Stage == "classify") { if (unclassified.Count == 0) continue; if (classifyBlob != null) { j.Entries = null; j.InputBlob = classifyBlob; } else j.Entries = unclassified; }
                     if (e.Stage == "availability") j.InputBlob = availBlob;   // nothing to decide: it stays in the full queue until there is
                     l.Add(QLine.Add(id, e.Stage, j, at, e.Priority, e.Due.Length > 0 ? e.Due : at));
                 }

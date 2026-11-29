@@ -93,7 +93,8 @@ public class DownloadRunsTests
         await r.S.PutAsync(P.Control, System.Text.Encoding.UTF8.GetBytes("{\"v\":1,\"classify\":\"on\"}"), null, null, false, default);
         await r.S.PutAsync(P.Control, System.Text.Encoding.UTF8.GetBytes("{\"v\":1,\"classify\":\"on\"}"), null, null, false, default);
         Assert.Equal(1, await r.Svc.TopUpAsync(default));
-        var batch = r.Work.Read(w => w.Subjects["classify"].Entries["classify"].Job!.Entries!); Assert.Equal(["u1", "u2", "u3"], batch.Select(x => x.Id).OrderBy(x => x).ToList());
+        var handed = r.Work.Read(w => w.Subjects["classify"].Entries["classify"].Job!); Assert.Null(handed.Entries); Assert.NotNull(handed.InputBlob);   // 0.13.108: the batch goes over in a blob, the line carries its name
+        var batch = System.Text.Json.JsonSerializer.Deserialize<List<ClassifyEntry>>(r.S.Blobs[handed.InputBlob!].Data, Protocol.Json)!; Assert.Equal(["u1", "u2", "u3"], batch.Select(x => x.Id).OrderBy(x => x).ToList());
         var body = r.Work.Read(w => w.Subjects["classify"].Entries["classify"].Job!); body.Entries = null; body.LastPolled = At;
         body.Result = new RunResult { Decisions = [new() { Id = "u1", Candidate = true, Kind = "drama", Reason = "r" }, new() { Id = "u2", Candidate = false, Kind = "vlog", Reason = "no" }, new() { Id = "u3", Misses = 1 }] };
         await r.Finish("classify", "classify", body, Later);

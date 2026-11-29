@@ -13,7 +13,11 @@ namespace IndexNode;
 /// </summary>
 public sealed class ClassifyStage(IStore store, Func<DateTimeOffset>? clock = null) : IStageHandler
 {
-    public const int MinMinutes = 20, AiBatch = 40, MaxPerRun = 400;
+    /// <summary>0.13.108 (owner, 2026-11-29: "less than an hour is excluded"): was 20.</summary>
+    public const int MinMinutes = 60, AiBatch = 40, MaxPerRun = 400;
+    /// <summary>0.13.108: uploads in one AI call (env INDEXNODE_CLASSIFY_BATCH, default 40) and AI calls at once (INDEXNODE_CLASSIFY_PARALLEL, default 4).</summary>
+    public static int Batch = int.TryParse(Environment.GetEnvironmentVariable("INDEXNODE_CLASSIFY_BATCH"), out var cb0) && cb0 > 0 ? cb0 : AiBatch;
+    public static int Parallel = int.TryParse(Environment.GetEnvironmentVariable("INDEXNODE_CLASSIFY_PARALLEL"), out var cp0) && cp0 > 0 ? cp0 : 4;
     /// <summary>The singleton is due again this long after a run that left nothing unclassified.</summary>
     public static readonly TimeSpan IdleEvery = TimeSpan.FromMinutes(10);
     private readonly Func<DateTimeOffset> now = clock ?? (() => DateTimeOffset.UtcNow);
@@ -127,8 +131,10 @@ public sealed class ClassifyStage(IStore store, Func<DateTimeOffset>? clock = nu
         var queue = ctx.Queue ?? throw new InvalidOperationException("classify runs on the queue");
         // 0.13.26: on a downloader's work queue the service hands the batch over on the job (Entries) and takes the decisions back on the done line (Result); nothing is written to a queue here
         bool onWork = queue.Paths.IsWorkQueue; var result = onWork ? new RunResult { Decisions = [] } : null;
+        if (onWork && (job.Entries == null || job.Entries.Count == 0) && job.InputBlob != null && await store.GetAsync(job.InputBlob, ct) is { } ib)   // 0.13.108: the batch handed over in a blob
+            job.Entries = JsonSerializer.Deserialize<List<ClassifyEntry>>(ib.Data, Protocol.Json) ?? [];
         var all = onWork ? (job.Entries ?? []).Select(e => (Id: e.Id, Entry: new QEntry { Stage = "download", Job = new JobDescriptor { Stage = "download", JobId = e.Id, Title = e.Title, Duration = e.Duration, ChannelName = e.ChannelName, Availability = e.Availability } })).ToList() : ClassifyJobs.ListUnclassified(queue);   // from the queue's memory: no listing, no reads
-        var todo = all.Take(MaxPerRun).ToList();
+        var todo = onWork ? all : all.Take(MaxPerRun).ToList();   // 0.13.108: on the work queue the service already sized the batch
         ctx.Report("classify", $"{todo.Count} of {all.Count} unclassified");
         if (job.CountDay != at[..10]) { job.CountDay = at[..10]; job.Classified = 0; job.Rejected = 0; }
         int stored = 0, rule = 0, dead = 0, aiCount = 0, yes = 0, no = 0, noAnswer = 0;
@@ -149,6 +155,8 @@ public sealed class ClassifyStage(IStore store, Func<DateTimeOffset>? clock = nu
             var d = entry.Job ?? new JobDescriptor { JobId = id, Stage = "download" };
             var b = id;
             // (no stored-decision read: the queue is the record, an unclassified entry was never decided; old stored decisions are applied once by the split)
+            if (d.Duration is null or <= 0)                                                              // 2a. 0.13.108: no length in the listing (owner: these go, no AI)
+            { await Decide(id, d, false, "no length", "no length in the listing", "rule", null, true); rule++; continue; }
             if (d.Duration is { } dur && dur < MinMinutes * 60)                                          // 2. the length rule
             { await Decide(id, d, false, "short", $"{dur / 60:F0} min: shorter than {MinMinutes} min", "rule", null, true); rule++; continue; }
             if (ClassifyJobs.IsUnavailable(d))                                                          // 3. dead videos, before any AI call
@@ -156,12 +164,20 @@ public sealed class ClassifyStage(IStore store, Func<DateTimeOffset>? clock = nu
             ask.Add((b, d));                                                                            // 4. the AI
         }
         if (ask.Count > 0 && Ai() is not { } ai) throw new JobSkipped("no AI endpoint on this node: classify needs one");
-        for (int i = 0; i < ask.Count; i += AiBatch)
+        // 0.13.108: the AI calls run Parallel at a time; their answers are applied one batch after another (the decisions and counters are not shared across threads)
+        var batches = new List<List<(string Id, JobDescriptor Job)>>(); for (int i = 0; i < ask.Count; i += Batch) batches.Add(ask.Skip(i).Take(Batch).ToList());
+        var (chat0, model0) = ask.Count > 0 ? Ai()!.Value : default;
+        using var gate = new SemaphoreSlim(Parallel);
+        var answers = batches.Select(async batch =>
         {
-            var (chat, model) = Ai()!.Value;
-            var batch = ask.Skip(i).Take(AiBatch).ToList();
-            var entries = batch.Select(x => new ClassifyEntry { Id = x.Id, Title = x.Job.Title, Duration = x.Job.Duration, ChannelName = x.Job.ChannelName }).ToList();
-            var (byId, missing) = await AskAsync(chat, model, null, entries, ct);
+            await gate.WaitAsync(ct);
+            try { var es = batch.Select(x => new ClassifyEntry { Id = x.Id, Title = x.Job.Title, Duration = x.Job.Duration, ChannelName = x.Job.ChannelName }).ToList(); return (es, await AskAsync(chat0, model0, null, es, ct)); }
+            finally { gate.Release(); }
+        }).ToList();
+        for (int bi = 0; bi < batches.Count; bi++)
+        {
+            var batch = batches[bi]; var model = model0;
+            var (entries, (byId, missing)) = await answers[bi];
             foreach (var (x, e) in batch.Zip(entries).Where(p => !byId.ContainsKey(p.Second.Id)))
             {
                 // no answer even one at a time: it stays unclassified with a counter; the third miss gives up on it
