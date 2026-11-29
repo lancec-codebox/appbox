@@ -93,4 +93,31 @@ public class AvailabilityTests
         int gets = s.Gets.Count; await Sweep(s, yt);
         Assert.DoesNotContain(s.Gets.Skip(gets), g => g.EndsWith("/availability.json") && ids.Any(id => g.Contains("/" + id + "/")));   // no per-upload state read
     }
+
+    [Fact]
+    public async Task The_next_sweep_counts_the_videos_each_channel_added_and_dropped_since_the_last_one_and_a_failed_listing_keeps_the_old_ids()
+    {
+        var s = new FakeStore(); var yt = new Yt();
+        await Track(s, Id('a'), C1); await Track(s, Id('b'), C2);
+        yt.Channels[C1] = [Id('a'), Id('p'), Id('q')]; yt.Channels[C2] = [Id('b'), Id('r')];
+        await Sweep(s, yt);
+        var first = J(s, AvailabilityStage.SummaryBlob(P));
+        Assert.Equal(0, (int)first["channelsCompared"]!); Assert.Null(first["previousAt"]);   // nothing to compare on the first sweep
+        Assert.True(s.Exists(AvailabilityStage.ListingsBlob(P)));
+        // a day later: C1 added two uploads and dropped q (taken down); C2's listing fails
+        yt.Channels[C1] = [Id('a'), Id('p'), Id('s'), Id('t')]; yt.Channels.Remove(C2);
+        var tools = yt.Tools(); var inner = tools.YtDlpOverride!;
+        tools.YtDlpOverride = (args, x, y) => args[^1].Contains(C2) ? Task.FromResult(new ProcResult(1, "", "ERROR: [youtube] This channel does not exist.")) : inner(args, x, y);
+        var job = AvailabilityStage.NewSweep();
+        var ctx = new JobContext { Job = job, Stage = "availability", BlobName = job.JobId, LeaseId = "l", Worker = 1, Queue = await Loaded(s), Store = s, Paths = P, NodeId = "n", Token = default, ThreadShare = () => 1, Report = (_, _) => { } };
+        await new AvailabilityStage(tools, s, () => Now.AddDays(1)).RunAsync(ctx);
+        var sum = J(s, AvailabilityStage.SummaryBlob(P));
+        Assert.Equal((1, 2, 1, 1), ((int)sum["channelsCompared"]!, (int)sum["videosAdded"]!, (int)sum["videosDropped"]!, (int)sum["listingsFailed"]!));
+        Assert.Equal("2026-11-14T12:00:00Z", sum["previousAt"]!.ToString());
+        var c1 = sum["channelList"]!.AsArray().OfType<JsonObject>().First(o => o["id"]!.ToString() == C1); Assert.Equal((2, 1), ((int)c1["added"]!, (int)c1["dropped"]!));
+        // C2's old listing is kept, so the sweep after it still compares C2
+        yt.Channels[C2] = [Id('b'), Id('r'), Id('u')];
+        await new AvailabilityStage(yt.Tools(), s, () => Now.AddDays(2)).RunAsync(new JobContext { Job = AvailabilityStage.NewSweep(), Stage = "availability", BlobName = "sweep", LeaseId = "l", Worker = 1, Queue = await Loaded(s), Store = s, Paths = P, NodeId = "n", Token = default, ThreadShare = () => 1, Report = (_, _) => { } });
+        var c2 = J(s, AvailabilityStage.SummaryBlob(P))["channelList"]!.AsArray().OfType<JsonObject>().First(o => o["id"]!.ToString() == C2); Assert.Equal((1, 0), ((int)c2["added"]!, (int)c2["dropped"]!));
+    }
 }

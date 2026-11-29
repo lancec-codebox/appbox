@@ -17,6 +17,9 @@ public sealed class AvailabilityStage(ITools tools, IStore store, Func<DateTimeO
     public static string MembersBlob(Paths p) => $"{p.Prefix}channels/members.json";
     public static string StateBlob(Paths p, string id) => $"{p.Prefix}videos/{id}/availability.json";
     public static string SummaryBlob(Paths p) => $"{p.Prefix}availability.json";
+    /// <summary>0.13.103 (owner, 2026-11-29: "how many videos were added to the channels from the last sweep"): every channel's last full listing, {channel id: [video ids]}, gzipped JSON,
+    /// one read and one write per sweep. A channel whose listing fails keeps its previous ids.</summary>
+    public static string ListingsBlob(Paths p) => $"{p.Prefix}availability-listings.json.gz";
 
     public static JobDescriptor NewSweep(string every = "1d") => new() { Stage = "availability", JobId = SweepId, Kind = "sweep", Name = "availability sweep", Every = every, AddedAt = Protocol.NowUtc() };
 
@@ -44,16 +47,29 @@ public sealed class AvailabilityStage(ITools tools, IStore store, Func<DateTimeO
         var channels = new JsonArray();
         // the previous sweep's summary is the state: which videos were unavailable and since when (one read, not a GET per upload; most uploads have no state blob)
         var goneSince = new Dictionary<string, string?>(StringComparer.Ordinal);
-        foreach (var o in ((await J(SummaryBlob(paths), ct))?["unavailable"] as JsonArray ?? []).OfType<JsonObject>().Where(o => o["id"] != null)) goneSince[o["id"]!.ToString()] = o["since"]?.ToString();
+        var prevSummary = await J(SummaryBlob(paths), ct); var prevAt = prevSummary?["at"]?.ToString();
+        foreach (var o in (prevSummary?["unavailable"] as JsonArray ?? []).OfType<JsonObject>().Where(o => o["id"] != null)) goneSince[o["id"]!.ToString()] = o["since"]?.ToString();
         // 4. one full listing per channel; only the missing are checked on their own
         var unavailable = new JsonArray(); int checkedAlone = 0, restored = 0, gone = 0, listingsFailed = 0;
+        // 0.13.103: the previous listings, to count what each channel added and dropped since the last sweep
+        var prevListings = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        if (await store.GetAsync(ListingsBlob(paths), ct) is { } lb)
+            foreach (var kv in (JsonNode.Parse(System.Text.Encoding.UTF8.GetString(Gunzip(lb.Data))) as JsonObject) ?? [])
+                prevListings[kv.Key] = (kv.Value as JsonArray ?? []).Select(x => x!.ToString()).ToHashSet(StringComparer.Ordinal);
+        var listings = new Dictionary<string, HashSet<string>>(prevListings, StringComparer.Ordinal); int added = 0, dropped = 0, compared = 0;
         foreach (var (cid, ids) in byChannel)
         {
             var r = await tools.RunYtDlpAsync(["--flat-playlist", "--no-warnings", "--print", "%(id)s", $"https://www.youtube.com/channel/{cid}/videos"], ct);
             var listed = r.ExitCode == 0 ? r.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToHashSet() : [];
             if (r.ExitCode != 0) listingsFailed++;
             bool ingest = ingested != null ? ingested.Contains(cid) : queue.Read(s => s.Entry("ch-" + cid, "refresh") != null);
-            channels.Add(new JsonObject { ["id"] = cid, ["name"] = members[ids[0] + "|name"]?.ToString(), ["mode"] = ingest ? "ingest" : "check", ["tracked"] = ids.Count, ["listed"] = r.ExitCode == 0 ? listed.Count : null, ["listingOk"] = r.ExitCode == 0 });
+            int? chAdded = null, chDropped = null;
+            if (r.ExitCode == 0)
+            {
+                if (prevListings.TryGetValue(cid, out var prev)) { chAdded = listed.Count(x => !prev.Contains(x)); chDropped = prev.Count(x => !listed.Contains(x)); added += chAdded.Value; dropped += chDropped.Value; compared++; }
+                listings[cid] = listed;
+            }
+            channels.Add(new JsonObject { ["id"] = cid, ["name"] = members[ids[0] + "|name"]?.ToString(), ["mode"] = ingest ? "ingest" : "check", ["tracked"] = ids.Count, ["listed"] = r.ExitCode == 0 ? listed.Count : null, ["listingOk"] = r.ExitCode == 0, ["added"] = chAdded, ["dropped"] = chDropped });
             foreach (var id in ids)
             {
                 bool wasGone = goneSince.ContainsKey(id);
@@ -74,17 +90,24 @@ public sealed class AvailabilityStage(ITools tools, IStore store, Func<DateTimeO
                 if (!wasGone) gone++;
             }
         }
+        var lj = new JsonObject(); foreach (var kv in listings.OrderBy(k => k.Key, StringComparer.Ordinal)) lj[kv.Key] = new JsonArray(kv.Value.OrderBy(x => x, StringComparer.Ordinal).Select(x => (JsonNode)JsonValue.Create(x)).ToArray());
+        await store.PutAsync(ListingsBlob(paths), Gzip(System.Text.Encoding.UTF8.GetBytes(lj.ToJsonString())), null, null, false, ct);
         await Put(SummaryBlob(paths), new JsonObject
         {
-            ["v"] = 1, ["at"] = at, ["tracked"] = tracked.Count, ["mapped"] = byChannel.Sum(kv => kv.Value.Count), ["channels"] = byChannel.Count,
-            ["listingsFailed"] = listingsFailed, ["checkedAlone"] = checkedAlone, ["unavailable"] = unavailable, ["channelList"] = channels,
+            ["v"] = 1, ["at"] = at, ["previousAt"] = prevAt, ["tracked"] = tracked.Count, ["mapped"] = byChannel.Sum(kv => kv.Value.Count), ["channels"] = byChannel.Count,
+            ["listingsFailed"] = listingsFailed, ["checkedAlone"] = checkedAlone, ["newlyUnavailable"] = gone,
+            ["channelsCompared"] = compared, ["videosAdded"] = added, ["videosDropped"] = dropped,   // 0.13.103: channel listings against the last sweep's
+            ["unavailable"] = unavailable, ["channelList"] = channels,
         }, ct);
         job.LastPolled = at; job.Attempts = 0; job.LastError = null;
         if (onWork) job.Result = new RunResult();
         ctx.NextDue = Protocol.Utc(now() + RefreshStage.ParseEvery(job.Every ?? "1d"));
-        Log.Info($"availability: {tracked.Count} tracked, {byChannel.Count} channels ({listingsFailed} listings failed), {checkedAlone} checked alone: {gone} newly unavailable, {restored} back, {unavailable.Count} unavailable in all");
+        Log.Info($"availability: {tracked.Count} tracked, {byChannel.Count} channels ({listingsFailed} listings failed), {checkedAlone} checked alone: {gone} newly unavailable, {restored} back, {unavailable.Count} unavailable in all; "
+            + (compared == 0 ? "no earlier listings to compare (the next sweep counts videos added and dropped)" : $"since {prevAt}: {added} videos added and {dropped} dropped across {compared} channels"));
     }
 
     static byte[] Encoding(JsonNode n) => JsonSerializer.SerializeToUtf8Bytes(n);
+    static byte[] Gzip(byte[] b) { using var o = new MemoryStream(); using (var z = new System.IO.Compression.GZipStream(o, System.IO.Compression.CompressionLevel.Optimal)) z.Write(b); return o.ToArray(); }
+    static byte[] Gunzip(byte[] b) { using var i = new System.IO.Compression.GZipStream(new MemoryStream(b), System.IO.Compression.CompressionMode.Decompress); using var o = new MemoryStream(); i.CopyTo(o); return o.ToArray(); }
     Task Put(string name, JsonNode n, CancellationToken ct) => store.PutAsync(name, Encoding(n), null, null, false, ct);
 }
