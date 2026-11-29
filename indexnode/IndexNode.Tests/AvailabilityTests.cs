@@ -133,4 +133,20 @@ public class AvailabilityTests
         Assert.DoesNotContain(s.Gets, g => g.EndsWith("info.json", StringComparison.Ordinal));
         var sum = J(s, AvailabilityStage.SummaryBlob(P)); Assert.Equal(1, (int)sum["mapped"]!); Assert.Equal(C2, sum["channelList"]![0]!["id"]!.ToString());
     }
+
+    [Fact]
+    public async Task On_a_downloader_the_channels_come_from_the_services_input_and_no_video_record_is_read()
+    {
+        var s = new FakeStore(); var yt = new Yt();
+        var input = AvailabilityStage.MembersBlob(P).Replace("channels/members.json", "jobs/download/results/availability-input.json");
+        await s.PutAsync(input, System.Text.Encoding.UTF8.GetBytes(new JsonObject { ["tracked"] = new JsonArray(Id('w')), ["ingest"] = new JsonArray(), ["channels"] = new JsonObject { [Id('w')] = new JsonArray(C1, "Chan") } }.ToJsonString()), null, null, false, default);
+        yt.Channels[C1] = [Id('w')];
+        var work = new JobQueue(s, P.DownloadWork, "t"); await work.LoadAsync(default);
+        var job = AvailabilityStage.NewSweep(); job.InputBlob = input;
+        var ctx = new JobContext { Job = job, Stage = "availability", BlobName = job.JobId, LeaseId = "l", Worker = 1, Queue = work, Store = s, Paths = P, NodeId = "n", Token = default, ThreadShare = () => 1, Report = (_, _) => { } };
+        s.Gets.Clear();
+        await new AvailabilityStage(yt.Tools(), s, () => Now).RunAsync(ctx);
+        Assert.DoesNotContain(s.Gets, g => g.EndsWith("video.json", StringComparison.Ordinal) || g.EndsWith("info.json", StringComparison.Ordinal) || g.Contains("videos.agg", StringComparison.Ordinal));
+        var sum = J(s, AvailabilityStage.SummaryBlob(P)); Assert.Equal(1, (int)sum["mapped"]!); Assert.Equal(C1, sum["channelList"]![0]!["id"]!.ToString());
+    }
 }

@@ -163,7 +163,26 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
         var (tracked, ingest) = full.Read(st => (st.Subjects.Values.Where(x => x.Entries.TryGetValue("download", out var d) && d.State == "done").Select(x => x.Id).OrderBy(x => x, StringComparer.Ordinal).ToList(),
             st.Subjects.Values.Where(x => x.Id.StartsWith("ch-") && x.Entries.ContainsKey("refresh")).Select(x => x.Id[3..]).ToList()));
         var blob = work.Paths.Prefix + "jobs/download/results/availability-input.json";
-        await store!.PutAsync(blob, System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new { tracked, ingest }), null, null, false, ct);
+        // 0.13.107: the channel of each tracked video, mapped here (in region) and handed over in the input, so the node (a runner, out of region) never reads the aggregate:
+        // the sweep's remembered map first (channels/members.json), then video.json through the aggregate for the rest. A failure leaves the map out; the node then maps what it can by itself.
+        var channels = new Dictionary<string, string[]>(StringComparer.Ordinal);
+        try
+        {
+            var paths = new Paths(work.Paths.Prefix);
+            var mb = await store!.GetAsync(AvailabilityStage.MembersBlob(paths), ct);
+            var known = mb == null ? null : System.Text.Json.Nodes.JsonNode.Parse(mb.Data) as System.Text.Json.Nodes.JsonObject;
+            var need = new List<string>();
+            foreach (var id in tracked)
+                if (known?[id]?.ToString() is { Length: > 0 } c) channels[id] = [c, known[id + "|name"]?.ToString() ?? ""]; else need.Add(id);
+            if (need.Count > 0)
+            {
+                var docs = await VideoJson.ReadManyAsync(store, paths, need, ct, all: true);
+                foreach (var id in need)
+                    if (docs.TryGetValue(id, out var d) && d?.Root["youtube"] is System.Text.Json.Nodes.JsonObject yt && yt["channelId"]?.ToString() is { Length: > 0 } c2) channels[id] = [c2, yt["channel"]?.ToString() ?? ""];
+            }
+        }
+        catch (Exception e) when (e is not OperationCanceledException) { Log.Info($"download service: the sweep's channel map was left out ({e.Message}); the node maps what it can"); channels.Clear(); }
+        await store!.PutAsync(blob, System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new { tracked, ingest, channels }), null, null, false, ct);
         return blob;
     }
 

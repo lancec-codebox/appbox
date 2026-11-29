@@ -43,6 +43,14 @@ public sealed class AvailabilityStage(ITools tools, IStore store, Func<DateTimeO
         // 0.13.106: the channel of each video from its video.json (youtube.channelId) through the aggregate, read once; info.json sits inside download.zip, where one read cost about
         // 12 store ops, and the first sweep of 2026-11-29 spent its 12,000-op budget on the first 1,000 of 5,500 videos. info.json stays the fallback for at most InfoFallback videos a run.
         var need = tracked.Where(id => members[id] == null).ToList(); int unmapped = 0;
+        // 0.13.107: the download service maps the channels in region and hands them over in the input; the node reads the aggregate only when the input has no map
+        if (need.Count > 0 && input?["channels"] is JsonObject handed && handed.Count > 0)
+        {
+            foreach (var id in need)
+                if (handed[id] is JsonArray p && p.Count > 0 && p[0]?.ToString() is { Length: > 0 } hc) { members[id] = hc; members[id + "|name"] = p.Count > 1 ? p[1]?.ToString() : null; learned++; }
+            need = need.Where(id => members[id] == null).ToList(); unmapped = need.Count; need.Clear();
+            if (unmapped > 0) Log.Info($"availability: {unmapped} tracked videos have no channel in the service's map (the next sweep tries again)");
+        }
         if (need.Count > 0)
         {
             var docs = await VideoJson.ReadManyAsync(store, paths, need, ct, all: true);
