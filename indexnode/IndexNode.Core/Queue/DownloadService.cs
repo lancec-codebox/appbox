@@ -344,7 +344,7 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
         var due = full.Read(st => st.Subjects.Values.Where(s => s.ClaimBy == null).SelectMany(s => s.Entries.Values.Where(e => IsRun(e.Stage) && Ready(e, now) && QueueSplit.RefreshSeedable(e, dyn, cls)).Select(e => (s.Id, E: e))).ToList())
             .Where(x => !have.Contains(x.Id + "/" + x.E.Stage)).OrderByDescending(x => x.E.Priority).ThenBy(x => x.E.Due, StringComparer.Ordinal).ThenBy(x => x.Id, StringComparer.Ordinal).ToList();
         if (due.Count == 0) return 0;
-        var unclassified = due.Any(x => x.E.Stage == "classify") ? ClassifyJobs.ListUnclassified(full).Take(ClassifyBatch).Select(x => new ClassifyEntry { Id = x.Id, Title = x.Entry.Job?.Title, Duration = x.Entry.Job?.Duration, ChannelName = x.Entry.Job?.ChannelName, Availability = x.Entry.Job?.Availability }).ToList() : [];
+        var unclassified = due.Any(x => x.E.Stage == "classify") ? ClassifyJobs.HandOver(ClassifyJobs.ListUnclassified(full), ClassifyBatch) : [];   // 0.13.105: capped by size, so the line fits the queue
         string? availBlob = null;
         if (due.Any(x => x.E.Stage == "availability")) { if (store == null) due = due.Where(x => x.E.Stage != "availability").ToList(); else availBlob = await WriteAvailabilityInputAsync(ct); }
         if (due.Count == 0) return 0;

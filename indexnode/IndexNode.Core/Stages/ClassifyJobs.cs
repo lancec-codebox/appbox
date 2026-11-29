@@ -76,6 +76,24 @@ public static class ClassifyJobs
         state.Subjects.Values.Where(s => s.Entries.TryGetValue("download", out var e) && e.State == Tags.Unclassified).Select(s => (Id: s.Id, Entry: s.Entries["download"])).ToList()
             .OrderByDescending(x => x.Entry.Job?.Priority ?? 0).ThenBy(x => x.Entry.Added, StringComparer.Ordinal).ThenBy(x => x.Id, StringComparer.Ordinal).ToList();   // 0.13.104: higher priority first (a source's priority is on its uploads' jobs), then oldest
 
+    /// <summary>0.13.105: the classify batch the download service hands over on ONE work-queue line: the first unclassified uploads (priority, then oldest) while their JSON stays under
+    /// <paramref name="maxBytes"/> (titles cut at 160 characters). A queue line is at most 16 KB; on 2026-11-29 a batch of 400 made a 67,865-byte line and every pass of the download
+    /// service failed ("too big for the log") until classify was switched off again.</summary>
+    public static List<ClassifyEntry> HandOver(IEnumerable<(string Id, QEntry Entry)> unclassified, int max, int maxBytes = 11 * 1024)
+    {
+        var res = new List<ClassifyEntry>(); int bytes = 0;
+        foreach (var x in unclassified)
+        {
+            if (res.Count >= max) break;
+            var t = x.Entry.Job?.Title; if (t != null && t.Length > 160) t = t[..160];
+            var e = new ClassifyEntry { Id = x.Id, Title = t, Duration = x.Entry.Job?.Duration, ChannelName = x.Entry.Job?.ChannelName, Availability = x.Entry.Job?.Availability };
+            int n = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(e).Length + 1;
+            if (res.Count > 0 && bytes + n > maxBytes) break;
+            res.Add(e); bytes += n;
+        }
+        return res;
+    }
+
     private static readonly string[] DeadAvailability = ["private", "deleted", "unavailable"];
     private static readonly string[] DeadTitles = ["[Private video]", "[Deleted video]"];
 

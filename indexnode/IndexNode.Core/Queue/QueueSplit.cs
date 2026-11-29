@@ -69,7 +69,7 @@ public static class QueueSplit
         // due refresh and classify first, outside the max (they are few); the service's top-up does the same, and adds the availability sweep itself (it needs an input blob)
         var runs = r.Download.Subjects.Values.Where(s => s.ClaimBy == null).SelectMany(s => s.Entries.Values.Where(e => e.Stage is "refresh" or "classify" && e.Runnable(nowUtc) && e.Hold == null && RefreshSeedable(e, dynamicRefresh, classify)).Select(e => (S: s, E: e)))
             .OrderByDescending(x => x.E.Priority).ThenBy(x => x.E.Due, StringComparer.Ordinal).ThenBy(x => x.S.Id, StringComparer.Ordinal).ToList();
-        var unclassified = runs.Any(x => x.E.Stage == "classify") ? ClassifyJobs.ListUnclassified(r.Download).Take(DownloadService.ClassifyBatch).Select(x => new ClassifyEntry { Id = x.Id, Title = x.Entry.Job?.Title, Duration = x.Entry.Job?.Duration, ChannelName = x.Entry.Job?.ChannelName, Availability = x.Entry.Job?.Availability }).ToList() : [];
+        var unclassified = runs.Any(x => x.E.Stage == "classify") ? ClassifyJobs.HandOver(ClassifyJobs.ListUnclassified(r.Download), DownloadService.ClassifyBatch) : [];
         foreach (var (s, e) in runs)
         {
             if (e.Stage == "classify" && unclassified.Count == 0) continue;
