@@ -10,6 +10,7 @@ public static class ClassifyCommand
 {
     public static async Task<int> RunAsync(Args a)
     {
+        if (a.Positional.FirstOrDefault() == "whatif") return await WhatIfAsync(a);
         var (_, store, paths, http) = Commands.Open(a); using var _h = http;
         var queue = await JobQueue.OpenAsync(store, paths, "cli", true, default);   // 0.13.26: the full download queue
         var sub = a.Positional.FirstOrDefault();
@@ -62,6 +63,33 @@ public static class ClassifyCommand
     }
 
     /// <summary>Writes the decision (by "owner") and sets the download entry: drama -> pending, not -> failed + permanent. An entry that is running or done is left alone and said so.</summary>
+    /// <summary>`classify whatif --in entries.json --out decisions.json [--ai-text-model M]` (owner, 2026-11-29: "do a what-if and cross-check the results"): the AI part of classify on a list of
+    /// uploads ([{id, title, duration, channelName}]), in the stage's own batches and prompt (<see cref="ClassifyStage.AskAsync"/>), with nothing written anywhere but the output file.</summary>
+    public static async Task<int> WhatIfAsync(Args a)
+    {
+        var inFile = a.Get("in") ?? throw new ArgumentException("classify whatif --in <entries.json> --out <decisions.json>"); var outFile = a.Get("out") ?? throw new ArgumentException("--out");
+        var cfg = NodeConfig.Load(); var ai = AiConfig.Resolve(cfg.Ai, k => a.Get(k), Environment.GetEnvironmentVariable); Redact.Register(ai.Key);
+        if (!ai.Configured) throw new InvalidOperationException("no AI endpoint");
+        var model = ai.TextModel ?? throw new InvalidOperationException("no ai.text-model");
+        var entries = System.Text.Json.JsonSerializer.Deserialize<List<ClassifyEntry>>(File.ReadAllText(inFile), Protocol.Json) ?? [];
+        using var http = Commands.NewHttp(); var client = new AiClient(http, ai);
+        var res = new System.Text.Json.Nodes.JsonObject(); int missing = 0; var sw = System.Diagnostics.Stopwatch.StartNew();
+        for (int i = 0; i < entries.Count; i += ClassifyStage.AiBatch)
+        {
+            var batch = entries.Skip(i).Take(ClassifyStage.AiBatch).ToList();
+            try
+            {
+                var (got, miss) = await ClassifyStage.AskAsync(client, model, null, batch, default);
+                foreach (var kv in got) res[kv.Key] = kv.Value.DeepClone(); missing += miss.Count;
+            }
+            catch (Exception e) when (e is not OperationCanceledException) { Console.Error.WriteLine($"batch {i / ClassifyStage.AiBatch}: {Redact.Sas(e.Message)}"); foreach (var x in batch) res[x.Id] = new System.Text.Json.Nodes.JsonObject { ["error"] = Redact.Sas(e.Message) }; }
+            Console.Error.WriteLine($"{Math.Min(i + ClassifyStage.AiBatch, entries.Count)}/{entries.Count} ({sw.Elapsed.TotalSeconds:F0}s)");
+        }
+        File.WriteAllText(outFile, res.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }));
+        Console.WriteLine($"classify whatif ({model}): {entries.Count} uploads, {res.Count} answered, {missing} left out by the AI, {sw.Elapsed.TotalSeconds:F0}s -> {outFile}");
+        return 0;
+    }
+
     public static async Task<string> SetAsync(IStore store, JobQueue queue, Paths paths, string id, string verdict, string? reason, DateTimeOffset now, CancellationToken ct)
     {
         bool drama = verdict.ToLowerInvariant() switch { "drama" => true, "not" => false, _ => throw new ArgumentException("verdict must be drama or not") };
