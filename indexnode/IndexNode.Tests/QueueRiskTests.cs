@@ -64,10 +64,19 @@ public class QueueRiskTests : IDisposable
         await new ClassifyStage(s, () => Now) { Ai = () => (chat, "m") }.RunAllAsync(ctx);
         return ctx;
     }
-    static async Task AddUnclassified(JobQueue q, int i)
+    static async Task AddUnclassified(JobQueue q, int i, int priority = 0)
     {
-        var d = JobDescriptor.NewDownload("https://www.youtube.com/watch?v=" + Id(i), 480, null); d.JobId = Id(i); d.Title = "A drama"; d.Duration = 90 * 60; d.ChannelName = "Chan"; d.AddedAt = $"2026-11-17T10:{i / 60:D2}:{i % 60:D2}Z";
+        var d = JobDescriptor.NewDownload("https://www.youtube.com/watch?v=" + Id(i), 480, null); d.JobId = Id(i); d.Title = "A drama"; d.Duration = 90 * 60; d.ChannelName = "Chan"; d.AddedAt = $"2026-11-17T10:{i / 60:D2}:{i % 60:D2}Z"; d.Priority = priority;
         await ClassifyJobs.CreateUnclassifiedAsync(q, d, default);
+    }
+
+    [Fact]
+    public async Task Classify_takes_higher_priority_uploads_first_then_the_oldest()
+    {
+        var (s, q) = await Q();
+        for (int i = 0; i < 5; i++) await AddUnclassified(q, i);            // older, priority 0
+        for (int i = 5; i < 8; i++) await AddUnclassified(q, i, 200);       // newer, a source at 200
+        Assert.Equal([Id(5), Id(6), Id(7), Id(0), Id(1), Id(2), Id(3), Id(4)], ClassifyJobs.ListUnclassified(q).Select(x => x.Id));
     }
 
     [Fact]
