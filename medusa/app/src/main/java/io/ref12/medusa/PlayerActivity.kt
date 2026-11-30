@@ -55,7 +55,12 @@ class PlayerActivity : Activity() {
     private var dlNote: TextView? = null
     private val ui = Handler(Looper.getMainLooper())
     private val tick = object : Runnable {
-        override fun run() { update(); ui.postDelayed(this, 100) }
+        override fun run() {
+            update()
+            if (player?.isPlaying == true && System.currentTimeMillis() - lastSave >= io.ref12.medusa.store.Position.SAVE_EVERY_MS) savePosition(false)
+            ui.postDelayed(this, 100)
+        }
+
     }
 
     /** For the emulator test: what is drawn right now. */
@@ -71,7 +76,7 @@ class PlayerActivity : Activity() {
         mediaId = intent.getStringExtra(EXTRA_MEDIA) ?: run { finish(); return }
         val meta = app.media.get(mediaId)
         val file = app.media.videoFile(mediaId)
-        if (meta == null || file == null) { Toast.makeText(this, "No video to play", Toast.LENGTH_LONG).show(); finish(); return }
+        if (meta == null || file == null) { Toast.makeText(this, if (io.ref12.medusa.store.LibraryItems(app.media).load(mediaId)?.clearedLocal == true) io.ref12.medusa.store.ItemStatus.CLEARED_PLAY_NOTE else "No video to play", Toast.LENGTH_LONG).show(); finish(); return }
         tracks = TrackUi.tracksOf(meta)
         app.settings.markPlayed(mediaId)
         itemMain = meta.subtitles?.language
@@ -86,7 +91,10 @@ class PlayerActivity : Activity() {
             }
         })
         p.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
+        // resume where it stopped, unless that is within 10 s of the start or 30 s of the end
+        io.ref12.medusa.store.Position.resumeAt(app.media.playState(mediaId)?.positionSec, meta.durationSec?.toDouble())?.let { p.seekTo((it * 1000).toLong()) }
         p.prepare()
+
         p.playWhenReady = !intent.getBooleanExtra(EXTRA_PAUSED, false)
 
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(0xFF000000.toInt()) }
@@ -206,6 +214,7 @@ class PlayerActivity : Activity() {
         body.addView(ccSpinner, LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.CENTER_HORIZONTAL })
         ccDialog = AlertDialog.Builder(this).setTitle("Subtitles").setView(ScrollView(this).apply { addView(body) })
             .setNeutralButton("Export") { _, _ -> app.media.get(mediaId)?.let { ExportUi.export(this, it, listOfNotNull(TrackUi.tracksOf(it).firstOrNull { t -> t.key == mainLang } ?: ExportUi.defaultTrack(it))) } }
+            .setNegativeButton("Start over") { _, _ -> startOver() }
             .setPositiveButton("Close", null).show()
     }
 
@@ -281,7 +290,21 @@ class PlayerActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() { if (fullscreen) toggleFullscreen() else @Suppress("DEPRECATION") super.onBackPressed() }
 
+    private val stateGate = io.ref12.medusa.store.StateUploadGate()
+    private var lastSave = 0L
+
+    /** Position to the item's state.json: on pause and exit always, every 15 s while playing; a copy goes to Nexis at most every 2 minutes (and on pause/exit). */
+    private fun savePosition(final: Boolean) {
+        val p = player ?: return
+        app.media.savePosition(mediaId, p.currentPosition / 1000.0, if (p.duration > 0) p.duration / 1000.0 else null)
+        lastSave = System.currentTimeMillis()
+        if (if (final) stateGate.final() else stateGate.playing()) io.ref12.medusa.store.LibraryWorker.pushState(this, mediaId)
+    }
+
+    private fun startOver() { player?.seekTo(0); savePosition(true) }
+
     private fun now() = (player?.currentPosition ?: 0L) / 1000.0
+
 
     private fun curLine(t: Double) = SyncMath.currentLine(lines, anchors, t)
 
@@ -314,7 +337,7 @@ class PlayerActivity : Activity() {
     }
 
     override fun onResume() { super.onResume(); ui.post(tick) }
-    override fun onPause() { ui.removeCallbacks(tick); player?.pause(); super.onPause() }
+    override fun onPause() { ui.removeCallbacks(tick); player?.pause(); savePosition(true); super.onPause() }
     override fun onDestroy() { player?.release(); player = null; super.onDestroy() }
 
     companion object {

@@ -56,7 +56,7 @@ class HelperService : Service() {
             override fun jobInfo(id: String) = app.jobs.info(id)
             override fun resultJson(id: String) = app.jobs.resultJson(id)
             override fun mediaListJson() = org.json.JSONArray().also { a ->
-                for (m in app.media.list()) a.put(MediaJson.item(m, app.media.sync(m.mediaId), withLines = false))
+                for (m in app.media.list()) a.put(MediaJson.item(m, app.media.sync(m.mediaId), withLines = false, position = app.media.playState(m.mediaId)?.positionSec))
             }.toString()
             override fun mediaJson(mediaId: String) = app.jobs.itemJson(mediaId)
             override fun deleteMedia(mediaId: String) = app.media.delete(mediaId)

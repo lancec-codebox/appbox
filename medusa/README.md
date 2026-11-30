@@ -50,3 +50,7 @@ JDK 17, Android SDK 36. Releases: bump `appVersion` in `app/build.gradle.kts`, a
 Track choice: without a requested language, the video's original spoken language (manual captions, then its auto-captions); with requested languages, the first one that has a track, manual before auto. Auto-captions are only the spoken-language track, never a machine translation. Every offered track is listed in the item's `tracks` and can be fetched on demand.
 
 yt-dlp is updated when over a day old at job start, and once more with a retry after a yt-dlp failure. The library bundles QuickJS for YouTube's JS challenges.
+
+## Library storage (1.11.0)
+
+Finished library downloads are uploaded to Cloudflare R2 (cache, 7 days) and Nexis (lasting copy) with all subtitle files. Set the R2 endpoint, key id and secret in Settings > Library storage (or in the setup JSON: `r2Endpoint`, `r2AccessKeyId`, `r2SecretAccessKey`); Nexis uses the index node's SAS. Nexis pulls from R2 in 100 MiB blocks; without R2 keys or if Azure refuses the pull, Medusa uploads directly. One item at a time, on WiFi unless you allow mobile data. After Nexis has the video you can **Clear local copy** on the item page. Play position and sync anchors are kept in `state.json` and copied to Nexis.

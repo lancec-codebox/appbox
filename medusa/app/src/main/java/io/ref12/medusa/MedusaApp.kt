@@ -49,7 +49,8 @@ class MedusaApp : Application() {
         media = MediaStore(root)
         // One job at a time: yt-dlp is heavy and the phone is small.
         jobs = JobManager(Storage(root), media, fetcher, Executors.newSingleThreadExecutor(), { settings.titleLanguage() }, onNoSubtitles = { id -> settings.setOcrOffered(id, true) },
-            onVideoDone = { jobId, mediaId -> val ns = io.ref12.medusa.node.NodeSettings(this); if (ns.storeQueue.finished(jobId, mediaId) != null) io.ref12.medusa.node.IndexStoreWorker.enqueue(this, ns) },
+            onVideoDone = { jobId, mediaId -> val ns = io.ref12.medusa.node.NodeSettings(this); if (ns.storeQueue.finished(jobId, mediaId) != null) io.ref12.medusa.node.IndexStoreWorker.enqueue(this, ns)
+                try { if (io.ref12.medusa.store.LibrarySettings(this).uploadLibrary) io.ref12.medusa.store.LibraryWorker.enqueue(this, mediaId) } catch (e: Exception) { /* uploading is optional */ } },
             gate = gate)
         ocr = OcrManager(this, media)
         io.ref12.medusa.node.CrashRedaction.install(filesDir, BuildConfig.VERSION_NAME)

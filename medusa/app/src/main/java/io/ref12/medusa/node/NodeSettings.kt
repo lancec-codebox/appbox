@@ -129,6 +129,12 @@ class NodeSettings(ctx: Context) : NodeState, SetupStore, DownloadPrefs {
     override fun putSchedule(v: String) { schedule = v }
     override fun putWindow(v: String) { window = v }
     override fun putMaxHeight(v: Int) { maxHeight = v }
+    private val appContext: Context = ctx.applicationContext
+    override fun putR2(endpoint: String?, accessKeyId: String?, secretAccessKey: String?) {
+        val ls = io.ref12.medusa.store.LibrarySettings(appContext); val cur = ls.r2()
+        ls.saveR2(endpoint ?: cur?.endpoint ?: "", accessKeyId ?: cur?.accessKeyId ?: "", secretAccessKey ?: cur?.secretAccessKey ?: "")
+    }
+
 
     /** Fixed for the install: the name at first use plus 6 random hex characters. */
     val nodeId: String get() = prefs.getString("nodeId", null) ?: run {

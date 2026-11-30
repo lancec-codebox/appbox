@@ -104,7 +104,9 @@ class ItemPage(a: MainActivity, private val mediaId: String) : Page(a) {
                     .setPositiveButton("Delete") { _, _ -> a.app.media.delete(m.mediaId); a.goBack() }.setNegativeButton("Cancel", null).show()
             })
         }, Ui.lp(-1, -2, 0f, 0, 10, 0, 0, a))
-        OcrUi.section(a, m)?.let { col.addView(it, Ui.lp(-1, -2, 0f, 0, 10, 0, 0, a)) }
+        io.ref12.medusa.store.LibraryUi.itemSection(a, m.mediaId, a.app.media.videoFile(m.mediaId) != null) { a.show() }?.let { col.addView(it, Ui.lp(-1, -2, 0f, 0, 10, 0, 0, a)) }
+        OcrUi.section(a, m)?.let {
+ col.addView(it, Ui.lp(-1, -2, 0f, 0, 10, 0, 0, a)) }
         // tracks
         val tracks = TrackUi.tracksOf(m)
         val c = TrackUi.resolve(m.subtitles?.language, tracks, a.app.settings.trackChoice(m.mediaId, "main"), a.app.settings.trackChoice(m.mediaId, "second"))

@@ -4,7 +4,7 @@ import java.net.URLEncoder
 
 /** Removes the signature from anything that may carry a SAS URL. Use it on every log line, error message and crash report. */
 object Redact {
-    private val SIG = Regex("(?i)(sig(?:=|%3D))[^&\\s\"'<>)]+")
+    private val SIG = Regex("(?i)((?:sig|x-amz-signature|x-amz-credential|x-amz-security-token)(?:=|%3D))[^&\\s\"'<>),]+")
     fun sas(s: String?): String = if (s == null) "" else SIG.replace(s) { it.groupValues[1] + "REDACTED" }
 }
 

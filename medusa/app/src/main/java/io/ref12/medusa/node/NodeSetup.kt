@@ -14,6 +14,8 @@ interface SetupStore {
     fun putSchedule(v: String)
     fun putWindow(v: String)
     fun putMaxHeight(v: Int)
+    /** Library storage (1.11.0): the R2 endpoint and keys; absent fields keep their values. */
+    fun putR2(endpoint: String?, accessKeyId: String?, secretAccessKey: String?) {}
 }
 
 class SetupCurrent(val name: String, val conditions: String, val dailyCap: Int, val budget: Int?, val schedule: String, val window: String, val maxHeight: Int, val hasSas: Boolean)
@@ -23,6 +25,7 @@ class SetupRejected(message: String) : Exception(message)
 /** Node settings from the desktop node: a medusa://node-setup?d=<base64url json> link, a QR code of it, or a .medusa-node.json file. Any field may be absent (it then keeps its current value). */
 class NodeSetup private constructor(
     val sas: String?, val nodeName: String?, val conditions: String?, val dailyCap: Int?, val budget: Int?, val schedule: String?, val window: String?, val maxHeight: Int?,
+    val r2Endpoint: String? = null, val r2AccessKeyId: String? = null, val r2SecretAccessKey: String? = null,
 ) {
     /** What will change, one line per field, for the confirmation. The storage key is only ever "set" or "unchanged". */
     fun summary(cur: SetupCurrent): List<String> {
@@ -36,6 +39,7 @@ class NodeSetup private constructor(
         line("Window", cur.window.ifEmpty { "1h" }, window?.ifEmpty { "1h" })
         line("Max height", cur.maxHeight.toString(), maxHeight?.toString())
         l.add("Storage key: " + if (sas != null) "set" else "unchanged")
+        if (r2Endpoint != null || r2AccessKeyId != null || r2SecretAccessKey != null) l.add("Library storage (R2): " + (if (r2Endpoint != null) "endpoint, " else "") + "keys set")
         if (l.size == 1 && sas == null) l.add(0, "No settings change")
         return l
     }
@@ -44,6 +48,7 @@ class NodeSetup private constructor(
     fun apply(s: SetupStore) {
         sas?.let { s.putSas(it) }; nodeName?.let { s.putName(it) }; conditions?.let { s.putConditions(it) }; dailyCap?.let { s.putDailyCap(it) }
         budget?.let { s.putBudget(it) }; schedule?.let { s.putSchedule(it) }; window?.let { s.putWindow(it) }; maxHeight?.let { s.putMaxHeight(it) }
+        if (r2Endpoint != null || r2AccessKeyId != null || r2SecretAccessKey != null) s.putR2(r2Endpoint, r2AccessKeyId, r2SecretAccessKey)
     }
 
     companion object {
@@ -111,7 +116,11 @@ class NodeSetup private constructor(
             val name = str("nodeName")?.trim()?.takeIf { it.isNotEmpty() }
             val sched = str("schedule")?.trim()?.also { if (it.isNotEmpty() && Cron.parse(it) == null) throw SetupRejected("schedule is not a 5-field cron expression") }
             val win = str("window")?.trim()?.also { if (it.isNotEmpty() && Durations.parse(it) == null) throw SetupRejected("window must look like 90m, 3h or 1d") }
-            return NodeSetup(sas, name, cond, int("dailyCap", 1, 500), int("budget", 0, 1_000_000), sched, win, int("maxHeight", 144, 4320))
+            val r2e = str("r2Endpoint")?.trim()?.takeIf { it.isNotEmpty() }
+            if (r2e != null && !r2e.startsWith("https://", ignoreCase = true)) throw SetupRejected("r2Endpoint must be an https URL")
+            return NodeSetup(sas, name, cond, int("dailyCap", 1, 500), int("budget", 0, 1_000_000), sched, win, int("maxHeight", 144, 4320),
+                r2e, str("r2AccessKeyId")?.trim()?.takeIf { it.isNotEmpty() }, str("r2SecretAccessKey")?.trim()?.takeIf { it.isNotEmpty() })
+
         }
 
         /** The same settings without the storage key, for backup (a .medusa-node.json). */

@@ -104,3 +104,7 @@ If the browser blocks 127.0.0.1, the job screen's Save transcript writes the med
 ## Versions
 
 v1: Chinese subtitles only. v1.1: video download, media and sync APIs, `progress`, failure codes. v1.2: subtitles in any language: no default language (original spoken language when omitted), `tracks`, the `subtitles` endpoints, `languages` in the deep link. v1.1 clients keep working: they send explicit `languages`, and the item keeps every v1.1 field. v1.3: added tracks (producer-supplied subtitles), the `track` query on `/subtitles`. v1.3.1: `localizedTitle` and `localizedLanguage` on media items. Later: on-device speech recognition when no captions exist.
+
+## Position (1.11.0)
+
+`GET /v1/media/{id}` includes `position`: the saved play position in seconds (number, absent if never played). The player resumes from it unless it is within 10 s of the start or 30 s of the end.

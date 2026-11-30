@@ -111,7 +111,7 @@ class JobManager(
     }
 
     fun itemJson(mediaId: String, withLines: Boolean = true): String? =
-        media.get(mediaId)?.let { MediaJson.item(it, media.sync(mediaId), withLines).toString() }
+        media.get(mediaId)?.let { MediaJson.item(it, media.sync(mediaId), withLines, position = media.playState(mediaId)?.positionSec).toString() }
 
     /**
      * Lines of one subtitle track of a media item. The main track is answered from the item; another one is

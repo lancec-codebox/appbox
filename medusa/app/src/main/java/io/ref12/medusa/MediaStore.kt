@@ -8,7 +8,7 @@ import java.util.UUID
 
 object MediaJson {
     /** The media item of the protocol; [forStorage] adds the private createdAt. */
-    fun item(m: MediaMeta, sync: List<Anchor>, withLines: Boolean = true, forStorage: Boolean = false): JSONObject = JSONObject().apply {
+    fun item(m: MediaMeta, sync: List<Anchor>, withLines: Boolean = true, forStorage: Boolean = false, position: Double? = null): JSONObject = JSONObject().apply {
         put("mediaId", m.mediaId)
         put("url", m.url)
         put("title", m.title)
@@ -32,6 +32,7 @@ object MediaJson {
             })
         })
         put("sync", anchorsJson(sync))
+        if (!forStorage) put("position", position ?: 0.0)
         if (forStorage) put("createdAt", m.createdAt)
     }
 
@@ -235,5 +236,18 @@ class MediaStore(private val root: File, private val clock: () -> Long = System:
         return true
     }
 
+    /** state.json: the play position, with the current sync anchors copied in (sync.json stays their source). Local copy; the whole file goes to Nexis. */
+    fun playState(id: String): io.ref12.medusa.store.PlayState? {
+        val f = File(dir(id), "state.json")
+        return if (f.isFile) io.ref12.medusa.store.PlayState.parse(f.readText()) else null
+    }
+
+    fun savePosition(id: String, positionSec: Double, durationSec: Double?): Boolean {
+        if (get(id) == null) return false
+        File(dir(id), "state.json").writeText(io.ref12.medusa.store.PlayState(positionSec, durationSec, clock(), MediaJson.anchorsJson(sync(id))).toJson().toString())
+        return true
+    }
+
     fun now() = clock()
 }
+

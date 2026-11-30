@@ -44,6 +44,8 @@ class SettingsPage(a: MainActivity) : Page(a) {
         sub.addView(TrackUi.radios(a, sizes.map { it.first + " (" + it.second.toInt() + " sp)" }, sizes.map { "size:" + it.first }, cur) { a.app.settings.subtitleSp = sizes[it].second })
         sub.addView(Ui.button(a, "Save default language") { a.app.settings.defaultLanguage = lang.text.toString(); Toast.makeText(a, "Saved", Toast.LENGTH_SHORT).show() }, Ui.lp(-2, -2, 0f, 0, 6, 0, 0, a))
 
+        io.ref12.medusa.store.LibraryUi.settingsSection(a, col) { section(it) }
+
         val bg = section("Background")
         bg.addView(Ui.muted(a, "Keep Medusa ready after you leave it (so web apps can reach its local server)"))
         bg.addView(TrackUi.radios(a, KeepAliveMode.values().map { it.label }, KeepAliveMode.values().map { "keepalive:" + it.minutes }, a.app.settings.keepAlive.ordinal) {
