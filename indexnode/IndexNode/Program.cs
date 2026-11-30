@@ -63,7 +63,7 @@ public static class Program
         indexnode sources refresh <id>|--all-due   (incremental: only videos new since the last run; due now at priority 500)
         indexnode ai test [--ai-base-url ...]
         indexnode ai release-below [T] [--dry-run] [--ids-out file] [--per-minute 50]   (0.13.52: releases every AI hold whose upload scores under T (default: the AI flag in force) and sets its record to flag false; no verdict is recorded. Kept: at or above T, marked ai by the owner, no score)
-        indexnode ai set <videoId>... real|ai [--reason R] [--dry-run]   (0.13.44: the owner's verdict on an upload; it wins over the probe's flag. real releases its AI holds, ai holds its pending entries)
+        indexnode ai set <videoId>... | --ids <file> real|ai [--reason R] [--by B] [--dry-run]   (0.13.44: the owner's verdict on an upload; it wins over the probe's flag. real releases its AI holds, ai holds its pending entries. 0.13.115: --by names who decided; the row gets aiVerdict/aiVerdictBy/aiVerdictAt)
         indexnode enqueue <url|playlist-url>... [--max-height 480] [--format F] [--priority N]
         indexnode priority set <N> --job <id>... | --from <file> | --channel <id|url> [--stage download] [--with-steps]
         indexnode priority list [--stage S] [--top 20]
@@ -117,6 +117,7 @@ public static class Program
         indexnode queue whatif --stage <stage or step> [--set versions.cast=2] [--set stage.actors=run] [--top N] [--ids]   (0.13.32: read-only: what would be ready, and the blockers)
         indexnode queue rebuild-snapshot [--dry-run]   (0.13.35: replays the sealed log segments and puts back the done entries an older snapshot compaction dropped; writes only if the snapshot is unchanged)
         indexnode control media-table-read on|off   (0.13.37: default off; readers use video.json and the aggregate; writes stay dual when a table is configured)
+        indexnode media reflat --section ai [--dry-run]   (0.13.115: a section's flat query fields re-derived from each row's own s_<section>, only the differing ones merged, batches of 100; no blob)
         indexnode media selftest | media verify [--limit N]   (0.13.37: selftest: the table's calls against a scratch partition, then cleanup; verify: read-only, row against video.json section by section)
         indexnode control ai-dramas on|off
         indexnode region [--stages a,b]   (0.13.17: read-only: what this machine detects (IMDS, placement, env), control.json's region, and whether a node here could run the region-only stages)
@@ -560,14 +561,16 @@ public static class Commands
     public static async Task<int> AiSetAsync(Args a)
     {
         var rest = a.Positional.Skip(1).ToList();
-        if (rest.Count < 2 || rest[^1] is not ("real" or "ai")) throw new ArgumentException("ai set <videoId>... real|ai [--reason R] [--dry-run]");
+        if (rest.Count < 2 || rest[^1] is not ("real" or "ai")) throw new ArgumentException("ai set <videoId>... | --ids <file> real|ai [--reason R] [--by B] [--dry-run]");
         var verdict = rest[^1]; var ids = rest.Take(rest.Count - 1).ToList(); if (a.Get("video") is { } one) ids.Add(one);
+        if (a.Get("ids") is { } idsFile) ids.AddRange(File.ReadAllLines(idsFile).Select(l => l.Trim()).Where(l => l.Length > 0 && !l.StartsWith('#')));   // 0.13.115: many uploads, one id per line
         bool dry = a.Has("dry-run");
         var (cfg, store, paths, http) = Open(a); using var _h = http;
         await JobQueue.RequireSnapshotAsync(store, paths, default);
         var processing = await JobQueue.OpenAsync(store, paths, "cli", false, default);
         var download = await JobQueue.OpenAsync(store, paths, "cli", true, default);
-        var by = cfg.NodeName ?? Environment.UserName;
+        var by = a.Get("by") ?? cfg.NodeName ?? Environment.UserName;   // 0.13.115 --by: who decided (e.g. ai-review:sonnet), so a model's verdict is told apart from the owner's
+        if (!dry && MediaTables.For(store) == null) Console.Error.WriteLine("ai set: no media table configured: the verdict goes to video.json and the aggregate only (config set-media-table-sas or INDEXNODE_MEDIA_TABLE_SAS_URL)");
         foreach (var id in ids)
         {
             var r = await AiHold.SetVerdictAsync(processing, download, store, paths, id, verdict, a.Get("reason"), by, dry, default);

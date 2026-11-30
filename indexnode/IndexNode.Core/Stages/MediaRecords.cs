@@ -73,7 +73,10 @@ public static class MediaRecords
             case "precheck":   // 0.13.111 (owner 2026-11-29): the sample check's duplicate decision, what it matched and WHEN, as query fields
                 Put("checkDecision", sec["decision"]); Put("checkMatch", sec["matchUpload"]); Put("checkGroup", sec["groupId"]); Put("checkAt", sec["at"]);
                 break;
-            case "ai": Put("aiFlag", sec["flag"]); Put("aiScore", sec["score"]); break;
+            case "ai":
+                Put("aiFlag", sec["flag"]); Put("aiScore", sec["score"]);
+                Put("aiVerdict", sec["verdict"]); Put("aiVerdictBy", sec["verdictBy"]); Put("aiVerdictAt", sec["verdictAt"]);   // 0.13.115 (owner 2026-11-30): the verdict (ai set, the app's review pane) as query fields
+                break;
             case "speech": Put("speechLanguage", sec["language"]); break;
         }
         return f;
@@ -91,7 +94,27 @@ public static class MediaRecords
         }
         return root;
     }
-    static readonly HashSet<string> Flats = new(StringComparer.Ordinal) { "title", "description", "channel", "uploader", "channelId", "uploadDate", "availability", "subtitleLanguages", "autoCaptionLanguages", "subtitleFormats", "audioLanguages", "audioLanguage", "kind", "joinUpload", "groupedAt", "checkDecision", "checkMatch", "checkGroup", "checkAt", "speechLanguage", "data", "seqBlob", InBlob, DocRev };
+    /// <summary>0.13.115: the flat query fields each section owns (what <see cref="Flat"/> can write for it): the select list of `media reflat`.</summary>
+    public static readonly IReadOnlyDictionary<string, string[]> FlatNames = new Dictionary<string, string[]>(StringComparer.Ordinal)
+    {
+        ["youtube"] = ["title", "description", "channel", "uploader", "channelId", "uploadDate", "durationSeconds", "duration", "viewCount", "likeCount", "availability", "playableInEmbed", "subtitleLanguages", "autoCaptionLanguages", "subtitleFormats", "audioLanguages", "audioLanguage"],
+        ["grouping"] = ["seq", "kind", "joinUpload", "groupedAt"],
+        ["precheck"] = ["checkDecision", "checkMatch", "checkGroup", "checkAt"],
+        ["ai"] = ["aiFlag", "aiScore", "aiVerdict", "aiVerdictBy", "aiVerdictAt"],
+        ["speech"] = ["speechLanguage"],
+    };
+
+    /// <summary>
+    /// 0.13.115 (`media reflat --section S`): the flat fields of one section re-derived from the row's own s_&lt;section&gt; JSON, for rows written before a field existed. Returns only the fields whose
+    /// value differs from what the row has (null: nothing to write). Reads nothing but the row it is given; a field the section does not say is left alone (a merge never erases).
+    /// </summary>
+    public static JsonObject? Reflat(TableRow row, string section)
+    {
+        if (row.Section(Prop(section)) is not { } sec) return null;
+        var want = Flat(section, sec); var diff = new JsonObject();
+        foreach (var kv in want) if (row.Props[kv.Key]?.ToJsonString() != kv.Value?.ToJsonString()) diff[kv.Key] = kv.Value?.DeepClone();
+        return diff.Count == 0 ? null : diff;
+    }
 
     /// <summary>The sections that differ between two documents (added, changed or removed), as top-level names.</summary>
     public static List<string> Changed(JsonObject before, JsonObject after)
