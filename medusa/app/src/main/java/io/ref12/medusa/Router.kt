@@ -122,7 +122,7 @@ class Router(private val api: HelperApi, private val allowedOrigins: () -> List<
             want = Want.parse((0 until arr.length()).map { arr.optString(it, "") }) ?: return err(400, "want must name \"subtitles\" and/or \"video\"", cors)
         }
         var quality = Quality.P720
-        if (j.has("quality") && !j.isNull("quality")) quality = Quality.parse(j.optString("quality")) ?: return err(400, "quality must be 720p, 480p or 360p", cors)
+        if (j.has("quality") && !j.isNull("quality")) quality = Quality.parse(j.optString("quality")) ?: return err(400, "quality must be 1080p, 720p, 480p or 360p", cors)
         val newId = try { api.submit(JobSubmit(id, url, langs, want, quality)) } catch (e: Exception) { return err(500, e.message ?: "failed", cors) }
         return json(200, JSONObject().put("id", newId), cors)
     }

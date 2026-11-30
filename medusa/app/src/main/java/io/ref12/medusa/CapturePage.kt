@@ -55,7 +55,7 @@ class CapturePage(a: MainActivity) : Page(a) {
         setChoices(emptyList())
 
         col.addView(Ui.header(a, "Video quality").apply { setPadding(Ui.dp(a, 4), Ui.dp(a, 14), 0, Ui.dp(a, 4)) })
-        col.addView(TrackUi.radios(a, Quality.values().map { it.wire }, Quality.values().map { "quality:" + it.wire }, 0) { quality = Quality.values()[it] })
+        col.addView(TrackUi.radios(a, Quality.values().map { it.wire }, Quality.values().map { "quality:" + it.wire }, Quality.P720.ordinal) { quality = Quality.values()[it] })
         val ns0 = io.ref12.medusa.node.NodeSettings(a)
         if (ns0.storeLibrary && ns0.vault.has()) {
             storeProcess = android.widget.CheckBox(a).apply {

@@ -311,6 +311,7 @@ class JobManager(
             val note = listOfNotNull(
                 if (wantSubs && out.subtitles == null) out.subtitlesError?.message else null,
                 if (wantVideo && out.videoFile == null) out.videoError?.message else null,
+                if (out.videoFile != null) QualityNote.of(rec.quality, out.width, out.height) else null,
             ).joinToString(" ").ifEmpty { null }
             media.clearPartial(rec.mediaId); media.clearPartial(target)
             set(rec, JobState.DONE, null, note, 1.0)

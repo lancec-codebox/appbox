@@ -21,8 +21,8 @@ class Forbidden403Test {
     }
 
     @Test fun mp4SelectorCarriesTheHeight() {
-        assertEquals("bv*[height<=480][ext=mp4]+ba[ext=m4a]/b[height<=480][ext=mp4]/b[height<=480]", Mp4Fallback.selector(480))
-        assertTrue(Mp4Fallback.selector(720).contains("height<=720"))
+        assertEquals(VideoRequest.SELECTOR, Mp4Fallback.selector(480))   // 1.10.1: the height goes in VideoRequest.sort
+        assertEquals("res:720,vcodec:h264,acodec:aac", VideoRequest.sort(720))
     }
 
     @Test fun a403OnVideoIsRetriedOnceAsMp4() {

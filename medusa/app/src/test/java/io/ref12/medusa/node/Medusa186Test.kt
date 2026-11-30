@@ -30,13 +30,13 @@ class Medusa186Test {
 
     @Test fun theNodeUsesTheLibrarysSelectorAndOptions() {
         val opts = VideoRequest.options("/w/video.%(ext)s", 480).map { it.toString() }
-        assertTrue(opts.contains("-f " + VideoRequest.selector(480)))
+        assertTrue(opts.contains("-f " + VideoRequest.SELECTOR)); assertTrue(opts.contains("-S res:480,vcodec:h264,acodec:aac"))
         assertEquals(VideoRequest.selector(480), Mp4Fallback.selector(480))
-        assertEquals("bv*[height<=480][ext=mp4]+ba[ext=m4a]/b[height<=480][ext=mp4]/b[height<=480]", VideoRequest.selector(480))
+        assertEquals("bv*+ba/b", VideoRequest.selector(480))   // 1.10.1: no height filter; the height is the sort
         // nothing extra rides on the video request
         assertTrue(opts.none { it.contains("write-info-json") || it.contains("write-thumbnail") || it.contains("convert-thumbnails") })
-        assertEquals(listOf(360, 480, 720), VideoRequest.HEIGHTS)
-        assertEquals(720, VideoRequest.nextHeightAbove(480)); assertNull(VideoRequest.nextHeightAbove(720))
+        assertEquals(listOf(360, 480, 720, 1080), VideoRequest.HEIGHTS)
+        assertEquals(720, VideoRequest.nextHeightAbove(480)); assertEquals(1080, VideoRequest.nextHeightAbove(720)); assertNull(VideoRequest.nextHeightAbove(1080))
     }
 
     @Test fun withWebmFirstOffTheNodeGoesStraightToTheMp4SelectorAndTheDefaultIsOn() {

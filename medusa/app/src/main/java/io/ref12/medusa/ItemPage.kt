@@ -68,7 +68,7 @@ class ItemPage(a: MainActivity, private val mediaId: String) : Page(a) {
             maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.MIDDLE; tag = "source-link"; setPadding(0, Ui.dp(a, 4), 0, Ui.dp(a, 4))
             setOnClickListener { try { a.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(m.url))) } catch (e: Exception) {} }
         })
-        sum.addView(Ui.muted(a, listOfNotNull(Ui.duration(m.durationSec), m.extractor.takeIf { it.isNotEmpty() }, Ui.size(a.app.media.bytesOf(m.mediaId)),
+        sum.addView(Ui.muted(a, listOfNotNull(Ui.duration(m.durationSec), m.extractor.takeIf { it.isNotEmpty() }, QualityNote.label(m.width, m.height)?.takeIf { m.video != null }, Ui.size(a.app.media.bytesOf(m.mediaId)),
             m.createdAt.takeIf { it > 0 }?.let { "downloaded " + Ui.date(it) }).joinToString("  \u00b7  ")))
         if (Titles.supportsLocalized(m.extractor) && a.app.settings.titleLanguage() != null)
             {

@@ -49,8 +49,8 @@ object Failures {
 object Mp4Fallback {
     const val RETRY_TEXT = "403 on video, retrying as MP4"
     const val TWICE_TEXT = "403 twice"
-    /** The MP4 selector of Medusa's own downloader; it carries the height limit itself, so no sort arguments go with it. */
-    fun selector(maxHeight: Int) = "bv*[height<=$maxHeight][ext=mp4]+ba[ext=m4a]/b[height<=$maxHeight][ext=mp4]/b[height<=$maxHeight]"
+    /** The selector of Medusa's own downloader (1.10.1: the height goes in VideoRequest.sort, not the selector). */
+    fun selector(maxHeight: Int) = VideoRequest.selector(maxHeight)
     /** Retry only a 403 on the video, and only once. A bot block (429, sign in), a subtitle error or anything else is not retried. */
     fun shouldRetry(e: NodeFetchException, alreadyMp4: Boolean) = e.kind == FailureKind.FORBIDDEN && !alreadyMp4
     /** Returns "mp4" when the retry was needed (recorded as formatFallback), else null. */

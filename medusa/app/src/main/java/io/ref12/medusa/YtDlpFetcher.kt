@@ -112,7 +112,21 @@ class YtDlpFetcher(private val ctx: Context, private val settings: Settings) : M
         if (req.wantVideo && !req.videoAlreadyStored(extractor, id)) {
             try { video = fetchVideo(req, workDir, progress) } catch (e: FetchException) { videoErr = e }
         }
-        return CaptureOutcome(title, duration, extractor, id, subs, video, subsErr, videoErr, trackInfos, localized, if (h != null) w else null, if (w != null) h else null)
+        // 1.10.1: the size of the file actually downloaded (the info JSON's width/height is the best format YouTube lists, not the one fetched)
+        val got = video?.let { fileSize(it) }
+        val (ow, oh) = got ?: Pair(if (h != null) w else null, if (w != null) h else null)
+        return CaptureOutcome(title, duration, extractor, id, subs, video, subsErr, videoErr, trackInfos, localized, ow, oh)
+    }
+
+    /** Width and height of a video file as stored (rotation not applied), null when Android cannot read them. */
+    private fun fileSize(f: File): Pair<Int, Int>? {
+        val r = android.media.MediaMetadataRetriever()
+        return try {
+            r.setDataSource(f.absolutePath)
+            val w = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull()
+            val h = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull()
+            if (w != null && h != null && w > 0 && h > 0) Pair(w, h) else null
+        } catch (e: Exception) { null } finally { try { r.release() } catch (e: Exception) {} }
     }
 
     /** Metadata only (no download): the title YouTube serves for [language]. Null when it fails: the original title stays. */

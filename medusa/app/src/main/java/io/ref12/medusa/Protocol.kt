@@ -30,7 +30,7 @@ object Codes {
 }
 
 enum class Quality(val wire: String, val height: Int) {
-    P720("720p", 720), P480("480p", 480), P360("360p", 360);
+    P1080("1080p", 1080), P720("720p", 720), P480("480p", 480), P360("360p", 360);   // 1.10.1: 1080p (owner 2026-11-30); 720p stays the default
 
     companion object {
         fun parse(s: String?): Quality? = entries.firstOrNull { it.wire == s }
