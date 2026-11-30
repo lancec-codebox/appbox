@@ -1,5 +1,6 @@
 package io.ref12.medusa.node
 
+import io.ref12.medusa.VideoRequest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive

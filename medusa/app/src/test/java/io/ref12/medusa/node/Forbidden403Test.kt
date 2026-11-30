@@ -1,5 +1,6 @@
 package io.ref12.medusa.node
 
+import io.ref12.medusa.VideoRequest
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
