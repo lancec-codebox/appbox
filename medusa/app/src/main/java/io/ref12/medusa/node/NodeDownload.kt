@@ -22,11 +22,13 @@ class Attempt(val webm: Boolean, val height: Int)
 
 /** The order of the video attempts of one download, and the 403 policy. */
 object NodeAttempts {
+    /** The highest height the 403 retry may go to (1.10.1 added 1080p to the library; index downloads stay at most 720p). */
+    const val RETRY_MAX = 720
     /** Optional WebM first, then the library's MP4 selector at the limit, then (after a 403) once at the next height the library offers above it. */
     fun plan(webmFirst: Boolean, height: Int): List<Attempt> = buildList {
         if (webmFirst) add(Attempt(true, height))
         add(Attempt(false, height))
-        VideoRequest.nextHeightAbove(height)?.let { add(Attempt(false, it)) }
+        VideoRequest.nextHeightAbove(height)?.takeIf { it <= RETRY_MAX }?.let { add(Attempt(false, it)) }   // 1.10.1: never above 720 (1080p is a library choice, not an index retry)
     }
 
     /** Runs the attempts in order while the answer is a 403 on the video; any other failure ends it at once. Returns the attempt that worked and its index (0 = the first). */
