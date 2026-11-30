@@ -26,6 +26,8 @@ interface NexisApi {
     fun uncommitted(blob: String): Map<String, Long>
     fun delete(blob: String)
     fun exists(blob: String): Boolean
+    /** Get Blob: the whole (small) file, or null when it does not exist (404). */
+    fun getBytes(blob: String): ByteArray?
 }
 
 class NexisClient(private val sas: SasUrl, private val http: HttpTransport = UrlConnTransport(), private val retryDelayMs: Long = 1000) : NexisApi {
@@ -90,6 +92,13 @@ class NexisClient(private val sas: SasUrl, private val http: HttpTransport = Url
     override fun exists(blob: String): Boolean {
         val r = send("HEAD", sas.blobUrl(blob), h(), null)
         return when (r.code) { 200 -> true; 404 -> false; else -> fail(r, "Head") }
+    }
+
+    override fun getBytes(blob: String): ByteArray? {
+        val r = send("GET", sas.blobUrl(blob), h(), null)
+        if (r.code == 404) return null
+        if (r.code != 200) fail(r, "Get Blob")
+        return r.body
     }
 
     companion object { const val VERSION = "2021-12-02" }

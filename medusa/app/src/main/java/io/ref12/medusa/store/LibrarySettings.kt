@@ -18,7 +18,7 @@ class R2Keys(val endpoint: String, val accessKeyId: String, val secretAccessKey:
 }
 
 /** Settings > Library storage. The R2 endpoint and keys are kept encrypted with an Android Keystore AES-GCM key (like the SAS) and never logged. */
-class LibrarySettings(ctx: Context) {
+class LibrarySettings(ctx: Context) : R2KeySink {
     private val prefs = ctx.applicationContext.getSharedPreferences("library_storage", Context.MODE_PRIVATE)
 
     private fun key(): SecretKey {
@@ -30,7 +30,7 @@ class LibrarySettings(ctx: Context) {
         return g.generateKey()
     }
 
-    fun saveR2(endpoint: String, id: String, secret: String) {
+    override fun saveR2(endpoint: String, id: String, secret: String) {
         val c = Cipher.getInstance("AES/GCM/NoPadding"); c.init(Cipher.ENCRYPT_MODE, key())
         val ct = c.doFinal(JSONObject().put("e", endpoint.trim()).put("i", id.trim()).put("s", secret.trim()).toString().toByteArray(Charsets.UTF_8))
         prefs.edit().putString("r2", Base64.encodeToString(c.iv, Base64.NO_WRAP) + ":" + Base64.encodeToString(ct, Base64.NO_WRAP)).apply()
@@ -45,7 +45,7 @@ class LibrarySettings(ctx: Context) {
         R2Keys(o.getString("e"), o.getString("i"), o.getString("s")).takeIf { it.endpoint.isNotEmpty() && it.accessKeyId.isNotEmpty() && it.secretAccessKey.isNotEmpty() }
     } catch (e: Exception) { null }
 
-    fun hasR2() = prefs.contains("r2")
+    override fun hasR2() = prefs.contains("r2")
     fun clearR2() { prefs.edit().remove("r2").apply() }
     fun r2Client(): R2Client? = r2()?.let { R2Client(it.endpoint, it.creds) }
 

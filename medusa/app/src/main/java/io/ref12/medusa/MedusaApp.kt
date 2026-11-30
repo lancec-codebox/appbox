@@ -53,6 +53,13 @@ class MedusaApp : Application() {
                 try { if (io.ref12.medusa.store.LibrarySettings(this).uploadLibrary) io.ref12.medusa.store.LibraryWorker.enqueue(this, mediaId) } catch (e: Exception) { /* uploading is optional */ } },
             gate = gate)
         ocr = OcrManager(this, media)
+        // 1.11.1: library storage with no R2 keys and a Nexis key loads them from medusa/config/library.json, once, in the background
+        Thread {
+            try {
+                val ns = io.ref12.medusa.node.NodeSettings(this)
+                io.ref12.medusa.store.LibraryConfig.autoLoad(io.ref12.medusa.store.LibrarySettings(this), { ns.vault.load()?.let { io.ref12.medusa.store.NexisClient(it) } }) { ns.log(it) }
+            } catch (e: Exception) { /* optional */ }
+        }.apply { isDaemon = true }.start()
         io.ref12.medusa.node.CrashRedaction.install(filesDir, BuildConfig.VERSION_NAME)
         try { io.ref12.medusa.node.NodeWorker.schedule(this, io.ref12.medusa.node.NodeSettings(this)) } catch (e: Exception) { /* the node is optional */ }
         try { io.ref12.medusa.node.StatusNotifier.watch(this) } catch (e: Exception) { /* status updates are optional */ }

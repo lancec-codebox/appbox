@@ -34,6 +34,7 @@ class UploadEngineTest {
         override fun uncommitted(blob: String): Map<String, Long> = preset
         override fun delete(blob: String) {}
         override fun exists(blob: String) = false
+    override fun getBytes(blob: String): ByteArray? = null
     }
 
     private fun file(size: Int): LibFile { val f = Files.createTempFile("up", ".bin").toFile(); f.writeBytes(ByteArray(size)); return LibFile("video.mp4", f, "video/mp4") }

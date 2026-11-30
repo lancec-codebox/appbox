@@ -35,6 +35,7 @@ class FakeNexis : NexisApi {
     override fun uncommitted(blob: String): Map<String, Long> = HashMap(staged)
     override fun delete(blob: String) {}
     override fun exists(blob: String) = false
+    override fun getBytes(blob: String): ByteArray? = null
 }
 
 class StorageTest {

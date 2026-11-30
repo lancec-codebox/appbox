@@ -57,6 +57,20 @@ object LibraryUi {
                 a.runOnUiThread { out.text = lines.joinToString("\n") + "\n" + (if (ok) "All steps passed." else "Stopped at the first failure.") }
             }.apply { isDaemon = true }.start()
         }.apply { tag = "test-storage" }, Ui.lp(-2, -2, 0f, 0, 6, 0, 0, a))
+        s.addView(Ui.button(a, "Load from Nexis") {
+            val sas = ns.vault.load()
+            if (sas == null) { out.text = "No Nexis storage key yet. Add one in Settings > Index node." }
+            else {
+                out.text = "Loading\u2026"
+                Thread {
+                    val r = LibraryConfig.load(NexisClient(sas), ls) { ns.log(it) }
+                    a.runOnUiThread {
+                        out.text = r.message
+                        if (r.ok) { val k = ls.r2(); ep.setText(k?.endpoint ?: ""); id.setText(k?.accessKeyId ?: ""); sec.setText(""); LibraryWorker.kick(a) }
+                    }
+                }.apply { isDaemon = true }.start()
+            }
+        }.apply { tag = "load-from-nexis" }, Ui.lp(-2, -2, 0f, 0, 6, 0, 0, a))
         s.addView(out)
     }
 
