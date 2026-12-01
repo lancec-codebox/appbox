@@ -90,7 +90,7 @@ public class PluginTests
     }
 
     [Fact]
-    public async Task A_refresh_run_lists_the_source_writes_members_and_queues_new_videos_unclassified()
+    public async Task A_refresh_run_lists_the_source_in_full_and_reports_it_without_touching_members()
     {
         var s = new FakeStore(); var tools = new FakeTools(); var host = Host(tools);
         tools.ListingOutput = "aaaaaaaaaaa\tUCchan\tChan\t120\tpublic\tOne\nbbbbbbbbbbb\tUCchan\tChan\t60\tpublic\tTwo\n";
@@ -102,14 +102,14 @@ public class PluginTests
         Assert.Contains("refresh", res["stages"]!.AsArray().Select(x => (string)x!));
         // the listing call is a flat playlist listing
         Assert.Contains(tools.Listings, a => a.Contains("--flat-playlist"));
-        // members.json for the catalog
-        var mem = JsonNode.Parse(Encoding.UTF8.GetString(s[P.SourceMembers("pl-PLtest")].Data))!;
-        Assert.Equal(["aaaaaaaaaaa", "bbbbbbbbbbb"], mem["members"]!.AsArray().Select(m => (string)m!["id"]!).ToArray());
-        // every new video is a download job, unclassified (the classify job decides)
-        foreach (var v in new[] { "aaaaaaaaaaa", "bbbbbbbbbbb" })
-        {
-            Assert.Equal("unclassified", Q(s).Entry(v, "download")!.State);
-        }
+        // 0.13.117: a refresh reports the WHOLE listing and writes no members.json; the download service compares it with the media table and queues the new
+        // videos (SourceMembershipTests). Nothing on the node queues them, so in this old single-queue layout no download job appears.
+        Assert.False(s.Blobs.ContainsKey(P.SourceMembers("pl-PLtest")));
+        var done = Q(s).Entry("pl-PLtest", "refresh")!;
+        var result = await RunResults.ResolveAsync(s, done.Job!.Result!, default);
+        Assert.True(result!.Full);
+        Assert.Equal(["aaaaaaaaaaa", "bbbbbbbbbbb"], result.Listed!.Select(e => e.Id).ToArray());
+        foreach (var v in new[] { "aaaaaaaaaaa", "bbbbbbbbbbb" }) Assert.Null(Q(s).Entry(v, "download"));
         // the source job is done (schedule once)
         Assert.Equal("done", Q(s).Entry("pl-PLtest", "refresh")!.State);
         // noRefresh leaves the stage out

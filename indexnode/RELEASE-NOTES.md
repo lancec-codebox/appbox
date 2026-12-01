@@ -8,6 +8,7 @@
 - **`indexnode sources import-members [--dry-run]`** (one-off): each `members.json` is read once and becomes `member-<id>` rows and a `source` row (batches of 100, insert-or-merge of its own fields: idempotent); prints the counts and the table request total.
 - `sources list` shows `present`, `added`, `gone` of each source's last full listing. `docs/media-table.md` lists every new field (registry test).
 - Changed from the old refresh: a refresh no longer asks YouTube for the channel of a listed video whose listing line has none (a lookup still does); the modified time of a dynamic source moves when the service sees a new upload, so its tier follows one refresh later.
+- The old single-queue layout (no `jobs/moved.json`; the live store has been split since 0.13.26) no longer queues new videos from a refresh: only the download service folds a refresh's listing. Nodes on that layout still list sources and report them.
 
 ## 0.13.32 (the cast step's repair mode, versioned steps, `queue whatif`)
 
