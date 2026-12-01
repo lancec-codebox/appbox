@@ -58,12 +58,14 @@ public static class Program
         indexnode sources import-members [--dry-run] [--per-minute N]   (0.13.117, one-off; --per-minute paces the reads and writes under a box's storage limit: every sources/<id>/members.json becomes member-<id> rows and a source row in the media table; idempotent; the files stay)
         indexnode sources migrate-seen [--dry-run]   (0.13.2: seen.json ids become members of members.json, then seen.json goes; a refresh does it for its own source on first touch)
         indexnode sources set-tabs videos|videos,shorts --all [--dry-run]   (0.13.2: the tabs of every followed source; the default is videos only)
-        indexnode sources halt <id> [--reason R] [--ids <file>] [--dry-run] | resume <id> [--ids <file>] [--dry-run]   (0.13.119: halt = the source is no longer listed and everything of its uploads still waiting (sample, check, download, AI-held, processing) is failed for good with 'source halted: <id>' and dropped from the work queue; what is downloaded or indexed stays. resume re-opens exactly those entries)
+        indexnode sources halt <id> [--reason R] [--ids <file>] [--claimed (0.13.121: also uploads a node still holds a claim on, ending the claim: for a claim left by a node that is gone)] [--dry-run] | resume <id> [--ids <file>] [--dry-run]   (0.13.119: halt = the source is no longer listed and everything of its uploads still waiting (sample, check, download, AI-held, processing) is failed for good with 'source halted: <id>' and dropped from the work queue; what is downloaded or indexed stays. resume re-opens exactly those entries)
         indexnode sources list | remove <id> | import <channels.json> [--every 1d] [--tabs videos,shorts] [--priority N]
         indexnode sources schedule <id> dynamic|off|once|1d|6h|daily@03:00   (dynamic: the next check follows the age of the newest upload; new sources are "once" unless --every says otherwise)
         indexnode sources lookup <id>   (full listing again: every member recorded, every unknown video queued)
         indexnode sources refresh <id>|--all-due   (incremental: only videos new since the last run; due now at priority 500)
         indexnode ai test [--ai-base-url ...]
+        indexnode run ... --ai-review-every 10m [--ai-review-limit 40]   (0.13.121: this node also runs the `ai review` pass on that interval; it needs the AI endpoint and store access: the host's classify node, one node only)
+        indexnode ai review --leave --ids=<file> [--mark unsure] [--dry-run]   (0.13.121: these uploads are left for the owner without asking a model: ai.review is set, so no pass takes them)
         indexnode ai review [--limit 40] [--again] [--dry-run] [--per-minute 20] [--models a,b] [--arbiter m] [--out file]   (0.13.120: the AI holds without a verdict, oldest first: one contact sheet each, two models judge independently (ai.review-models), the same ai/real verdict is accepted, the rest goes to ai.review-arbiter; ai stays held, real is released, unsure is left for the owner. --again: also those left unsure before)
         indexnode ai release-below [T] [--scores=<file: 'id score' lines> --model <id>] [--dry-run] [--ids-out file] [--per-minute 50]   (0.13.118 --scores: judge only those holds, by the given new scores of that model; each one's record takes the new score and model. 0.13.52: releases every AI hold whose upload scores under T (default: the AI flag in force) and sets its record to flag false; no verdict is recorded. Kept: at or above T, marked ai by the owner, no score)
         indexnode ai set <videoId>... | --ids <file> real|ai [--reason R] [--by B] [--dry-run]   (0.13.44: the owner's verdict on an upload; it wins over the probe's flag. real releases its AI holds, ai holds its pending entries. 0.13.115: --by names who decided; the row gets aiVerdict/aiVerdictBy/aiVerdictAt)
@@ -358,6 +360,30 @@ public static class Commands
         var ai = AiConfig.Resolve(cfg.Ai, k => a.Get(k), Environment.GetEnvironmentVariable);
         Redact.Register(ai.Key);
         ProcessStage.Ai = ai;
+        if (a.Get("ai-review-every") is { } reviewEvery)
+        {   // 0.13.121 (owner 2026-12-01: the probe nominates, the AI review decides): this node also runs the AI review pass on that interval. It needs the AI endpoint and store access
+            // (the host's classify node); a downloader on a runner must not have it. One node only: two would ask the models about the same holds.
+            if (!ai.Configured) { Console.Error.WriteLine("indexnode: --ai-review-every needs the AI endpoint (ai.base-url, ai.key)"); return 2; }
+            var every = RefreshStage.ParseEvery(reviewEvery); int reviewLimit = a.Get("ai-review-limit") is { } rl ? int.Parse(rl) : 40;
+            var def = new AiReview(store, paths, tools, new AiClient(http, ai));
+            var review = new AiReview(store, paths, tools, new AiClient(http, ai)) { Pair = cfg.AiReviewModels is { Length: > 0 } rm ? rm : def.Pair, Arbiter = cfg.AiReviewArbiter ?? def.Arbiter };
+            Log.Info($"ai-review: every {reviewEvery}, at most {reviewLimit} a pass ({string.Join(" + ", review.Pair)}; arbiter {review.Arbiter})");
+            _ = Task.Run(async () =>
+            {
+                JobQueue? rp = null, rd = null;
+                while (true)
+                {
+                    try
+                    {
+                        rp ??= await JobQueue.OpenAsync(store, paths, nodeName + "-review", false, default); rd ??= await JobQueue.OpenAsync(store, paths, nodeName + "-review", true, default);
+                        var r = await review.RunAsync(rp, rd, reviewLimit, false, false, TimeSpan.FromSeconds(3), default, Log.Info);
+                        if (r.Taken > 0) Log.Info($"ai-review: {r.Taken} of {r.Listed} hold(s) without a verdict taken: {r.Ai} ai, {r.Real} real ({r.Released} released), {r.Unsure} unsure, {r.NoPictures} without pictures");
+                    }
+                    catch (Exception e) { Log.Info("ai-review: the pass failed: " + Redact.Sas(e.Message).Split('\n')[0]); }
+                    await Task.Delay(every);
+                }
+            });
+        }
         var opts = new EngineOptions
         {
             Device = () => OrtOptions.Device, StepDevices = stepDevices,
@@ -553,7 +579,7 @@ public static class Commands
                 mem = mem.Distinct(StringComparer.Ordinal).ToList(); bool dry = a.Has("dry-run");
                 var processing = await JobQueue.OpenAsync(store, paths, "cli", false, default);
                 SourceHalt.Report r;
-                if (sub == "halt") { var work = new JobQueue(store, paths.DownloadWork, "cli"); await work.LoadAsync(default); r = await SourceHalt.HaltAsync(queue, work, processing, id, mem, a.Get("reason"), dry, default); }
+                if (sub == "halt") { var work = new JobQueue(store, paths.DownloadWork, "cli"); await work.LoadAsync(default); r = await SourceHalt.HaltAsync(queue, work, processing, id, mem, a.Get("reason"), dry, default, a.Has("claimed")); }
                 else r = await SourceHalt.ResumeAsync(queue, processing, id, mem, dry, default);
                 Console.WriteLine($"{id}: {r.Members} member(s); {(dry ? "would " : "")}{(sub == "halt" ? "stop" : "re-open")} {r.Download} entr{(r.Download == 1 ? "y" : "ies")} in the download queue and {r.Process} in the processing queue ({r.Ids.Count} upload(s)){(sub == "halt" ? $", drop {r.Work} from the work queue" : "")}; the source itself: {(r.Source ? (sub == "halt" ? "no longer listed" : "listed again") : "unchanged")}{(r.Claimed > 0 ? $"; {r.Claimed} claimed subject(s) left alone: run it again when their node is done" : "")}");
                 foreach (var kv in r.ByEntry) Console.WriteLine($"  {kv.Value,5}  {kv.Key}");
@@ -587,6 +613,22 @@ public static class Commands
         var ai = AiConfig.Resolve(cfg.Ai, k => a.Get(k), Environment.GetEnvironmentVariable); Redact.Register(ai.Key);
         if (!ai.Configured) throw new InvalidOperationException("ai review needs the AI endpoint (ai.base-url, ai.key)");
         bool dry = a.Has("dry-run"); int limit = a.Get("limit") is { } l ? int.Parse(l) : 40, perMin = a.Get("per-minute") is { } pm ? Math.Max(1, int.Parse(pm)) : 20;
+        if (a.Has("leave"))
+        {   // 0.13.121: `ai review --leave --ids=<file> [--mark unsure]`: these uploads are left for the owner without asking a model (a review made outside the command found them unsure): ai.review is set, so no pass takes them
+            var ids = File.ReadAllLines(a.Get("ids") ?? throw new ArgumentException("ai review --leave --ids=<file>")).Select(x => x.Trim()).Where(x => x.Length > 0 && !x.StartsWith('#')).Distinct(StringComparer.Ordinal).ToList();
+            string mark = a.Get("mark") ?? "unsure", at = Protocol.NowUtc(); int n = 0, skipped = 0;
+            foreach (var id in ids)
+            {
+                bool set = false;
+                if (!dry) await VideoJson.UpdateAsync(store, paths, id, root => { if (root["ai"] is System.Text.Json.Nodes.JsonObject aio && AiHold.Verdict(root) == null && aio["review"] == null) { aio["review"] = mark; aio["reviewAt"] = at; set = true; } }, default);
+                else set = (await VideoJson.ReadAsync(store, paths, id, default))?.Root is { } r0 && r0["ai"] is System.Text.Json.Nodes.JsonObject a0 && AiHold.Verdict(r0) == null && a0["review"] == null;
+                if (set) n++; else skipped++;
+                await Task.Delay(TimeSpan.FromSeconds(60.0 / perMin));
+            }
+            Console.WriteLine($"{(dry ? "would mark" : "marked")} {n} upload(s) ai.review = {mark}; {skipped} skipped (a verdict, a mark already, or no record)");
+            if (dry) Console.WriteLine("dry run: nothing written");
+            return 0;
+        }
         await JobQueue.RequireSnapshotAsync(store, paths, default);
         var processing = await JobQueue.OpenAsync(store, paths, "cli", false, default);
         var download = await JobQueue.OpenAsync(store, paths, "cli", true, default);

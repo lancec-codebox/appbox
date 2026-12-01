@@ -14,8 +14,9 @@ public static class SourceHalt
     public static string Error(string sourceId, string? reason = null) => $"source halted: {sourceId}" + (string.IsNullOrWhiteSpace(reason) ? "" : $" ({reason.Trim()})");
     static bool Ours(string? error, string sourceId) => error != null && (error == Error(sourceId) || error.StartsWith(Error(sourceId) + " (", StringComparison.Ordinal));
 
-    public static async Task<Report> HaltAsync(JobQueue full, JobQueue? work, JobQueue? processing, string sourceId, IReadOnlyCollection<string> members, string? reason, bool dry, CancellationToken ct)
+    public static async Task<Report> HaltAsync(JobQueue full, JobQueue? work, JobQueue? processing, string sourceId, IReadOnlyCollection<string> members, string? reason, bool dry, CancellationToken ct, bool claimedToo = false)
     {
+        // claimedToo (0.13.121, `--claimed`): a claim left behind by a node that is gone (2026-12-01: one from 2026-11-22 whose lease blob no longer existed) is ended by the same line; only for when no node is working on the source
         var set = members.ToHashSet(StringComparer.Ordinal); var by = new SortedDictionary<string, int>(StringComparer.Ordinal); var ids = new SortedSet<string>(StringComparer.Ordinal); int claimed = 0; var err = Error(sourceId, reason);
         async Task<int> StopAsync(JobQueue q, string name)
         {
@@ -25,10 +26,10 @@ public static class SourceHalt
             foreach (var (id, isClaimed, open) in found)
             {
                 if (open.Count == 0) continue;
-                if (isClaimed) { claimed++; continue; }
+                if (isClaimed && !claimedToo) { claimed++; continue; }
                 foreach (var (stage, state, hold) in open)
                 {
-                    lines.Add(new QLine { T = "failed", S = id, Stage = stage, State = "failed", Error = err, Permanent = true, At = at });
+                    lines.Add(new QLine { T = "failed", S = id, Stage = stage, State = "failed", Error = err, Permanent = true, At = at, Fin = isClaimed ? true : null });
                     var k = $"{name}: {stage} {state}{(hold != null ? " held:" + hold : "")}"; by[k] = by.GetValueOrDefault(k) + 1;
                 }
                 ids.Add(id);

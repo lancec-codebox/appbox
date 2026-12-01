@@ -62,6 +62,16 @@ public class SourceHaltTests
     }
 
     [Fact]
+    public async Task With_claimed_a_claim_left_behind_is_ended_and_its_upload_stopped()
+    {
+        var (_, full, work, proc) = await SetUpAsync();
+        await full.AppendLinesAsync([new QLine { T = "claim", S = "wait", By = "gone-node", Epoch = 1, At = At, Stages = ["sample"] }], default);
+        var r = await SourceHalt.HaltAsync(full, work, proc, "ch-X", Members, null, false, default, claimedToo: true);
+        Assert.Equal(0, r.Claimed); Assert.Contains("wait", r.Ids);
+        Assert.Equal("failed", full.Read(st => st.Entry("wait", "sample")!.State)); Assert.Null(full.Read(st => st.Get("wait")!.ClaimBy));
+    }
+
+    [Fact]
     public async Task Resume_reopens_exactly_what_the_halt_stopped_and_lists_the_source_again()
     {
         var (_, full, work, proc) = await SetUpAsync();

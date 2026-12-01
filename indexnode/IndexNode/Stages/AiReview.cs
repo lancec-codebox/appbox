@@ -19,6 +19,8 @@ public sealed class AiReview(IStore store, Paths paths, Tools tools, IChat chat)
     public int PerCall { get; init; } = 10;
     /// <summary>Tests: the sheet of an upload without ffmpeg or a stored sample.</summary>
     public Func<string, CancellationToken, Task<byte[]?>>? SheetFor { get; init; }
+    /// <summary>0.13.121: the holds this instance has already seen settled (a verdict, or left for the owner): a later pass of a long-running node reads only the records of holds it has not seen.</summary>
+    readonly HashSet<string> settled = new(StringComparer.Ordinal);
     public const int Frames = 8, Columns = 4, MaxFrameWidth = 720, MinFrames = 4, JpegQuality = 82;
 
     public sealed record Case(string Upload, byte[] Sheet);
@@ -160,7 +162,9 @@ public sealed class AiReview(IStore store, Paths paths, Tools tools, IChat chat)
             held.AddRange(q.Read(st => st.Subjects.Values.SelectMany(s => s.Entries.Values.Where(e => !e.Final && e.Hold == "ai").Select(e => (s.Id, e.Added))).ToList()));
         }
         var order = held.GroupBy(h => h.Id, StringComparer.Ordinal).Select(g => (Id: g.Key, At: g.Select(x => x.Added).Where(x => x.Length > 0).DefaultIfEmpty("").Min()!)).OrderBy(x => x.At, StringComparer.Ordinal).ThenBy(x => x.Id, StringComparer.Ordinal).ToList();
+        if (!again) lock (settled) order = order.Where(x => !settled.Contains(x.Id)).ToList();
         var docs = order.Count == 0 ? new Dictionary<string, VideoJson.Doc?>() : await VideoJson.ReadManyAsync(store, paths, order.Select(x => x.Id).ToList(), ct);
+        lock (settled) foreach (var x in order) if (docs.GetValueOrDefault(x.Id)?.Root is { } r0 && (AiHold.Verdict(r0) != null || (string?)(r0["ai"] as JsonObject)?["review"] != null)) settled.Add(x.Id);
         var todo = order.Where(x => docs.GetValueOrDefault(x.Id)?.Root is { } r && AiHold.Verdict(r) == null && (again || (string?)(r["ai"] as JsonObject)?["review"] == null)).Select(x => x.Id).ToList();
         var take = todo.Take(Math.Max(0, limit)).ToList(); var cases = new List<Case>(); var noPics = new List<string>();
         foreach (var id in take)
@@ -185,6 +189,7 @@ public sealed class AiReview(IStore store, Paths paths, Tools tools, IChat chat)
             foreach (var (id, mark) in verdicts.Where(v => v.Value == "unsure").Select(v => (v.Upload, "unsure")).Concat(noPics.Select(id => (id, "no-pictures"))))
                 await VideoJson.UpdateAsync(store, paths, id, root => { if (root["ai"] is JsonObject ai && AiHold.Verdict(root) == null) { ai["review"] = mark; ai["reviewAt"] = at; } }, ct);
         }
+        if (!dry) lock (settled) { foreach (var v in verdicts) settled.Add(v.Upload); foreach (var id in noPics) settled.Add(id); }
         return new Report(todo.Count, take.Count, noPics.Count, verdicts.Count(v => v.Value == "ai"), verdicts.Count(v => v.Value == "real"), verdicts.Count(v => v.Value == "unsure"), released, verdicts);
     }
 }
