@@ -59,7 +59,7 @@ public static class AiHold
     /// this is the threshold's decision, not the owner's look at the upload, so a later probe result (the pre-check at processing) still decides. Kept: uploads the owner marked ai, uploads at or above the
     /// threshold, uploads with no score anywhere. One read of the records (the aggregate), batched queue lines, then one record write per upload with <paramref name="gap"/> between them (the store limit). Idempotent.
     /// </summary>
-    /// <para>0.13.119 (owner, 2026-12-01: "re-score the current v3 holds with v4"): with <paramref name="scores"/> (upload -> a new score from <paramref name="model"/>) only those uploads are judged, by the new score;
+    /// <para>0.13.118 (owner, 2026-12-01: "re-score the current v3 holds with v4"): with <paramref name="scores"/> (upload -> a new score from <paramref name="model"/>) only those uploads are judged, by the new score;
     /// a held upload without a new score stays held (counted as no score). Every judged upload's record gets the new score, model and threshold (the old ones go to ai.previous), released or not.</para>
     public static async Task<BelowReport> ReleaseBelowAsync(JobQueue processing, JobQueue? download, IStore store, Paths paths, double threshold, string by, bool dry, TimeSpan gap, CancellationToken ct, Action<string>? say = null, IReadOnlyDictionary<string, double>? scores = null, string? model = null)
     {
