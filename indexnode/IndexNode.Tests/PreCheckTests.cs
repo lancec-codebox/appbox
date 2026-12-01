@@ -108,11 +108,14 @@ public class PreCheckTests : IDisposable
         {
             // what any `config set precheck.*` wrote before 0.13.51: the whole section, the old default among it
             File.WriteAllText(Path.Combine(root, "config.json"), "{\"PreCheck\":{\"Frames\":60,\"AiFlag\":0.479,\"AiStrict\":0.529}}");
-            Assert.Equal(0.62, NodeConfig.Load().PreCheck!.AiFlag);
+            Assert.Equal(0.54, NodeConfig.Load().PreCheck!.AiFlag); Assert.Equal(0.488, NodeConfig.Load().PreCheck!.AiStrict);
+            // 0.13.118: v3's own values (what any `config set precheck.*` wrote from 0.13.51 on) follow the v4 defaults: they belonged to the old model
+            File.WriteAllText(Path.Combine(root, "config.json"), "{\"PreCheck\":{\"Frames\":60,\"AiFlag\":0.62,\"AiStrict\":0.529}}");
+            Assert.Equal(0.54, NodeConfig.Load().PreCheck!.AiFlag); Assert.Equal(0.488, NodeConfig.Load().PreCheck!.AiStrict);
             File.WriteAllText(Path.Combine(root, "config.json"), "{\"PreCheck\":{\"Frames\":60,\"AiFlag\":0.55,\"AiStrict\":0.529}}");
             Assert.Equal(0.55, NodeConfig.Load().PreCheck!.AiFlag);   // somebody's own value stays
             File.WriteAllText(Path.Combine(root, "config.json"), "{}");
-            Assert.Equal(0.62, (NodeConfig.Load().PreCheck ?? new()).AiFlag);
+            Assert.Equal(0.54, (NodeConfig.Load().PreCheck ?? new()).AiFlag);
         }
         finally { Environment.SetEnvironmentVariable("INDEXNODE_CONFIG_DIR", old); try { Directory.Delete(root, true); } catch { } }
     }
@@ -120,7 +123,7 @@ public class PreCheckTests : IDisposable
     [Fact]
     public void Frames_height_and_audio_format_are_settings_and_shape_the_sample_call()
     {
-        var d = new PreCheckSettings(); Assert.Equal(60, d.Frames); Assert.Equal(0.62, d.AiFlag); Assert.Equal(0.529, d.AiStrict); Assert.Null(PreCheckSettings.AiThresholdWarning(d, 60)); Assert.NotNull(PreCheckSettings.AiThresholdWarning(new PreCheckSettings { Frames = 0 }, 300)); Assert.NotNull(PreCheckSettings.AiThresholdWarning(d, 20));
+        var d = new PreCheckSettings(); Assert.Equal(60, d.Frames); Assert.Equal(0.54, d.AiFlag); Assert.Equal(0.488, d.AiStrict); Assert.Null(PreCheckSettings.AiThresholdWarning(d, 60)); Assert.NotNull(PreCheckSettings.AiThresholdWarning(new PreCheckSettings { Frames = 0 }, 300)); Assert.NotNull(PreCheckSettings.AiThresholdWarning(d, 20));
         var ai = (System.Text.Json.Nodes.JsonObject)PreCheck.Record("x", new PreCheckDecision(PreCheckDecision.New, [], null), new PreCheckAnalysis(null, 1, 300, 0, [], 0.3, new Dictionary<string, double>()), new System.Text.Json.Nodes.JsonObject(), null, (0, 1), 1, new PreCheckSettings { Frames = 0 }, "n", "v", false, 0, false)["ai"]!;
         Assert.False((bool)ai["thresholdsApply"]!); Assert.Equal(60, (int)ai["thresholdFrames"]!); Assert.Equal(300, (int)ai["framesScored"]!); Assert.NotNull((string?)ai["warning"]); Assert.Equal(360, d.VideoHeight); Assert.Equal("wa", d.AudioFormat);
         Assert.Equal(0, PreCheckSettings.ParseFrames("all")); Assert.Equal(40, PreCheckSettings.ParseFrames("40"));
@@ -300,7 +303,7 @@ public class PreCheckTests : IDisposable
     [Fact]
     public void The_ai_probe_port_matches_a_reference_on_e0_and_the_uniform_vector()
     {
-        using var s = typeof(AiProbe).Assembly.GetManifestResourceStream("ai-frames-v3.f32")!;
+        using var s = typeof(AiProbe).Assembly.GetManifestResourceStream(AiProbe.ModelId + ".f32")!; Assert.Equal("ai-frames-v4", AiProbe.ModelId);
         var raw = new byte[s.Length]; s.ReadExactly(raw); Assert.Equal(1537 * 4, raw.Length);
         var all = new float[1537]; for (int i = 0; i < all.Length; i++) all[i] = BitConverter.ToSingle(raw, i * 4);
         Assert.All(all.Skip(512).Take(512), v => Assert.True(v > 0));   // sd
@@ -669,7 +672,7 @@ public class PreCheckTests : IDisposable
         finally { Console.SetOut(old); }
         Assert.Contains("3 scored, 0 already scored", sw.ToString()); Assert.Contains("0 scored, 3 already scored", sw.ToString());
         var ai = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(root, "index", "videos", "b2", "ai.json"))).RootElement;
-        Assert.Equal("ai-frames-v3", ai.GetProperty("model").GetString()); Assert.Equal(300, ai.GetProperty("frames").GetInt32()); Assert.Equal(230, ai.GetProperty("sampled").GetInt32());
+        Assert.Equal("ai-frames-v4", ai.GetProperty("model").GetString()); Assert.Equal(300, ai.GetProperty("frames").GetInt32()); Assert.Equal(230, ai.GetProperty("sampled").GetInt32());
         var rows = AiProbe.RowsFromF16(File.Exists(Path.Combine(root, "x")) ? [] : F16(Make(300, 20, 42)));
         var expect = AiProbe.Default.Score(CentersCommands.AiSample("b2", 300, 230, false).Select(i => rows[i]).ToList());
         Assert.Equal(expect, ai.GetProperty("score").GetDouble(), 3);
@@ -704,7 +707,7 @@ public class PreCheckTests : IDisposable
         await store.PutAsync(P.Video("b2", "downloaded.json"), Encoding.UTF8.GetBytes("{\"v\":1,\"durationSeconds\":1800}"), null, null, false, default);   // the matched upload's duration, read by the service from ITS store
         var cfg = new NodeConfig(); var tools = new Tools(new HttpClient(), cfg); if (await RealFfmpegAsync() is { } rf) tools.UseFfmpeg(rf.Ff, rf.Probe);   // other tests put fake ffmpeg/ffprobe first on PATH
         var an = new PreCheckAnalyzer(tools, cfg, new HttpClient(), store, P, cache) { Blocks = s.Blocks, SkipModelCheck = true, SpeechOverride = (_, _) => Task.FromResult(s.Speech()), EmbedOverride = (dir, count, box, th, prog, ct) => Task.FromResult(s.Rows(count)) };
-        an.Loaded.AddRange(["sscd-int8", "sensevoice", "ai-frames-v3"]);
+        an.Loaded.AddRange(["sscd-int8", "sensevoice", "ai-frames-v4"]);
         s.Server = new PreCheckServer(an, cache, store, P, s.Blocks, new PreCheckSettings(), 2, "0.12.0-test");
         s.App = s.Server.Build("http://127.0.0.1:0"); await s.App.StartAsync(); s.Url = s.App.Urls.First().Replace("[::]", "127.0.0.1");
         return s;

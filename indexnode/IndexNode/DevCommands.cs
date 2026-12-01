@@ -75,6 +75,66 @@ public static class DevCommands
                 Console.WriteLine($"embed-jpgs: {done} embedded, {skipped} skipped, {failed} failed, {sw.Elapsed.TotalSeconds:F0}s");
                 break;
             }
+            case "sample-jpgs":
+            {
+                // dev sample-jpgs --ids <file> --root <dir> [--fps 1] [--width 480] (owner 2026-12-01, close-up faces at density): each upload's two stored sample segments, read through the
+                // node's store layer (a ghost is made readable the usual way), cut at --fps into <root>/<id>/000000.jpg.. for faces-jpgs / embed-jpgs. Reads only; skips ids already done.
+                var (_, store, paths, _h2) = Commands.Open(a); using var _hh = _h2;
+                var root = a.Get("root") ?? throw new ArgumentException("dev sample-jpgs --root <dir>"); Directory.CreateDirectory(root);
+                var fps = a.Get("fps") ?? "1"; var width = a.Get("width") ?? "480"; var gap = TimeSpan.FromMinutes(1.0 / double.Parse(a.Get("per-minute") ?? "30", System.Globalization.CultureInfo.InvariantCulture)); /* uploads per minute: ~5 store ops each, under the 200 ops/min box limit */ var ff = await tools.FfmpegAsync(ct); int done = 0, failed = 0;
+                foreach (var id in File.ReadAllLines(a.Get("ids") ?? throw new ArgumentException("--ids <file>")).Select(l => l.Trim()).Where(l => l.Length > 0 && !l.StartsWith('#')))
+                {
+                    var outD = Path.Combine(root, id); if (File.Exists(Path.Combine(outD, "000000.jpg"))) continue; var started = sw.Elapsed;
+                    var tmp = outD + ".tmp"; if (Directory.Exists(tmp)) Directory.Delete(tmp, true); Directory.CreateDirectory(tmp);
+                    try
+                    {
+                        int n = 0;
+                        for (int k = 0; k < 2; k++)
+                        {
+                            var data = await FrameChunks.ReadAsync(store, paths.Video(id, $"sample/sample{k}.mp4"), ct);
+                            if (data == null || data.Length == 0) throw new InvalidOperationException($"sample{k}.mp4 is {(data == null ? "missing" : "0 bytes")}");
+                            var mp4 = Path.Combine(tmp, $"s{k}.mp4"); await File.WriteAllBytesAsync(mp4, data, ct);
+                            var r = await Proc.RunAsync(ff, ["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i", mp4, "-an", "-vf", $"fps={fps},scale={width}:-2", "-q:v", "3", "-start_number", n.ToString(), Path.Combine(tmp, "%06d.jpg")], ct);
+                            if (r.ExitCode != 0) throw new InvalidOperationException(r.Stderr.Trim());
+                            File.Delete(mp4); while (File.Exists(Path.Combine(tmp, $"{n:D6}.jpg"))) n++;
+                        }
+                        if (Directory.Exists(outD)) Directory.Delete(outD, true); Directory.Move(tmp, outD); done++;
+                    }
+                    catch (Exception e) { failed++; Console.Error.WriteLine($"{id}: {e.Message}"); try { Directory.Delete(tmp, true); } catch { } }
+                    if ((done + failed) % 20 == 0) Console.Error.WriteLine($"{sw.Elapsed.TotalSeconds:F0}s {done} done, {failed} failed"); if (sw.Elapsed - started < gap) await Task.Delay(gap - (sw.Elapsed - started), ct);
+                }
+                Console.WriteLine($"sample-jpgs: {done} done, {failed} failed, {sw.Elapsed.TotalSeconds:F0}s");
+                break;
+            }
+            case "faces-jpgs":
+            {
+                // dev faces-jpgs --root <dir> (owner 2026-11-30: do AI dramas hold the face unnaturally close and straight on?): each <root>/<id>/ holding 000000.jpg..
+                // becomes <root>/<id>.faces.json: per frame its size and every face SCRFD finds (box, score, 5 landmarks), the cast stage's detector. Local only; skips folders already done.
+                var root = a.Get("root") ?? throw new ArgumentException("dev faces-jpgs --root <dir>");
+                var detPath = a.Get("model") ?? await Models.EnsureAsync(Models.ScrfdDet, http, ct);
+                using var det = new Scrfd(detPath, threads); int done = 0, failed = 0;
+                foreach (var d in Directory.GetDirectories(root).OrderBy(x => x, StringComparer.Ordinal))
+                {
+                    var outF = d.TrimEnd('\\', '/') + ".faces.json"; if (File.Exists(outF)) continue;
+                    try
+                    {
+                        var frames = new System.Text.Json.Nodes.JsonArray();
+                        for (int n = 0; File.Exists(Path.Combine(d, $"{n:D6}.jpg")); n++)
+                        {
+                            var im = Imaging.DecodeJpeg(File.ReadAllBytes(Path.Combine(d, $"{n:D6}.jpg")));
+                            var fs = new System.Text.Json.Nodes.JsonArray();
+                            foreach (var f in det.Detect(im))
+                                fs.Add(new System.Text.Json.Nodes.JsonObject { ["x"] = f.X, ["y"] = f.Y, ["w"] = f.W, ["h"] = f.H, ["s"] = Math.Round(f.Score, 3), ["k"] = new System.Text.Json.Nodes.JsonArray(f.Kps.Select(v => (System.Text.Json.Nodes.JsonNode?)System.Text.Json.Nodes.JsonValue.Create(Math.Round(v, 1))).ToArray()) });
+                            frames.Add(new System.Text.Json.Nodes.JsonObject { ["w"] = im.W, ["h"] = im.H, ["faces"] = fs });
+                        }
+                        File.WriteAllText(outF, new System.Text.Json.Nodes.JsonObject { ["frames"] = frames }.ToJsonString()); done++;
+                    }
+                    catch (Exception e) { failed++; Console.Error.WriteLine($"{Path.GetFileName(d)}: {e.Message}"); }
+                    if ((done + failed) % 100 == 0) Console.Error.WriteLine($"{sw.Elapsed.TotalSeconds:F0}s {done} done, {failed} failed");
+                }
+                Console.WriteLine($"faces-jpgs: {done} done, {failed} failed, {sw.Elapsed.TotalSeconds:F0}s");
+                break;
+            }
             case "sscd-cmp":
             {
                 // dev sscd-cmp --video <orig> --out <dir with chunks/frames> --n 300: SSCD of the stored frame vs the original frame at the same second, int8 and fp32

@@ -1,3 +1,8 @@
+## 0.13.118
+
+- **AI probe v4** (owner 2026-12-01: fewer real uploads called AI). `ai-frames-v4.f32` replaces v3: the same logistic regression on SSCD frame vectors, trained on verdicts only (537 AI, 128 real) plus the owner's AI-actor set (155 uploads of four AI faces the actor index linked across dramas; v3 passed nearly all of them), 60 frames per upload as the check scores them. Out-of-half results: at the cut that keeps 90% of AI held it holds 25 of 128 judged-real uploads (v3 at its own 90% cut: 48; v3 at its live 0.62: 63); it would newly hold 1 of 293 uploads v3 never held; it catches 127 of the 155 AI-actor uploads while they are held out of training (v3 at 0.62: 1). Defaults `precheck.ai-flag` 0.54, `flagStrict` 0.488; a config that stored v3's 0.62 / 0.529 follows the new defaults. Records say `model: ai-frames-v4`. Existing holds and verdicts are untouched: only new checks use v4.
+- `dev sample-jpgs --ids=<file> --root=<dir> [--fps 1] [--width 480] [--per-minute 30]`: an upload's two stored sample segments (ghosts made readable as usual) cut into frames locally; `dev faces-jpgs --root=<dir>`: SCRFD faces per frame into `<id>.faces.json`. Local only, for experiments.
+
 ## 0.13.117 (source membership in the media table; the service compares listings; removals without a sweep)
 
 - **The downloader only reports what it saw.** A refresh (and a lookup) lists the WHOLE source (flat, every page, newest first) and hands the listing back in its result (`listed`, `full = true`: id, title, duration, channel, availability, pub). It no longer reads or writes `sources/<id>/members.json` or the seen list; a node with no store read access can run it.

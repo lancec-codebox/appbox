@@ -95,12 +95,15 @@ public sealed class NodeConfig
 
     /// <summary>The AI flag's default before 0.13.51 (see <see cref="Load"/>).</summary>
     public const double OldAiFlag = 0.479;
+    /// <summary>ai-frames-v3's flag and strict values (0.13.51 to 0.13.117): tied to that model, so a stored copy follows the v4 defaults.</summary>
+    public const double V3AiFlag = 0.62, V3AiStrict = 0.529;
     public static NodeConfig Load()
     {
         var p = ConfigPath();
         var c = File.Exists(p) ? JsonSerializer.Deserialize<NodeConfig>(File.ReadAllText(p), Json) ?? new() : new();
         // 0.13.51: any `config set precheck.*` wrote the whole section, old defaults included, so such a node kept the old AI flag (0.479) for ever. A stored 0.479 was the default, never a choice: it follows the default.
-        if (c.PreCheck is { AiFlag: OldAiFlag }) c.PreCheck.AiFlag = new PreCheckSettings().AiFlag;
+        if (c.PreCheck is { AiFlag: OldAiFlag or V3AiFlag }) c.PreCheck.AiFlag = new PreCheckSettings().AiFlag;
+        if (c.PreCheck is { AiStrict: V3AiStrict }) c.PreCheck.AiStrict = new PreCheckSettings().AiStrict;   // 0.13.118: thresholds belong to the model (v4)
         var envSas = Environment.GetEnvironmentVariable("INDEXNODE_SAS_URL");
         if (!string.IsNullOrWhiteSpace(envSas)) c.Sas = envSas.Trim();
         var envTable = Environment.GetEnvironmentVariable("INDEXNODE_MEDIA_TABLE_SAS_URL");

@@ -77,7 +77,7 @@ public sealed class PreCheckAnalyzer(Tools tools, NodeConfig cfg, HttpClient htt
             try { if (cfg.ModelsAutoDownload || Models.Has(Models.AsrModel)) { var m = await Models.EnsureAsync(Models.AsrModel, http, ct); var t = await Models.EnsureAsync(Models.AsrTokens, http, ct); Transcribe.SharedRecognizer(m, t, Math.Max(1, threads)); Loaded.Add("sensevoice"); } }
             catch (Exception e) when (e is not OperationCanceledException) { Log.Info("serve: SenseVoice not loaded: " + e.Message); }
         }
-        _ = AiProbe.Default; Loaded.Add("ai-frames-v3");
+        _ = AiProbe.Default; Loaded.Add(AiProbe.ModelId);
         await cache.GetAsync(store, paths, ct);
     }
 
