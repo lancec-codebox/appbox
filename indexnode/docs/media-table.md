@@ -41,6 +41,7 @@ A section over 32,000 characters is not written; its name goes into `inBlob` and
 | `checkDecision`, `checkMatch`, `checkGroup`, `checkAt` | precheck | 0.13.111 |
 | `aiFlag`, `aiScore` | ai | 0.13.37 |
 | `aiVerdict`, `aiVerdictBy`, `aiVerdictAt` | ai | 0.13.115 |
+| `aiVerdictReason` | ai | 0.13.116 |
 | `speechLanguage` | speech (else youtube's language) | 0.13.37 |
 
 Rows written before a field existed get it with `media reflat --section <section>` (from the row's own `s_<section>`; no blob read).
@@ -66,8 +67,39 @@ Times are the server's (the queue append's Date). Written by every node with the
 - Read now: `SeqBlobs` (numbering), `seq renumber`, `media verify`, `media reflat`.
 - A process with no table SAS writes `video.json` and the aggregate only, and the row falls behind (`docRev` below the blob's rev; `media verify` lists it). Every writer needs the SAS before reads are switched on.
 
-## Limits and overflow
+## Size: nothing unbounded goes in the table
 
 Azure Table: 1 MiB per entity, 64 KiB per string property (32K UTF-16 characters), 255 properties including the three system ones.
-Today a section over the property limit stays in the blob (`inBlob`). If a row nears 1 MiB or the property count, the plan is an extension row
-(same RowKey in partition `upload-x`, written by the same writer, its property names listed in the main row's `ext`), not a bigger main row. Not built: no row is near either limit yet.
+Measured 2026-11-30 over all 11,779 upload records: the whole record is at most 11,399 characters (median 5,812); the largest section is `youtube`
+at 7,273 (its description is at most 5,000 by YouTube's own limit); no section comes near 32,000. So there is no overflow design: **a value that can
+grow without a bound never goes in the table at all.** That is why the grouping stretches stay in `stretches.json`, a source's member list is not a
+property, and yt-dlp's full info (format lists, 0.8 MB) is not kept in a row. The `inBlob` mechanism stays only as a guard that should never fire;
+a row with `inBlob` set is a bug to fix by taking that data out of the record.
+
+## JSON string or flat properties
+
+**The rule (owner, 2026-11-30): a JSON property is set whole.** Its writer already has all of it and puts it there; nobody reads it in order to edit it
+and write it back (reading it for a yes/no check is fine). Query fields are flat and are set in the same merge as the JSON they come from.
+A section that several writers edit in place is split: each writer gets its own property or its own flat fields.
+
+Check of today's sections against the rule:
+
+| Section | Writers | Whole? |
+|---|---|---|
+| `s_grouping` | group step | yes |
+| `s_download` | download | yes |
+| `s_sample` | sample | yes |
+| `s_precheck` | sample check, inline check, processing's pre-check | yes: each replaces it (the latest check) |
+| `s_speech` | pre-check, transcribe | yes: replaced |
+| `s_youtube` | download (replaces); sample (only when absent: a yes/no read) | yes |
+| `s_ai` | probe (score, flag, source; carries the verdict over), `ai release-below` (sets flag false inside), `ai set` / review pane (adds the verdict) | **no** |
+
+Split planned for `ai` (with the move to table-first writes): `s_ai` holds only the probe's result, written whole by the probe; the verdict lives only in
+the flat `aiVerdict`, `aiVerdictBy`, `aiVerdictAt`, `aiVerdictReason`; `release-below` writes its own flat fields (`aiReleasedBelow` = the threshold, `aiReleasedAt`)
+instead of editing the probe's flag. Readers decide "AI?" as: verdict if any, else not when released, else the probe's flag. While `video.json` is still the
+record, the table row already gets the verdict as flat fields (0.13.115); the split itself comes when writers merge their own properties without reading the document.
+
+- **Flat property**: a scalar someone filters, sorts or counts on (a decision, a verdict, a time, a channel, a duration). It is typed and queryable with `$filter`.
+- **JSON string**: a structure only read whole by the one stage that owns it (the check's per-segment details, `membersChecked`, audio track lists, the grouping proposal). Flattening it would add properties nobody queries and spend the 255.
+- Today the `s_<section>` strings carry the whole section and the query fields are copies of a few of its scalars. A new query field is added by naming it in `MediaRecords.Flat` and here, then `media reflat`.
+- A list that grows with the data (members of a source, matches of a check over time) is neither: it gets its own rows (a partition keyed by the owner), or stays a blob.

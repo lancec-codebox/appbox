@@ -561,7 +561,7 @@ public static class Commands
     public static async Task<int> AiSetAsync(Args a)
     {
         var rest = a.Positional.Skip(1).ToList();
-        if (rest.Count < 2 || rest[^1] is not ("real" or "ai")) throw new ArgumentException("ai set <videoId>... | --ids <file> real|ai [--reason R] [--by B] [--dry-run]");
+        if (rest.Count < (a.Get("ids") != null ? 1 : 2) || rest[^1] is not ("real" or "ai")) throw new ArgumentException("ai set <videoId>... | --ids=<file> real|ai [--reason R] [--by B] [--dry-run]");   // 0.13.116: --ids alone is enough (0.13.115 still asked for one id on the line)
         var verdict = rest[^1]; var ids = rest.Take(rest.Count - 1).ToList(); if (a.Get("video") is { } one) ids.Add(one);
         if (a.Get("ids") is { } idsFile) ids.AddRange(File.ReadAllLines(idsFile).Select(l => l.Trim()).Where(l => l.Length > 0 && !l.StartsWith('#')));   // 0.13.115: many uploads, one id per line
         bool dry = a.Has("dry-run");

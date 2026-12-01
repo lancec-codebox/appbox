@@ -58,6 +58,23 @@ public static class DevCommands
                 Console.WriteLine($"{a.Get("step") ?? "sscd"}: {set.Count} frames, decode {t1 - t0:F0}s, embed {sw.Elapsed.TotalSeconds - t1:F0}s");
                 break;
             }
+            case "embed-jpgs":
+            {
+                // dev embed-jpgs --root <dir> (owner 2026-11-30, the AI probe retrain): each <root>/<id>/ holding 000000.jpg.. (one size per folder) becomes <root>/<id>.f16 (n x 512 SSCD, the int8 model the node uses). Local only; skips folders already done.
+                var root = a.Get("root") ?? throw new ArgumentException("dev embed-jpgs --root <dir>");
+                var model = a.Get("model") ?? await Sscd.EnsureModelAsync(cfg, http, ct); int done = 0, skipped = 0, failed = 0;
+                foreach (var d in Directory.GetDirectories(root).OrderBy(x => x, StringComparer.Ordinal))
+                {
+                    var outF = d.TrimEnd('\\', '/') + ".f16"; if (File.Exists(outF)) { skipped++; continue; }
+                    int n = 0; while (File.Exists(Path.Combine(d, $"{n:D6}.jpg"))) n++;
+                    if (n == 0) { skipped++; continue; }
+                    try { File.WriteAllBytes(outF, await Sscd.DescribeInProcessAsync(model, d, n, threads, _ => { }, ct)); done++; }
+                    catch (Exception e) { failed++; Console.Error.WriteLine($"{Path.GetFileName(d)}: {e.Message}"); }
+                    if ((done + failed) % 50 == 0) Console.Error.WriteLine($"{sw.Elapsed.TotalSeconds:F0}s {done} done, {failed} failed");
+                }
+                Console.WriteLine($"embed-jpgs: {done} embedded, {skipped} skipped, {failed} failed, {sw.Elapsed.TotalSeconds:F0}s");
+                break;
+            }
             case "sscd-cmp":
             {
                 // dev sscd-cmp --video <orig> --out <dir with chunks/frames> --n 300: SSCD of the stored frame vs the original frame at the same second, int8 and fp32
