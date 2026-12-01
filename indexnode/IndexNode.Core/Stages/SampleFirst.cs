@@ -40,7 +40,7 @@ public static class SampleFirst
     }
 
     /// <summary>
-    /// The publish time of every subject with pending sample/check/download/process work and none yet: info.json for a downloaded drama (video info, then sample info), else the listing data of its source (members.json, which holds the listing's time or an estimate).
+    /// The publish time of every subject with pending sample/check/download/process work and none yet: info.json for a downloaded drama (video info, then sample info), else the listing data of its source (its member rows in the media table, which hold the listing's time or an estimate).
     /// A subject whose time cannot be found is left alone (it goes after all dated ones).
     /// </summary>
     public static async Task<Dictionary<string, (string Pub, string Source)>> FindPubsAsync(JobQueue q, IStore store, Paths paths, CancellationToken ct)
@@ -64,11 +64,17 @@ public static class SampleFirst
             if (n.Src == null) { res[n.Id] = (Protocol.Utc(DateTimeOffset.UtcNow.AddMinutes(-(++orphan))), PubTime.Estimate); continue; }   // no source known: still gets an estimate, in id order
             if (!ests.TryGetValue(n.Src, out var m))
             {
-                var doc = await SourceMembers.ReadAsync(store, paths, n.Src, ct);
-                var list = doc.Members.GroupBy(x => x.Id, StringComparer.Ordinal).Select(g => g.First()).ToList();
-                // listing order is newest first: a member's own time, else its firstSeen, else an estimate that keeps the order
-                var filled = PubTime.Fill(list.Select(x => x.Pub != null ? (x.Pub, x.PubSource ?? PubTime.Listing) : x.FirstSeen != null ? (x.FirstSeen, PubTime.Estimate) : ((string?)null, (string?)null)).ToList(), DateTimeOffset.UtcNow);
-                ests[n.Src] = m = list.Select((x, i) => (x.Id, filled[i])).ToDictionary(x => x.Id, x => x.Item2, StringComparer.Ordinal);
+                // 0.13.117: the source's members are rows of the media table (member-<source>); a process with no table falls back to the old members.json it left behind
+                if (MediaTables.For(store) is { } table) m = SourceTable.PubEstimates(await SourceTable.ReadMembersAsync(table, n.Src, ct));
+                else
+                {
+                    var doc = await SourceMembers.ReadAsync(store, paths, n.Src, ct);
+                    var list = doc.Members.GroupBy(x => x.Id, StringComparer.Ordinal).Select(g => g.First()).ToList();
+                    // listing order is newest first: a member's own time, else its firstSeen, else an estimate that keeps the order
+                    var filled = PubTime.Fill(list.Select(x => x.Pub != null ? (x.Pub, x.PubSource ?? PubTime.Listing) : x.FirstSeen != null ? (x.FirstSeen, PubTime.Estimate) : ((string?)null, (string?)null)).ToList(), DateTimeOffset.UtcNow);
+                    m = list.Select((x, i) => (x.Id, filled[i])).ToDictionary(x => x.Id, x => x.Item2, StringComparer.Ordinal);
+                }
+                ests[n.Src] = m;
             }
             res[n.Id] = m.TryGetValue(n.Id, out var f) ? f : (Protocol.Utc(DateTimeOffset.UtcNow.AddMinutes(-(++orphan))), PubTime.Estimate);
         }

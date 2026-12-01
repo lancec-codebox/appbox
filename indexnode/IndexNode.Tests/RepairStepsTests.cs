@@ -120,7 +120,7 @@ public class RepairStepsTests
         var job = JobDescriptor.NewSource("channel", "UCaaaaaaaaaaaaaaaaaaaaaa", "c", "1h", ["videos", "shorts"], false, 0, 360);   // an existing source that still lists both tabs
         var ctx = new JobContext { Job = job, Stage = "refresh", Store = s, Paths = P, NodeId = "n1", Token = default, ThreadShare = () => 1, Report = (_, _) => { }, Queue = q };
         await new RefreshStage(tools, s, () => T0).RunAsync(ctx);   // no exception: the missing tab is an empty listing
-        Assert.Contains(calls, c => c.EndsWith("/shorts")); Assert.Equal(1, q.Read(st => st.Subjects.Values.Count(v => v.Entries.ContainsKey("download"))));
+        Assert.Contains(calls, c => c.EndsWith("/shorts")); Assert.Equal(["abcdefghij1"], job.Result!.Listed!.Select(x => x.Id).ToList());
         // and the batched set-tabs moves every existing source to videos
         var a = JobDescriptor.NewSource("channel", "UCbbbbbbbbbbbbbbbbbbbbbb", "b", "1h", ["videos", "shorts"], false, 0, 360); var b2 = JobDescriptor.NewSource("playlist", "PLx", "p", "1h", ["videos", "shorts"], false, -1, 360);
         await Sources.AddBatchAsync(q, [a, b2], default); int ap = s.Ops.GetValueOrDefault("append");

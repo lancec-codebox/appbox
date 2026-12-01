@@ -55,6 +55,7 @@ public static class Program
         indexnode cast recluster <id>|--ids <file> [--merge-at D] [--split [--split-sim S] [--split-min N]] [--threshold T] [--min-faces N] [--local <root>] [--out-local <dir>]   (0.13.23: re-clusters a drama's stored faces (cast.zip), read-only; old against new groups, merges with distances, proposed splits)
         indexnode cast reembed <id>|--ids <file> --rec w600k_mbf|w600k_r50|glintr100 [--rec-path <file.onnx>] [--decoder libjpeg|ffmpeg] [--fp32] [--out-local <dir>] [--threads N] [--local <root>]   (0.13.23, a dev tool; --fp32 also writes faces_<model>.f32, unrounded: re-embeds a drama's stored faces from the stored frames and landmarks with another recognizer; writes faces_<model>.f16 + json locally, read-only on the store)
         indexnode sources add <url> [--every 1d|6h|daily@03:00] [--backfill N] [--follow-channels] [--tabs videos|videos,shorts (default videos)] [--max-height 480] [--priority N]
+        indexnode sources import-members [--dry-run] [--per-minute N]   (0.13.117, one-off; --per-minute paces the reads and writes under a box's storage limit: every sources/<id>/members.json becomes member-<id> rows and a source row in the media table; idempotent; the files stay)
         indexnode sources migrate-seen [--dry-run]   (0.13.2: seen.json ids become members of members.json, then seen.json goes; a refresh does it for its own source on first touch)
         indexnode sources set-tabs videos|videos,shorts --all [--dry-run]   (0.13.2: the tabs of every followed source; the default is videos only)
         indexnode sources list | remove <id> | import <channels.json> [--every 1d] [--tabs videos,shorts] [--priority N]
@@ -437,6 +438,9 @@ public static class Commands
         return await PriorityTool.RunAsync(a, q);
     }
 
+    /// <summary>0.13.117: the media table of this store, else one from the configured SAS; null when there is none.</summary>
+    static IMediaTable? SourceTableOf(NodeConfig cfg, HttpClient http, IStore store) => MediaTables.For(store) ?? (string.IsNullOrWhiteSpace(cfg.MediaTableSas) ? null : new RestMediaTable(http, cfg.MediaTableSas));
+
     public static async Task<int> SourcesAsync(Args a)
     {
         int priority = PriorityTool.ParseOption(a.Get("priority"));
@@ -455,6 +459,15 @@ public static class Commands
                 job.Priority = priority;
                 var created = await Sources.AddAsync(queue, job, default);
                 Console.WriteLine($"{(created ? "added " : "exists")} {job.JobId}  {job.Kind}  {job.Name}  schedule={Schedule.Of(job).Describe()} backfill={(job.Backfill?.ToString() ?? "all")} followChannels={job.FollowChannels}{(created ? "  lookup due now (priority " + Protocol.RefreshNowPriority + ")" : "")}");
+                return 0;
+            }
+            case "import-members":
+            {
+                // 0.13.117 (one-off): every sources/<id>/members.json becomes member-<id> rows and a source row in the media table
+                bool dry = a.Has("dry-run");
+                var tab = SourceTableOf(cfg, http, store) ?? throw new InvalidOperationException("no media table: 'indexnode config set-media-table-sas <url>' (or INDEXNODE_MEDIA_TABLE_SAS_URL)");
+                var rep = await SourceTable.ImportAsync(store, paths, tab, dry, default, a.Get("per-minute") is { } pm ? int.Parse(pm) : 0);
+                Console.WriteLine($"{(dry ? "would import" : "imported")} {rep.Members} member(s) of {rep.Sources} source(s): {rep.MemberBatches} member batch(es) + {(rep.SourceRows + SourceTable.BatchSize - 1) / SourceTable.BatchSize} source batch(es) + 1 query = {rep.Operations} table request(s){(dry ? " (dry run: nothing written)" : "")}; {rep.SkippedSourceCounts} source row(s) keep the counts of their last full listing");
                 return 0;
             }
             case "migrate-seen":
@@ -482,7 +495,12 @@ public static class Commands
                 var list = Sources.List(queue);
                 if (list.Count == 0) Console.WriteLine("(no followed sources)");
                 var states = queue.Read(st => st.Subjects.Values.Where(s => s.Entries.ContainsKey("refresh")).ToDictionary(s => s.Id, s => s.Entries["refresh"].State));
-                foreach (var j in list) Console.WriteLine(Sources.FormatRow(j, states.GetValueOrDefault(j.JobId)));
+                // 0.13.117: the source rows of the media table (one query): the counts of each source's last full listing
+                var counts = new Dictionary<string, TableRow>(StringComparer.Ordinal);
+                if (SourceTableOf(cfg, http, store) is { } ctab)
+                    try { foreach (var r in await ctab.QueryAsync($"PartitionKey eq '{SourceTable.SourcePartition}'", SourceTable.SourceFields, default)) counts[r.RowKey] = r; }
+                    catch (Exception e) when (e is not OperationCanceledException) { Console.WriteLine("(source counts unavailable: " + Redact.Sas(e.Message) + ")"); }
+                foreach (var j in list) Console.WriteLine(Sources.FormatRow(j, states.GetValueOrDefault(j.JobId), counts.GetValueOrDefault(j.JobId)));
                 return 0;
             }
             case "schedule":

@@ -103,9 +103,6 @@ public sealed partial class RefreshStage(ITools tools, IStore store, Func<DateTi
         return res;
     }
 
-    private async Task<bool> KnownAsync(JobQueue queue, Paths paths, string id, CancellationToken ct) =>
-        queue.Read(s => s.Entry(id, "download") != null) || (!queue.Paths.IsWorkQueue && (await store.ListAsync(paths.VideoDir(id), false, false, ct)).Count > 0);   // 0.13.27: on the work queue no per-id listing: the service skips ids either queue knows when it folds the result back
-
     /// <summary>Answers the admin page's add requests; run by the refresh node about once a minute, whether or not any source is due.</summary>
     public Task HousekeepingAsync(Paths paths, JobQueue queue, CancellationToken ct) => ResolveRequestsAsync(paths, queue, ct);
 
@@ -121,48 +118,28 @@ public sealed partial class RefreshStage(ITools tools, IStore store, Func<DateTi
         if (string.IsNullOrEmpty(job.Id) || job.Kind is not ("playlist" or "channel")) throw new PermanentFailure("refresh job needs kind (playlist|channel) and id");
         var schedule = Schedule.Of(job);
         var run = KindOf(job); bool lookup = run == "lookup";
-        int backfill = Math.Max(0, job.Backfill ?? 0);
         ctx.Report(run, job.Name);
 
-        // lookup: the whole source (a playlist in full, a channel's newest ChannelFirstList or backfill); refresh: a channel's newest uploads until known ones are reached, a playlist in full
-        int end = lookup ? (job.Kind == "playlist" ? 0 : Math.Max(ChannelFirstList, backfill)) : job.Kind == "playlist" ? 0 : ListSize;
-        // 0.13.2: members.json is the source's one file; an old seen.json (and any ids the job body still carries) become members on first touch
-        if (await SourceMembers.MigrateSeenAsync(store, paths, job.JobId, job.Seen, Protocol.Utc(now()), ct) is { } migrated && migrated > 0) Log.Info($"{job.JobId}: {migrated} id(s) of the old seen list became members");
-        var seen = (await SourceMembers.ReadAsync(store, paths, job.JobId, ct)).Members.Select(m => m.Id).ToHashSet(StringComparer.Ordinal);
+        // 0.13.117: every run lists the WHOLE source (flat, every page, newest first) and reports what it saw; it reads nothing from the store (no members.json, no seen list).
+        // The download service compares the listing with the media table (member-<source> rows) and decides what is new, missing or back.
         bool firstPoll = job.LastPolled == null;
-        var listed = await ListAsync(job, end, ct);
-        while (!lookup && job.Kind == "channel" && end < 500 && listed.Count >= end && listed.All(e => !seen.Contains(e.Id))) { end *= 4; listed = await ListAsync(job, end, ct); } // every one new: go further back until a known one turns up
-        var fresh = lookup ? listed : listed.Where(e => !seen.Contains(e.Id)).ToList();
-        bool changed = listed.Any(e => !seen.Contains(e.Id));   // the set changed: a new upload, or a new item in a playlist
-        int made = 0, skipped = 0;
+        var listed = await ListAsync(job, 0, ct);
         var addedAt = Protocol.Utc(now());
-
-        // every unknown video becomes an unclassified download job (0.9.1); the singleton classify job decides it. A lookup of a playlist honours its backfill limit (none = every video)
-        int limit = lookup && job.Kind == "playlist" && job.Backfill != null ? backfill : int.MaxValue;
         var pubs = PubsOf(listed, now());
-        var batch = new List<JobDescriptor>();   // decided and appended together below: one append for the whole lookup, not one per video
-        foreach (var e in fresh)
+        var result = new RunResult
         {
-            if (await KnownAsync(queue, paths, e.Id, ct)) { skipped++; continue; }
-            if (batch.Count >= limit) break;
-            var d = JobDescriptor.NewDownload($"https://www.youtube.com/watch?v={e.Id}", job.MaxHeight ?? 480, null);
-            d.Source = job.JobId; d.Sources = [job.JobId]; d.AddedAt = addedAt; d.Priority = job.Priority;
-            d.Title = e.Title; d.Duration = e.Duration; d.Availability = e.Availability;
-            if (pubs.TryGetValue(e.Id, out var pb)) { d.Pub = pb.Pub; d.PubSource = pb.Source; }
-            d.ChannelId = e.ChannelId ?? (job.Kind == "channel" ? job.Id : null); d.ChannelName = e.ChannelName ?? (job.Kind == "channel" ? job.Name : null);
-            batch.Add(d);
-        }
-        var result = onWork ? new RunResult { Videos = batch } : null;
-        if (onWork) made = batch.Count; else { made = (await ClassifyJobs.CreateUnclassifiedBatchAsync(queue, batch, ct)).Count; skipped += batch.Count - made; }
+            Full = true,
+            Listed = listed.Select(e => new ListedEntry { Id = e.Id, Title = e.Title, Duration = e.Duration, ChannelId = e.ChannelId, ChannelName = e.ChannelName, Availability = e.Availability, Pub = pubs[e.Id].Pub, PubSource = pubs[e.Id].Source }).ToList(),
+        };
 
         if (job.FollowChannels == true)
         {
             var done = new HashSet<string>(); var follow = new List<JobDescriptor>();
-            foreach (var e in fresh)
+            foreach (var e in listed)
             {
                 var cid = e.ChannelId;
                 string? cname = e.ChannelName;
-                if (cid == null)
+                if (cid == null && lookup)   // a lookup asks YouTube for a channel the listing did not name; a refresh does not (its listing is the whole source every time)
                 {
                     var r = await tools.RunYtDlpAsync(["--no-warnings", "--skip-download", "--print", "%(channel_id)s\t%(channel)s", $"https://www.youtube.com/watch?v={e.Id}"], ct);
                     var line = r.ExitCode == 0 ? r.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault()?.Split('\t') : null;
@@ -173,14 +150,12 @@ public sealed partial class RefreshStage(ITools tools, IStore store, Func<DateTi
                 ch.Source = job.JobId; ch.AddedAt = addedAt; ch.Priority = job.Priority;
                 follow.Add(ch);
             }
-            if (onWork) { foreach (var ch in follow) ch.Run = "lookup"; result!.Follow = follow; }
+            if (onWork) { foreach (var ch in follow) ch.Run = "lookup"; result.Follow = follow; }
             else foreach (var ch in await Sources.AddBatchAsync(queue, follow, ct)) Log.Info($"{run} {job.JobId}: now following channel {ch.Name} ({ch.Id})");
         }
+        job.Members = listed.Count;
 
-        await WriteMembersAsync(paths, job, listed, lookup, addedAt, ct);
-
-        job.Seen = [];   // an empty list marks a source that has been looked at (KindOf); the ids live in members.json
-        job.Found = (job.Found ?? 0) + made;
+        job.Seen = [];   // an empty list marks a source that has been looked at (KindOf); the members live in the media table
         job.LastPolled = addedAt; job.LastRun = run;
         if (lookup) job.LastLookup = addedAt; else job.LastRefresh = addedAt;
         job.Run = "refresh";
@@ -198,7 +173,7 @@ public sealed partial class RefreshStage(ITools tools, IStore store, Func<DateTi
                 DateTimeOffset? first = job.Kind == "playlist" ? nowT : newest == default ? null : newest;
                 job.LastModified = first == null ? null : Protocol.Utc(first.Value);
             }
-            else if (changed) job.LastModified = Protocol.Utc(nowT);
+            // a later change of the set (a new upload) is seen by the download service, which compares the listing with the table and moves the modified time
             DateTimeOffset? modified = DateTimeOffset.TryParse(job.LastModified, null, System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal, out var lm) ? lm : null;
             if (DynamicSchedule.IsInactive(nowT, modified)) { next = null; job.Inactive = true; tierText = ", inactive (last modified over a year ago)"; }
             else
@@ -211,19 +186,9 @@ public sealed partial class RefreshStage(ITools tools, IStore store, Func<DateTi
         }
         else next = schedule.Next(now());
         job.NextRefresh = next == null ? null : Protocol.Utc(next.Value);
-        if (result != null)
-        {
-            result.Modified = job.LastModified;
-            job.Result = await RunResults.SpillAsync(store, paths, job.JobId, result, ct);
-        }
+        result.Modified = job.LastModified;
+        job.Result = await RunResults.SpillAsync(store, paths, job.JobId, result, ct);
         ctx.NextDue = job.NextRefresh; // once / off: the job is done until triggered by hand
-        Log.Info($"{run} {job.JobId}: {listed.Count} listed, {fresh.Count} {(lookup ? "looked at" : "new")}, {made} download job(s) created, {skipped} already known; schedule {schedule.Describe()}{tierText}{(next != null ? ", next " + job.NextRefresh : "")}");
-    }
-
-    /// <summary>index/sources/&lt;id&gt;/members.json (for the catalog and for "is this new?"): written by the refresh claim, conditional on its ETag. A playlist is rewritten in full; a channel's listing is only its newest uploads, so it is merged into what is there (newest first).</summary>
-    private async Task WriteMembersAsync(Paths paths, JobDescriptor job, List<Entry> listed, bool lookup, string at, CancellationToken ct)
-    {
-        var pubs = PubsOf(listed, now());
-        job.Members = await SourceMembers.MergeAsync(store, paths, job, listed.Select(e => new SourceMember(e.Id, e.Title, e.Duration, e.ChannelId, e.ChannelName, e.Availability, null, pubs[e.Id].Pub, pubs[e.Id].Source)).ToList(), lookup, at, ct);
+        Log.Info($"{run} {job.JobId}: {listed.Count} listed (full); schedule {schedule.Describe()}{tierText}{(next != null ? ", next " + job.NextRefresh : "")}");
     }
 }

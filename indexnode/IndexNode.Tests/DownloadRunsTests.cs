@@ -136,7 +136,8 @@ public class DownloadRunsTests
         var before = s.Names("index/").OrderBy(x => x).ToList();
         var ctx = new JobContext { Job = job, Stage = "refresh", BlobName = "x", LeaseId = "l", Worker = 1, Store = s, Paths = P, NodeId = "dl1", Token = default, ThreadShare = () => 1, Report = (_, _) => { }, Queue = work };
         await new RefreshStage(f.Tools(), s, () => T0).RunAsync(ctx);
-        Assert.Equal(["aaaaaaaaaaa", "bbbbbbbbbbb"], job.Result!.Videos!.Select(v => v.JobId).OrderBy(x => x).ToList());
+        Assert.True(job.Result!.Full); Assert.Null(job.Result.Videos);   // 0.13.117: the whole listing, no new-upload decision
+        Assert.Equal(["aaaaaaaaaaa", "bbbbbbbbbbb"], job.Result.Listed!.Select(v => v.Id).OrderBy(x => x).ToList());
         Assert.Equal(0, work.Read(w => w.Subjects.Count)); Assert.NotNull(ctx.NextDue);
         Assert.DoesNotContain(s.Names("index/").Except(before), n => n.Contains("queue") || n.Contains("/active/"));   // only the source's members file
     }

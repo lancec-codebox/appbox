@@ -1,3 +1,14 @@
+## 0.13.117 (source membership in the media table; the service compares listings; removals without a sweep)
+
+- **The downloader only reports what it saw.** A refresh (and a lookup) lists the WHOLE source (flat, every page, newest first) and hands the listing back in its result (`listed`, `full = true`: id, title, duration, channel, availability, pub). It no longer reads or writes `sources/<id>/members.json` or the seen list; a node with no store read access can run it.
+- **The download service compares, in region.** `FoldRefreshAsync` reads the source's `member-<sourceId>` partition once (pages of 1000), compares in memory, and writes only the changed rows (batches of 100) and one merge of the `source` row: `ceil(N/1000)` queries + `ceil(C/100)` batches + 1. New members become sample-ready subjects as before, with the source's first-look limit (backfill / `ChannelFirstList`) applied there.
+- **Removals without a sweep.** Missing from one full listing: `misses = 1`; from two in a row: `goneAt` (storage server time). A listing under 80% of the members now present is suspect (`shortListing`): nothing is marked missing. A member listed again clears both. A video gone from a channel also gets `goneAt`/`goneFrom` on its upload row (a playlist leaving is not a takedown). The availability stage stays stopped; nothing is built on it.
+- **Mixed versions.** A result from an older node (new videos only, no `full`) still adds its videos as members and subjects and never marks anything missing.
+- `SampleFirst` reads pub times from the member rows (the members.json fallback is used only by a process with no table). `members.json` files stay and are no longer written.
+- **`indexnode sources import-members [--dry-run]`** (one-off): each `members.json` is read once and becomes `member-<id>` rows and a `source` row (batches of 100, insert-or-merge of its own fields: idempotent); prints the counts and the table request total.
+- `sources list` shows `present`, `added`, `gone` of each source's last full listing. `docs/media-table.md` lists every new field (registry test).
+- Changed from the old refresh: a refresh no longer asks YouTube for the channel of a listed video whose listing line has none (a lookup still does); the modified time of a dynamic source moves when the service sees a new upload, so its tier follows one refresh later.
+
 ## 0.13.32 (the cast step's repair mode, versioned steps, `queue whatif`)
 
 

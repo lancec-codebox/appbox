@@ -35,7 +35,11 @@ public class BatchAndMembersTests
         var ids = Enumerable.Range(0, 200).Select(Vid).ToList();
         var (s, q) = await Setup(); var f = new Fake(); f.Listings["https://www.youtube.com/playlist?list=PLbatch"] = Listing(ids);
         int before = s.Ops.GetValueOrDefault("append");
-        await Run(s, q, f, Playlist("PLbatch"));
+        var pl = Playlist("PLbatch"); await Run(s, q, f, pl);
+        Assert.Equal(before, s.Ops.GetValueOrDefault("append"));   // 0.13.117: the refresh only reports; it appends nothing
+        Assert.NotNull(pl.Result);
+        var ds0 = ids.Select(id => { var d = JobDescriptor.NewDownload("https://www.youtube.com/watch?v=" + id, 360, null); d.Source = "PLbatch"; d.Sources = ["PLbatch"]; d.AddedAt = Protocol.Utc(Now); return d; }).ToList();
+        await ClassifyJobs.CreateUnclassifiedBatchAsync(q, ds0);
         Assert.True(s.Ops.GetValueOrDefault("append") - before <= 2, "appends: " + (s.Ops.GetValueOrDefault("append") - before));
 
         // the same videos one at a time (the 0.13.1 behaviour)
@@ -62,34 +66,6 @@ public class BatchAndMembersTests
         Assert.True(s.Ops.GetValueOrDefault("append") - before >= 3);   // 3000 lines of ~2 KB: more than one block, none over the limit
         Assert.Equal(3000, q.Read(st => st.Subjects.Values.Count(v => v.Entries.ContainsKey("download"))));
         Assert.All(JobQueue.Chunks(ds, d => d.ToBytes().Length), c => Assert.True(c.Sum(d => d.ToBytes().Length) < JobQueue.MaxAppendBytes));
-    }
-
-    [Fact]
-    public async Task Refresh_finds_new_videos_from_members_alone_with_no_seen_file()
-    {
-        var (s, q) = await Setup(); var f = new Fake(); var url = "https://www.youtube.com/playlist?list=PLmem";
-        f.Listings[url] = Listing([Vid(1), Vid(2)]);
-        var job = Playlist("PLmem"); await Run(s, q, f, job);
-        Assert.Null(await s.GetAsync(P.SourceSeen(job.JobId), default));
-        var m = await SourceMembers.ReadAsync(s, P, job.JobId, default); Assert.Equal(2, m.Members.Count); Assert.All(m.Members, x => Assert.NotNull(x.FirstSeen));
-        f.Listings[url] = Listing([Vid(3), Vid(1), Vid(2)]); job.Run = "refresh";
-        await Run(s, q, f, job);
-        Assert.Equal(3, q.Read(st => st.Subjects.Values.Count(v => v.Entries.ContainsKey("download"))));
-        var m2 = await SourceMembers.ReadAsync(s, P, job.JobId, default); Assert.Equal(3, m2.Members.Count);
-        Assert.Equal(m.Members.First(x => x.Id == Vid(1)).FirstSeen, m2.Members.First(x => x.Id == Vid(1)).FirstSeen);
-    }
-
-    [Fact]
-    public async Task A_source_with_only_a_seen_file_migrates_without_adding_its_known_videos_again()
-    {
-        var (s, q) = await Setup(); var f = new Fake(); var url = "https://www.youtube.com/playlist?list=PLold";
-        await s.PutAsync(P.SourceSeen("pl-PLold"), JsonSerializer.SerializeToUtf8Bytes(new[] { Vid(1), Vid(2) }), null, null, false, default);
-        var job = Playlist("PLold"); job.Run = "refresh";
-        f.Listings[url] = Listing([Vid(1), Vid(2), Vid(3)]);
-        await Run(s, q, f, job);
-        Assert.Null(await s.GetAsync(P.SourceSeen(job.JobId), default));   // seen.json went
-        Assert.Equal([Vid(3)], q.Read(st => st.Subjects.Values.Where(v => v.Entries.ContainsKey("download")).Select(v => v.Id).ToList()));
-        Assert.Equal(3, (await SourceMembers.ReadAsync(s, P, job.JobId, default)).Members.Count);
     }
 
     [Fact]

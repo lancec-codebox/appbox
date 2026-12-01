@@ -368,7 +368,24 @@ public sealed class RunResult
     public List<RunDecision>? Decisions { get; set; }
     public string? Modified { get; set; }
     public string? Blob { get; set; }
-    public const int InlineMax = 24_000;
+    /// <summary>0.13.117: a refresh's whole listing of its source (what the downloader saw; it reads nothing). Null from a node older than 0.13.117, which sends only <see cref="Videos"/> (the new ones).</summary>
+    public List<ListedEntry>? Listed { get; set; }
+    /// <summary>0.13.117: true when <see cref="Listed"/> is every video of the source (flat, every page). Only a full listing can mark a member missing.</summary>
+    public bool? Full { get; set; }
+    public const int InlineMax = 8_000;   // 0.13.117: a full listing is big; the done line (body + result) must stay under JobQueue.MaxLineBytes (16 KiB)
+}
+
+/// <summary>0.13.117: one video of a source's listing.</summary>
+public sealed class ListedEntry
+{
+    public string Id { get; set; } = "";
+    public string? Title { get; set; }
+    public double? Duration { get; set; }
+    public string? ChannelId { get; set; }
+    public string? ChannelName { get; set; }
+    public string? Availability { get; set; }
+    public string? Pub { get; set; }
+    public string? PubSource { get; set; }
 }
 
 /// <summary>One classify decision: Candidate null means no answer (Misses counts them).</summary>

@@ -19,4 +19,13 @@ public class MediaTableDocTests
         var missing = MediaRecords.FlatNames.SelectMany(kv => kv.Value.Select(f => "`" + f + "`").Append("`s_" + kv.Key + "`")).Where(f => !doc.Contains(f, StringComparison.Ordinal)).ToList();
         Assert.True(missing.Count == 0, "docs/media-table.md does not name: " + string.Join(", ", missing));
     }
+
+    [Fact]
+    public void Every_member_source_and_takedown_field_is_in_the_registry()
+    {
+        var doc = Doc();
+        var missing = SourceTable.MemberFields.Concat(SourceTable.SourceFields).Concat(SourceTable.UploadFields).Distinct().Where(f => !doc.Contains("`" + f + "`", StringComparison.Ordinal)).ToList();
+        Assert.True(missing.Count == 0, "docs/media-table.md does not name: " + string.Join(", ", missing));
+        Assert.Contains("member-<sourceId>", doc); Assert.Contains("`source`", doc);
+    }
 }

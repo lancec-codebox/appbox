@@ -181,12 +181,15 @@ public static partial class Sources
         queue.Read(st => st.Subjects.Values.Where(s => s.Entries.ContainsKey("refresh")).Select(s => { var j = Clone(s.Entries["refresh"].Job ?? new JobDescriptor()); j.JobId = s.Id; j.Priority = s.Entries["refresh"].Priority; return j; }).ToList())
             .OrderBy(j => j.Name, StringComparer.OrdinalIgnoreCase).ToList();
 
+    /// <summary>0.13.117: the counts of the source row (the last full listing): present, added, gone.</summary>
+    static string Counts(TableRow? r) => r?.Str("lastFullAt") == null ? "" : $"present {(long)(r.Num("present") ?? 0)} added {(long)(r.Num("added") ?? 0)} gone {(long)(r.Num("gone") ?? 0)}{(r.Bool("shortListing") == true ? " (short listing)" : "")}  ";
+
     /// <summary>One line of "sources list": the schedule, what the job does next, the last and next run.</summary>
-    public static string FormatRow(JobDescriptor j, string? state = null)
+    public static string FormatRow(JobDescriptor j, string? state = null, TableRow? src = null)
     {
         var sch = Schedule.Of(j);
         var next = j.Inactive == true ? "inactive" : state == "pending" ? (RefreshStage.KindOf(j) + (j.NextRefresh != null ? " " + j.NextRefresh : " now")) : state == "done" ? "-" : j.NextRefresh ?? "-";
         string tier = sch.IsDynamic ? (j.Inactive == true ? " (inactive)" : DateTimeOffset.TryParse(j.LastModified, null, System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal, out var nu) ? " (tier " + DynamicSchedule.TierText(DynamicSchedule.Tier(DateTimeOffset.UtcNow, nu)) + ")" : j.LastPolled != null ? " (tier 32d)" : "") : "";
-        return $"{j.JobId,-40} {j.Kind,-8} schedule {(sch.IsDynamic ? "dynamic" : "explicit " + sch.Describe()) + tier,-30} priority {j.Priority,4}  last {(j.LastRun ?? "-")} {(j.LastPolled ?? "never"),-20} next {next,-30} new {j.Found ?? 0,4}  {j.Name}";
+        return $"{j.JobId,-40} {j.Kind,-8} schedule {(sch.IsDynamic ? "dynamic" : "explicit " + sch.Describe()) + tier,-30} priority {j.Priority,4}  last {(j.LastRun ?? "-")} {(j.LastPolled ?? "never"),-20} next {next,-30} new {j.Found ?? 0,4}  {Counts(src)}{j.Name}";
     }
 }

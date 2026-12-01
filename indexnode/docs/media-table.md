@@ -10,6 +10,8 @@ field the code writes as a query field is missing here).
 |---|---|---|
 | `upload` | the upload id | one upload: its record sections, the query fields, the stage outputs, the drama number |
 | `stage-<stage>` | the upload id | the latest run of one stage on one upload (the stage marks) |
+| `member-<sourceId>` | the video id | one video a source (playlist or channel) listed: first seen, misses, gone (0.13.117) |
+| `source` | the source id | one followed source: the counts of its last full listing (0.13.117) |
 | `selftest-<id>` | test rows | `media selftest` scratch; the only partition anything deletes |
 
 ## `upload` rows
@@ -55,6 +57,47 @@ Rows written before a field existed get it with `media reflat --section <section
 | `<stage>` (`download`, `process`, `cast`, `group`, `actors`, ...: one per stage the queue engine runs) | stage marks on done (`StageMarks.DoneAsync`): the stored output `{v, mode, at, node}` | nothing in the node yet (the queue log is still the record of a stage) |
 | `seq`, `seqBlob`, `seqPos`, `seqOff` | group step numbering (`SeqBlobs`): the position in the `data/seq/seq.N` append blob | `SeqBlobs` (skips a second append), `seq renumber` |
 | `data` (`full` / `precheck`), `eligible` | `media import` only | `seq renumber` |
+
+## `member-<sourceId>` rows (0.13.117)
+
+Written only by the download service when it folds a refresh result (`DownloadService.FoldRefreshAsync`) and by the one-off `indexnode sources import-members`. A refresh makes the downloader list the whole source and hand the listing back; the
+service reads this partition once (pages of 1000), compares in memory, and writes only the rows that change (batches of 100, one partition). Times are the storage server's (the queue append's Date), not a node clock.
+
+| Property | Meaning |
+|---|---|
+| `firstSeen` | server time of the full listing (or the import) that first had the video; never rewritten |
+| `lastSeen` | server time the video was last listed; written with a new row or a reset (a miss cleared), never on its own for every row of every listing |
+| `misses` | 0, or 1 after one full listing without it; a second one sets `goneAt` (the value stays 1); listed again: back to 0 |
+| `goneAt` | server time it was missing from two full listings in a row; the empty string when it is back (a merge cannot drop a property) |
+| `title`, `duration`, `channelId` | what the listing said |
+| `pub`, `pubSource` | the publish time and where it came from (`listing`, `estimate`, `info`) |
+
+Rules (owner, 2026-11-30): only a FULL listing can mark a member missing; a listing with fewer than 80% of the members now present is suspect (`shortListing`): nothing is marked missing from it; a result from a node older than 0.13.117
+(the new videos only) adds members and never marks one missing. Leaving a playlist is not a takedown; a member gone from a channel source also sets `goneAt` and `goneFrom` on its `upload` row (when it exists).
+
+## `source` rows (0.13.117)
+
+One merge per full listing (the import writes `kind`, `name`, `present` and `lastResult`; a row that already has `lastFullAt` keeps its counts). `sources list` shows `present`, `added` and `gone`.
+
+| Property | Meaning |
+|---|---|
+| `kind`, `name` | playlist or channel; its name |
+| `lastFullAt` | server time of the last full listing folded |
+| `listed` | videos in that listing |
+| `present` | members not gone after it |
+| `added` | new members in it |
+| `missed` | members that got their first miss in it |
+| `gone` | members gone in total (`goneAt` set) after it |
+| `returned` | members that were gone and came back in it |
+| `shortListing` | true when the listing was suspect (under 80% of the present members) and nothing was marked missing |
+| `lastResult` | one short line saying what the last fold did |
+
+## `upload` row: takedowns (0.13.117)
+
+| Property | Meaning |
+|---|---|
+| `goneAt` | server time the video was found gone from its uploader's channel (two full listings in a row); the empty string when it is back |
+| `goneFrom` | the channel source id that no longer lists it |
 
 ## `stage-<stage>` rows (stage marks, 0.13.37)
 
@@ -102,4 +145,4 @@ record, the table row already gets the verdict as flat fields (0.13.115); the sp
 - **Flat property**: a scalar someone filters, sorts or counts on (a decision, a verdict, a time, a channel, a duration). It is typed and queryable with `$filter`.
 - **JSON string**: a structure only read whole by the one stage that owns it (the check's per-segment details, `membersChecked`, audio track lists, the grouping proposal). Flattening it would add properties nobody queries and spend the 255.
 - Today the `s_<section>` strings carry the whole section and the query fields are copies of a few of its scalars. A new query field is added by naming it in `MediaRecords.Flat` and here, then `media reflat`.
-- A list that grows with the data (members of a source, matches of a check over time) is neither: it gets its own rows (a partition keyed by the owner), or stays a blob.
+- A list that grows with the data (members of a source: the `member-<sourceId>` rows, matches of a check over time) is neither: it gets its own rows (a partition keyed by the owner), or stays a blob.

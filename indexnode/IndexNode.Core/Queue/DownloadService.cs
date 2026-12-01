@@ -126,17 +126,75 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
         return n;
     }
 
+    /// <summary>
+    /// 0.13.117: a refresh's result. A full listing (<see cref="RunResult.Full"/>) is compared with the source's member rows in the media table (one query, then only the changes in batches of 100, then one merge of the source row);
+    /// the new members become sample-ready subjects (the ones neither queue knows), a first look keeping the source's limit (backfill / <see cref="RefreshStage.ChannelFirstList"/>). A result from an older node
+    /// (the new videos only) adds those videos as members and subjects and marks nothing missing. A video missing from two full listings in a row is gone; one gone from a CHANNEL also gets goneAt/goneFrom on its upload row.
+    /// The queue is appended first and the table second: a crash in between leaves the videos "new" again, and the subjects are not added twice.
+    /// </summary>
     async Task FoldRefreshAsync(string id, QEntry e, JobDescriptor job, RunResult res, string at, CancellationToken ct)
     {
-        var fresh = (res.Videos ?? []).Where(d => d.JobId.Length > 0).GroupBy(d => d.JobId, StringComparer.Ordinal).Select(g => g.First()).ToList();
+        var table = store == null ? null : MediaTables.For(store);
+        bool fullListing = res.Full == true && res.Listed != null;
+        var fresh = new List<JobDescriptor>(); SourceTable.Plan? plan = null; Dictionary<string, SourceTable.Known>? known = null;
+        if (fullListing && table != null)
+        {
+            known = await SourceTable.ReadMembersAsync(table, id, ct);
+            var prevListed = (await table.GetAsync(SourceTable.SourcePartition, id, ["listed"], ct))?.Num("listed") is double pl ? (int?)(int)pl : null;
+            plan = SourceTable.Compute(known, res.Listed!, true, job.Kind ?? "", job.Name ?? id, at, prevListed);
+            bool lookup = job.LastRun == "lookup", firstLook = lookup || known.Count == 0, playlist = job.Kind == "playlist";
+            int backfill = Math.Max(0, job.Backfill ?? 0);
+            var listed = res.Listed!.GroupBy(x => x.Id, StringComparer.Ordinal).Select(g => g.First()).ToList();
+            var newIds = plan.New.ToHashSet(StringComparer.Ordinal);
+            IEnumerable<ListedEntry> cand = !firstLook ? listed.Where(x => newIds.Contains(x.Id)) : playlist ? listed : listed.Take(Math.Max(RefreshStage.ChannelFirstList, backfill));
+            int limit = firstLook && playlist && job.Backfill != null ? backfill : int.MaxValue;
+            foreach (var x in cand)
+            {
+                if (fresh.Count >= limit) break;
+                if (full.Read(st => st.Get(x.Id) != null) || processing.Read(pr => pr.Get(x.Id) != null)) continue;
+                var d = JobDescriptor.NewDownload($"https://www.youtube.com/watch?v={x.Id}", job.MaxHeight ?? 480, null);
+                d.Source = id; d.Sources = [id]; d.AddedAt = at; d.Priority = job.Priority;
+                d.Title = x.Title; d.Duration = x.Duration; d.Availability = x.Availability;
+                if (x.Pub != null) { d.Pub = x.Pub; d.PubSource = x.PubSource; }
+                d.ChannelId = x.ChannelId ?? (job.Kind == "channel" ? job.Id : null); d.ChannelName = x.ChannelName ?? (job.Kind == "channel" ? job.Name : null);
+                fresh.Add(d);
+            }
+        }
+        else
+        {
+            // an older node: its videos are the new ones; they are members and subjects, and nothing is marked missing
+            fresh = (res.Videos ?? []).Where(d => d.JobId.Length > 0).GroupBy(d => d.JobId, StringComparer.Ordinal).Select(g => g.First()).ToList();
+            if (table != null)
+            {
+                known = await SourceTable.ReadMembersAsync(table, id, ct);
+                var asListed = fresh.Select(d => new ListedEntry { Id = d.JobId, Title = d.Title, Duration = d.Duration, ChannelId = d.ChannelId, Pub = d.Pub, PubSource = d.PubSource }).ToList();
+                plan = SourceTable.Compute(known, asListed, false, job.Kind ?? "", job.Name ?? id, at);
+            }
+            else if (fullListing) Log.Info($"download service: the refresh of {id} is a full listing but there is no media table: its members are not recorded this time");
+        }
+        fresh = fresh.GroupBy(d => d.JobId, StringComparer.Ordinal).Select(g => g.First()).ToList();
+        int added = 0;
         foreach (var chunk in JobQueue.Chunks(fresh, d => d.ToBytes().Length))
+        {
+            int inChunk = 0;
             await full.AppendLinesAsync(st =>
             {
                 var lines = chunk.Where(d => st.Get(d.JobId) == null && processing.Read(p => p.Get(d.JobId)) == null).Select(d => { d.Stage = "sample"; d.AddedAt = d.AddedAt.Length > 0 ? d.AddedAt : at; return QLine.Add(d.JobId, "sample", d, d.AddedAt, d.Priority, d.AddedAt); }).ToList();
+                inChunk = lines.Count;
                 return lines.Count == 0 ? null : lines;
             }, ct);
+            added += inChunk;
+        }
+        if (table != null && plan != null)
+        {
+            int ops = await SourceTable.ApplyAsync(table, id, plan, ct);
+            if (job.Kind == "channel" && (plan.Gone.Count > 0 || plan.Returned.Count > 0)) await SourceTable.MarkUploadsAsync(table, id, plan.Gone, plan.Returned, at, ct);
+            Log.Info($"download service: {id} {plan.Source["lastResult"]}; {added} sample(s) added, {ops} table request(s) for the changes");
+        }
         if (res.Follow is { Count: > 0 } follow) await Sources.AddBatchAsync(full, follow, ct);
         var body = Sources.Clone(job); body.Result = null; if (res.Modified != null) body.LastModified = res.Modified;
+        body.Found = (body.Found ?? 0) + added;
+        if (plan != null && known is { Count: > 0 } && plan.New.Count > 0) body.LastModified = at;   // a later new upload moves the source's modified time (the first look keeps the downloader's)
         bool ended = e.State is "done";
         await full.AppendLinesAsync(st =>
         {
