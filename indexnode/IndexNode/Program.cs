@@ -64,6 +64,7 @@ public static class Program
         indexnode sources lookup <id>   (full listing again: every member recorded, every unknown video queued)
         indexnode sources refresh <id>|--all-due   (incremental: only videos new since the last run; due now at priority 500)
         indexnode ai test [--ai-base-url ...]
+        indexnode ai review [--limit 40] [--again] [--dry-run] [--per-minute 20] [--models a,b] [--arbiter m] [--out file]   (0.13.120: the AI holds without a verdict, oldest first: one contact sheet each, two models judge independently (ai.review-models), the same ai/real verdict is accepted, the rest goes to ai.review-arbiter; ai stays held, real is released, unsure is left for the owner. --again: also those left unsure before)
         indexnode ai release-below [T] [--scores=<file: 'id score' lines> --model <id>] [--dry-run] [--ids-out file] [--per-minute 50]   (0.13.118 --scores: judge only those holds, by the given new scores of that model; each one's record takes the new score and model. 0.13.52: releases every AI hold whose upload scores under T (default: the AI flag in force) and sets its record to flag false; no verdict is recorded. Kept: at or above T, marked ai by the owner, no score)
         indexnode ai set <videoId>... | --ids <file> real|ai [--reason R] [--by B] [--dry-run]   (0.13.44: the owner's verdict on an upload; it wins over the probe's flag. real releases its AI holds, ai holds its pending entries. 0.13.115: --by names who decided; the row gets aiVerdict/aiVerdictBy/aiVerdictAt)
         indexnode enqueue <url|playlist-url>... [--max-height 480] [--format F] [--priority N]
@@ -130,7 +131,7 @@ public static class Program
         indexnode config set-media-table-sas <url>   (0.13.37: the Azure Table `media`; or INDEXNODE_MEDIA_TABLE_SAS_URL, or `media-table-sas` in the config file)
         indexnode media import [--out-local DIR | --from-local DIR]   (0.13.37: the aggregate -> the table, once)
         indexnode seq renumber [--out-local DIR | --from-local DIR]
-        indexnode config set <budget|schedule|window|ai.base-url|ai.key|ai.text-model|ai.vision-model|ai.api|jobs|threads|model-url|model-path|node-name|ytdlp.command|ytdlp.js-runtime|browser.exe|browser.profile-dir|browser.port|serve.token|check.url|check.token|check.timeout-seconds|precheck.enabled|precheck.tau|precheck.skip-share|precheck.partial-share|precheck.duration-percent|precheck.duration-min|precheck.top-centers|precheck.vote-uploads|precheck.window-seconds|precheck.language-seconds|precheck.language-min-seconds|precheck.window-position|precheck.ai-flag|sample-budget> <value>
+        indexnode config set <budget|schedule|window|ai.base-url|ai.key|ai.text-model|ai.vision-model|ai.api|jobs|threads|model-url|model-path|node-name|ytdlp.command|ytdlp.js-runtime|browser.exe|browser.profile-dir|browser.port|serve.token|check.url|check.token|check.timeout-seconds|precheck.enabled|precheck.tau|precheck.skip-share|precheck.partial-share|precheck.duration-percent|precheck.duration-min|precheck.top-centers|precheck.vote-uploads|precheck.window-seconds|precheck.language-seconds|precheck.language-min-seconds|precheck.window-position|precheck.ai-flag|ai.review-models|ai.review-arbiter|sample-budget> <value>
         All commands take --prefix (default index/). INDEXNODE_SAS_URL overrides the stored SAS.
         """;
 
@@ -218,7 +219,7 @@ public static class Program
                 "tools" => await Commands.ToolsAsync(a),
                 "sources" => await Commands.SourcesAsync(a),
                 "priority" => await Commands.PriorityAsync(a),
-                "ai" => a.Positional.FirstOrDefault() == "score" ? await CentersCommands.AiScoreAsync(a) : a.Positional.FirstOrDefault() == "set" ? await Commands.AiSetAsync(a) : a.Positional.FirstOrDefault() == "release-below" ? await Commands.AiReleaseBelowAsync(a) : await Commands.AiAsync(a),
+                "ai" => a.Positional.FirstOrDefault() == "score" ? await CentersCommands.AiScoreAsync(a) : a.Positional.FirstOrDefault() == "set" ? await Commands.AiSetAsync(a) : a.Positional.FirstOrDefault() == "release-below" ? await Commands.AiReleaseBelowAsync(a) : a.Positional.FirstOrDefault() == "review" ? await Commands.AiReviewAsync(a) : await Commands.AiAsync(a),
                 "publish" => await SiteCommands.PublishAsync(a),
                 "cast-candidates" => await CastCandidates.RunAsync(a),
                 "cast" => a.Positional.FirstOrDefault() == "recluster" ? await CastRecluster.RunAsync(a) : a.Positional.FirstOrDefault() == "reembed" ? await CastReembed.Main2(a) : Fail("cast: recluster <id>|--ids <file> [--merge-at D] [--split] [--out-local <dir>]"),
@@ -577,6 +578,30 @@ public static class Commands
             }
             default: throw new ArgumentException("sources add <url> | list | remove <id> | import <channels.json> | schedule <id> off|once|6h|1d|daily@03:00 | lookup <id> | refresh <id>|--all-due | priority <source id|url> N");
         }
+    }
+
+    /// <summary>0.13.120: `ai review [--limit 40] [--again] [--dry-run] [--per-minute 20] [--models a,b] [--arbiter m] [--out file]`: one pass of <see cref="AiReview"/> over the AI holds without a verdict.</summary>
+    public static async Task<int> AiReviewAsync(Args a)
+    {
+        var (cfg, store, paths, http) = Open(a); using var _h = http;
+        var ai = AiConfig.Resolve(cfg.Ai, k => a.Get(k), Environment.GetEnvironmentVariable); Redact.Register(ai.Key);
+        if (!ai.Configured) throw new InvalidOperationException("ai review needs the AI endpoint (ai.base-url, ai.key)");
+        bool dry = a.Has("dry-run"); int limit = a.Get("limit") is { } l ? int.Parse(l) : 40, perMin = a.Get("per-minute") is { } pm ? Math.Max(1, int.Parse(pm)) : 20;
+        await JobQueue.RequireSnapshotAsync(store, paths, default);
+        var processing = await JobQueue.OpenAsync(store, paths, "cli", false, default);
+        var download = await JobQueue.OpenAsync(store, paths, "cli", true, default);
+        var def = new AiReview(store, paths, new Tools(http, cfg), new AiClient(http, ai));
+        var review = new AiReview(store, paths, new Tools(http, cfg), new AiClient(http, ai))
+        {
+            Pair = a.Get("models") is { } ms ? ms.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) : cfg.AiReviewModels is { Length: > 0 } cm ? cm : def.Pair,
+            Arbiter = a.Get("arbiter") ?? cfg.AiReviewArbiter ?? def.Arbiter,
+        };
+        var r = await review.RunAsync(processing, download, limit, a.Has("again"), dry, TimeSpan.FromSeconds(60.0 / perMin), default, Console.WriteLine);
+        foreach (var v in r.Verdicts) Console.WriteLine($"{v.Upload}: {v.Value} by {v.By} ({string.Join(", ", v.Models.Select(m => m.Key + " " + (m.Value ?? "no answer")))}){(v.Why != null ? ": " + v.Why : "")}");
+        Console.WriteLine($"AI review ({string.Join(" + ", review.Pair)}; arbiter {review.Arbiter}): {r.Listed} hold(s) without a verdict, {r.Taken} taken: {r.Ai} ai, {r.Real} real ({(dry ? "holds to release" : "released")}: {(dry ? r.Real : r.Released)}), {r.Unsure} unsure, {r.NoPictures} without pictures");
+        if (a.Get("out") is { } f) File.WriteAllText(f, System.Text.Json.JsonSerializer.Serialize(r.Verdicts, new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+        if (dry) Console.WriteLine("dry run: nothing written");
+        return 0;
     }
 
     /// <summary>0.13.52: `ai release-below [T] [--dry-run] [--ids-out file] [--per-minute N]`: see <see cref="AiHold.ReleaseBelowAsync"/>. T defaults to the AI flag in force.</summary>
@@ -1140,6 +1165,8 @@ public static class Commands
                 case "describe.main-min-screen": { var mv = double.Parse(val, System.Globalization.CultureInfo.InvariantCulture); if (mv < 0) throw new ArgumentException("describe.main-min-screen must be 0 or more"); file.DescribeMainMinScreen = mv; break; }
                 case "describe.main-max": { var mx = int.Parse(val); if (mx < 0) throw new ArgumentException("describe.main-max must be 0 or more"); file.DescribeMainMax = mx; break; }
                 case "precheck.window-position": (file.PreCheck ??= new()).WindowPosition = double.Parse(val, System.Globalization.CultureInfo.InvariantCulture); break;
+                case "ai.review-models": file.AiReviewModels = val.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries); break;
+                case "ai.review-arbiter": file.AiReviewArbiter = val.Trim(); break;
                 case "precheck.ai-flag": (file.PreCheck ??= new()).AiFlag = double.Parse(val, System.Globalization.CultureInfo.InvariantCulture); break;
                 case "groups.check-frames": (file.PreCheck ??= new()).GroupCheckFrames = PreCheckSettings.ParseFrames(val); break;
                 case "groups.cache-mb": (file.PreCheck ??= new()).GroupCacheMb = Math.Max(16, int.Parse(val)); break;

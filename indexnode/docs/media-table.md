@@ -44,6 +44,7 @@ A section over 32,000 characters is not written; its name goes into `inBlob` and
 | `aiFlag`, `aiScore` | ai | 0.13.37 |
 | `aiVerdict`, `aiVerdictBy`, `aiVerdictAt` | ai | 0.13.115 |
 | `aiVerdictReason` | ai | 0.13.116 |
+| `aiReview` (`unsure` or `no-pictures`: the AI review left it for the owner; written by `ai review`) | ai | 0.13.120 |
 | `speechLanguage` | speech (else youtube's language) | 0.13.37 |
 
 Rows written before a field existed get it with `media reflat --section <section>` (from the row's own `s_<section>`; no blob read).

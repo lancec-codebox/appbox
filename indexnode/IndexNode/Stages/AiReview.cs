@@ -17,6 +17,8 @@ public sealed class AiReview(IStore store, Paths paths, Tools tools, IChat chat)
     public string[] Pair { get; init; } = ["DeepSeek-V4.1-Flash", "claude-haiku-5.5"];
     public string Arbiter { get; init; } = "claude-sonnet-5.5";
     public int PerCall { get; init; } = 10;
+    /// <summary>Tests: the sheet of an upload without ffmpeg or a stored sample.</summary>
+    public Func<string, CancellationToken, Task<byte[]?>>? SheetFor { get; init; }
     public const int Frames = 8, Columns = 4, MaxFrameWidth = 720, MinFrames = 4, JpegQuality = 82;
 
     public sealed record Case(string Upload, byte[] Sheet);
@@ -164,7 +166,7 @@ public sealed class AiReview(IStore store, Paths paths, Tools tools, IChat chat)
         foreach (var id in take)
         {
             byte[]? sheet = null;
-            try { sheet = await SheetAsync(id, ct); }
+            try { sheet = SheetFor != null ? await SheetFor(id, ct) : await SheetAsync(id, ct); }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch (Exception e) { say?.Invoke($"ai-review: {id}: no sheet: {Redact.Sas(e.Message).Split('\n')[0]}"); }
             if (sheet == null) noPics.Add(id); else cases.Add(new Case(id, sheet));

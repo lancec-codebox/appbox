@@ -55,6 +55,9 @@ public sealed class NodeConfig
     public YtDlpConfig? Ytdlp { get; set; }
     /// <summary>0.12.0 download pre-check (config keys precheck.*): sample, duplicate lookup, AI flag. Null = defaults.</summary>
     public PreCheckSettings? PreCheck { get; set; }
+    /// <summary>0.13.120: the two models that judge an AI hold independently, and the arbiter for what they do not agree on (see AiReview). Null: its defaults.</summary>
+    public string[]? AiReviewModels { get; set; }
+    public string? AiReviewArbiter { get; set; }
     /// <summary>0.13.15 (config describe.main-min-screen / describe.main-max): the main-cast gate; null = 0.10 and 6 (the env INDEXNODE_DESCRIBE_MAIN_MIN_SCREEN / _MAIN_MAX override).</summary>
     public double? DescribeMainMinScreen { get; set; }
     public int? DescribeMainMax { get; set; }

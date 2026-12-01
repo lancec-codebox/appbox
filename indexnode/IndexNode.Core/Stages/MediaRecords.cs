@@ -75,7 +75,7 @@ public static class MediaRecords
                 break;
             case "ai":
                 Put("aiFlag", sec["flag"]); Put("aiScore", sec["score"]);
-                Put("aiVerdict", sec["verdict"]); Put("aiVerdictBy", sec["verdictBy"]); Put("aiVerdictAt", sec["verdictAt"]); Put("aiVerdictReason", sec["verdictReason"]);   // 0.13.115 (reason: 0.13.116) (owner 2026-11-30): the verdict (ai set, the app's review pane) as query fields
+                Put("aiVerdict", sec["verdict"]); Put("aiVerdictBy", sec["verdictBy"]); Put("aiVerdictAt", sec["verdictAt"]); Put("aiVerdictReason", sec["verdictReason"]); Put("aiReview", sec["review"]);   // 0.13.115 (reason: 0.13.116) (owner 2026-11-30): the verdict (ai set, the app's review pane) as query fields
                 break;
             case "speech": Put("speechLanguage", sec["language"]); break;
         }
@@ -100,7 +100,7 @@ public static class MediaRecords
         ["youtube"] = ["title", "description", "channel", "uploader", "channelId", "uploadDate", "durationSeconds", "duration", "viewCount", "likeCount", "availability", "playableInEmbed", "subtitleLanguages", "autoCaptionLanguages", "subtitleFormats", "audioLanguages", "audioLanguage"],
         ["grouping"] = ["seq", "kind", "joinUpload", "groupedAt"],
         ["precheck"] = ["checkDecision", "checkMatch", "checkGroup", "checkAt"],
-        ["ai"] = ["aiFlag", "aiScore", "aiVerdict", "aiVerdictBy", "aiVerdictAt", "aiVerdictReason"],
+        ["ai"] = ["aiFlag", "aiScore", "aiVerdict", "aiVerdictBy", "aiVerdictAt", "aiVerdictReason", "aiReview"],
         ["speech"] = ["speechLanguage"],
     };
 
