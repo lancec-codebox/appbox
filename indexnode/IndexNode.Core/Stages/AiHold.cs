@@ -59,7 +59,9 @@ public static class AiHold
     /// this is the threshold's decision, not the owner's look at the upload, so a later probe result (the pre-check at processing) still decides. Kept: uploads the owner marked ai, uploads at or above the
     /// threshold, uploads with no score anywhere. One read of the records (the aggregate), batched queue lines, then one record write per upload with <paramref name="gap"/> between them (the store limit). Idempotent.
     /// </summary>
-    public static async Task<BelowReport> ReleaseBelowAsync(JobQueue processing, JobQueue? download, IStore store, Paths paths, double threshold, string by, bool dry, TimeSpan gap, CancellationToken ct, Action<string>? say = null)
+    /// <para>0.13.119 (owner, 2026-12-01: "re-score the current v3 holds with v4"): with <paramref name="scores"/> (upload -> a new score from <paramref name="model"/>) only those uploads are judged, by the new score;
+    /// a held upload without a new score stays held (counted as no score). Every judged upload's record gets the new score, model and threshold (the old ones go to ai.previous), released or not.</para>
+    public static async Task<BelowReport> ReleaseBelowAsync(JobQueue processing, JobQueue? download, IStore store, Paths paths, double threshold, string by, bool dry, TimeSpan gap, CancellationToken ct, Action<string>? say = null, IReadOnlyDictionary<string, double>? scores = null, string? model = null)
     {
         var held = new List<(JobQueue Q, bool Dl, string Id, string Stage, double? Score)>();
         foreach (var (q, dl) in new[] { (processing, false), (download, true) })
@@ -75,7 +77,7 @@ public static class AiHold
         {
             var root = docs.GetValueOrDefault(h.Id)?.Root;
             if (Verdict(root) == "ai") { keptAi++; continue; }
-            var score = (double?)(root?["ai"] as JsonObject)?["score"] ?? h.Score;
+            var score = scores != null ? (scores.TryGetValue(h.Id, out var ns) ? ns : (double?)null) : (double?)(root?["ai"] as JsonObject)?["score"] ?? h.Score;
             if (score == null) { noScore++; continue; }
             if (score >= threshold) { keptAbove++; continue; }
             release.Add((h.Q, h.Dl, h.Id, h.Stage));
@@ -84,14 +86,23 @@ public static class AiHold
         // read "AI-flagged", wrote no units and finished for good; every later actors job then rebuilt their units and went over its store budget (2026-11-25).
         // the records: flag false, so nothing downstream (actors, grouping, the catalog) goes on treating a released upload as AI
         var flip = release.Select(r => r.Id).Distinct(StringComparer.Ordinal).Where(id => (docs.GetValueOrDefault(id)?.Root["ai"] as JsonObject)?["flag"] is JsonNode f && (bool?)f == true).ToList(); int n = 0;
+        var releasing = release.Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
+        if (scores != null)   // every judged upload's record takes the new score; the flag follows it (false under the threshold), a verdict of ai is never touched
+            flip = held.Select(h => h.Id).Distinct(StringComparer.Ordinal).Where(id => scores.ContainsKey(id) && docs.GetValueOrDefault(id)?.Root is { } r0 && Verdict(r0) != "ai" && r0["ai"] is JsonObject).OrderBy(x => x, StringComparer.Ordinal).ToList();
         if (!dry)
             foreach (var id in flip)
             {
-                await VideoJson.UpdateAsync(store, paths, id, root => { if (root["ai"] is JsonObject ai && Verdict(root) != "ai") ai["flag"] = false; }, ct);
+                await VideoJson.UpdateAsync(store, paths, id, root =>
+                {
+                    if (root["ai"] is not JsonObject ai || Verdict(root) == "ai") return;
+                    if (scores == null) { ai["flag"] = false; return; }
+                    if ((string?)ai["model"] != model || ai["previous"] == null) ai["previous"] = new JsonObject { ["model"] = ai["model"]?.DeepClone(), ["score"] = ai["score"]?.DeepClone(), ["threshold"] = ai["threshold"]?.DeepClone() };
+                    ai["score"] = Math.Round(scores[id], 4); ai["model"] = model; ai["threshold"] = threshold; ai["flag"] = !releasing.Contains(id); ai["rescoredBy"] = by;
+                }, ct);
                 if (++n % 50 == 0) say?.Invoke($"  {n} of {flip.Count} record(s) updated");
                 if (gap > TimeSpan.Zero && n < flip.Count) await Task.Delay(gap, ct);
             }
-        if (!dry && flip.Count > 0) say?.Invoke($"  {flip.Count} record(s) set to flag false; now the holds");
+        if (!dry && flip.Count > 0) say?.Invoke($"  {flip.Count} record(s) {(scores != null ? "rescored" : "set to flag false")}; now the holds");
         if (!dry)
             foreach (var g in release.GroupBy(r => r.Q))
             {

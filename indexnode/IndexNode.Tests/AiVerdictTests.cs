@@ -74,6 +74,34 @@ public class AiVerdictTests
     }
 
     [Fact]
+    public async Task Release_below_with_new_scores_judges_only_those_holds_and_puts_the_new_score_and_model_on_every_judged_record()
+    {
+        var s = new FakeStore();
+        await Doc(s, "down", true, 0.8); await Doc(s, "stay", true, 0.7); await Doc(s, "none", true, 0.9); await Doc(s, "said", true, 0.9);
+        await VideoJson.UpdateAsync(s, P, "said", r => ((JsonObject)r["ai"]!)["verdict"] = "ai", default);
+        var proc = new JobQueue(s, P, "t"); await proc.LoadAsync(default);
+        var dl = new JobQueue(s, P.DownloadQueue, "t"); await dl.LoadAsync(default);
+        await dl.AppendLinesAsync([Add("down", "download", "ai"), Add("stay", "download", "ai"), Add("none", "download", "ai"), Add("said", "download", "ai")], default);
+        VideoJson.ClearCache(s);
+        var scores = new Dictionary<string, double> { ["down"] = 0.31, ["stay"] = 0.91, ["said"] = 0.1, ["elsewhere"] = 0.1 };
+        var dry = await AiHold.ReleaseBelowAsync(proc, dl, s, P, 0.54, "cli", true, TimeSpan.Zero, default, null, scores, "ai-frames-v4");
+        Assert.Equal((1, 0, 1, 1, 1, 2), (dry.Download, dry.Process, dry.KeptAtOrAbove, dry.KeptVerdictAi, dry.KeptNoScore, dry.Records)); Assert.Equal(["down"], dry.Ids);
+        Assert.Equal("ai", dl.Read(st => st.Entry("down", "download")!.Hold));   // dry: nothing written
+        var r = await AiHold.ReleaseBelowAsync(proc, dl, s, P, 0.54, "cli", false, TimeSpan.Zero, default, null, scores, "ai-frames-v4");
+        Assert.Equal((1, 1, 1, 1, 2), (r.Download, r.KeptAtOrAbove, r.KeptVerdictAi, r.KeptNoScore, r.Records));
+        Assert.Null(dl.Read(st => st.Entry("down", "download")!.Hold)); Assert.Equal("ai", dl.Read(st => st.Entry("stay", "download")!.Hold));
+        Assert.Equal("ai", dl.Read(st => st.Entry("none", "download")!.Hold)); Assert.Equal("ai", dl.Read(st => st.Entry("said", "download")!.Hold));
+        VideoJson.ClearCache(s);
+        JsonObject Ai(string id) => (JsonObject)VideoJson.ReadAsync(s, P, id, default).Result!.Root["ai"]!;
+        var d = Ai("down"); Assert.False((bool)d["flag"]!); Assert.Equal(0.31, (double)d["score"]!); Assert.Equal("ai-frames-v4", (string)d["model"]!); Assert.Equal(0.54, (double)d["threshold"]!); Assert.Equal(0.8, (double)d["previous"]!["score"]!); Assert.Null(d["verdict"]);
+        var k = Ai("stay"); Assert.True((bool)k["flag"]!); Assert.Equal(0.91, (double)k["score"]!); Assert.Equal(0.7, (double)k["previous"]!["score"]!);
+        Assert.Equal(0.9, (double)Ai("none")["score"]!); Assert.Null(Ai("none")["previous"]);           // no new score: untouched, still held
+        Assert.Equal(0.9, (double)Ai("said")["score"]!); Assert.Equal("ai", (string)Ai("said")["verdict"]!);   // the owner's verdict: untouched
+        var again = await AiHold.ReleaseBelowAsync(proc, dl, s, P, 0.54, "cli", false, TimeSpan.Zero, default, null, scores, "ai-frames-v4");
+        Assert.Equal(0, again.Download); VideoJson.ClearCache(s); Assert.Equal(0.7, (double)Ai("stay")["previous"]!["score"]!);   // a second run keeps the first previous
+    }
+
+    [Fact]
     public async Task Release_below_frees_the_holds_under_the_threshold_in_both_queues_sets_the_flag_false_and_records_no_verdict()
     {
         var s = new FakeStore();
