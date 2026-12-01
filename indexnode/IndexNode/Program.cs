@@ -58,6 +58,7 @@ public static class Program
         indexnode sources import-members [--dry-run] [--per-minute N]   (0.13.117, one-off; --per-minute paces the reads and writes under a box's storage limit: every sources/<id>/members.json becomes member-<id> rows and a source row in the media table; idempotent; the files stay)
         indexnode sources migrate-seen [--dry-run]   (0.13.2: seen.json ids become members of members.json, then seen.json goes; a refresh does it for its own source on first touch)
         indexnode sources set-tabs videos|videos,shorts --all [--dry-run]   (0.13.2: the tabs of every followed source; the default is videos only)
+        indexnode sources halt <id> [--reason R] [--ids <file>] [--dry-run] | resume <id> [--ids <file>] [--dry-run]   (0.13.119: halt = the source is no longer listed and everything of its uploads still waiting (sample, check, download, AI-held, processing) is failed for good with 'source halted: <id>' and dropped from the work queue; what is downloaded or indexed stays. resume re-opens exactly those entries)
         indexnode sources list | remove <id> | import <channels.json> [--every 1d] [--tabs videos,shorts] [--priority N]
         indexnode sources schedule <id> dynamic|off|once|1d|6h|daily@03:00   (dynamic: the next check follows the age of the newest upload; new sources are "once" unless --every says otherwise)
         indexnode sources lookup <id>   (full listing again: every member recorded, every unknown video queued)
@@ -539,6 +540,24 @@ public static class Commands
                 }
                 var r = await PriorityTool.SetSourceAsync(queue, sid, np, listed, default);
                 Console.WriteLine($"{sid}: priority {np}; {r.Videos} video(s), {r.Changed} job(s) changed, skipped {r.Skipped.Values.Sum()}{(r.Skipped.Count > 0 ? " (" + string.Join(", ", r.Skipped.Select(k => $"{k.Value} {k.Key}")) + ")" : "")}{(r.Matched > 0 ? $"; {r.Matched} older job(s) matched by the listing" : "")}");
+                return 0;
+            }
+            case "halt":
+            case "resume":
+            {
+                // 0.13.119 (owner, 2026-12-01): see SourceHalt. The members are the source's members.json; --ids <file> adds to them (or stands in for a file that is gone).
+                var id = a.Positional.ElementAtOrDefault(1) ?? throw new ArgumentException($"sources {sub} <id> [--reason R] [--ids <file>] [--dry-run]");
+                var mem = (await SourceMembers.ReadAsync(store, paths, id, default)).Members.Select(m => m.Id).ToList();
+                if (a.Get("ids") is { } idf) mem.AddRange(File.ReadAllLines(idf).Select(l => l.Trim()).Where(l => l.Length > 0 && !l.StartsWith('#')));
+                mem = mem.Distinct(StringComparer.Ordinal).ToList(); bool dry = a.Has("dry-run");
+                var processing = await JobQueue.OpenAsync(store, paths, "cli", false, default);
+                SourceHalt.Report r;
+                if (sub == "halt") { var work = new JobQueue(store, paths.DownloadWork, "cli"); await work.LoadAsync(default); r = await SourceHalt.HaltAsync(queue, work, processing, id, mem, a.Get("reason"), dry, default); }
+                else r = await SourceHalt.ResumeAsync(queue, processing, id, mem, dry, default);
+                Console.WriteLine($"{id}: {r.Members} member(s); {(dry ? "would " : "")}{(sub == "halt" ? "stop" : "re-open")} {r.Download} entr{(r.Download == 1 ? "y" : "ies")} in the download queue and {r.Process} in the processing queue ({r.Ids.Count} upload(s)){(sub == "halt" ? $", drop {r.Work} from the work queue" : "")}; the source itself: {(r.Source ? (sub == "halt" ? "no longer listed" : "listed again") : "unchanged")}{(r.Claimed > 0 ? $"; {r.Claimed} claimed subject(s) left alone: run it again when their node is done" : "")}");
+                foreach (var kv in r.ByEntry) Console.WriteLine($"  {kv.Value,5}  {kv.Key}");
+                if (a.Get("ids-out") is { } of) File.WriteAllLines(of, r.Ids);
+                if (dry) Console.WriteLine("dry run: nothing written");
                 return 0;
             }
             case "remove":
