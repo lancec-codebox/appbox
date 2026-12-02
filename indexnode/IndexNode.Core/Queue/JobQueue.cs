@@ -447,7 +447,7 @@ public sealed class JobQueue
     public Task<ClaimHandle?> TryClaimAsync(string subject, Func<QSubject, string[]?> pickStages, CancellationToken ct) => TryClaimAsync(subject, (_, s) => pickStages(s), ct);
 
     /// <summary>0.13.26: a claim the download service makes FOR a downloader (POST /v1/download/next): the claim line names <paramref name="by"/>; the service keeps the lease only until the node renews it with the lease id it is handed.</summary>
-    /// <summary>0.13.136: the subjects whose active file is held right now (leased, or just created): one listing of jobs/active/. A claim in the log whose subject is not here has no node behind it any more.</summary>
+    /// <summary>0.13.137: the subjects whose active file is held right now (leased, or just created): one listing of jobs/active/. A claim in the log whose subject is not here has no node behind it any more.</summary>
     public async Task<HashSet<string>> LiveClaimsAsync(CancellationToken ct)
     {
         var live = new HashSet<string>(StringComparer.Ordinal); var now = clock();

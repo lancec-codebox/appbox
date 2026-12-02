@@ -43,7 +43,7 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
         await full.PollAsync(ct); await work.PollAsync(ct); await processing.PollAsync(ct);
         await ResolveRequestsAsync(ct);
         int folded = await FoldRunsAsync(ct) + await FoldBackAsync(ct), checks = await CheckSamplesAsync(ct);
-        await ReleaseDeadClaimsAsync(ct);   // 0.13.136: before the idle downloads are dropped, so a download whose node went away is handed out again in this pass
+        await ReleaseDeadClaimsAsync(ct);   // 0.13.137: before the idle downloads are dropped, so a download whose node went away is handed out again in this pass
         await DropIdleDownloadsAsync(ct);
         int entered = await EnterDownloadsAsync(ct);
         int top = await TopUpAsync(ct), cleared = await ClearOutAsync(ct);
@@ -55,7 +55,7 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
     public const string DeadClaim = "its node went away (the claim was given back)";
 
     /// <summary>
-    /// 0.13.136: a node that exits while it holds a job (stopped for an exit change, a runner that ended, a crash) leaves its claim in the work queue. The service hands a job out only when nobody
+    /// 0.13.137: a node that exits while it holds a job (stopped for an exit change, a runner that ended, a crash) leaves its claim in the work queue. The service hands a job out only when nobody
     /// holds it, so such a job was never handed out again: on 2026-12-02 a listing claimed at 22:19Z by a node that exited two seconds later was still "claimed" forty minutes on, and the
     /// samples and downloads of round 15's stopped nodes stayed "being sampled" all day. Here every claim older than <see cref="DeadClaimAfter"/> whose active file is not held any more
     /// (one listing of jobs/active/, only when such a claim exists) is given back: its open entries are pending again, with no attempt counted. Returns how many subjects.
