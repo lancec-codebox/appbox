@@ -50,7 +50,7 @@ public static class SourceAdmin
         var newest = new Dictionary<string, (string Pub, string Id)>(StringComparer.Ordinal);
         foreach (var s in st.Subjects.Values)
         {
-            if (!s.Entries.ContainsKey("refresh") && s.Id.Length == 11 && (s.Pub ?? s.Entries.Values.Select(e => e.Job?.Pub).FirstOrDefault(p => !string.IsNullOrEmpty(p))) is { } pub)
+            if (!s.Entries.ContainsKey("refresh") && s.Id.Length == 11 && (s.Pub ?? s.Entries.Values.Select(e => e.Job?.Pub).FirstOrDefault(p => !string.IsNullOrEmpty(p)) ?? "") is { } pub)   // 0.13.136: an upload with no publish time still gives a picture (335 of 878 sources had one before)
                 foreach (var src in SourcesOf(s)) if (!newest.TryGetValue(src, out var nw) || string.CompareOrdinal(pub, nw.Pub) > 0) newest[src] = (pub, s.Id);
             var open = s.Entries.Values.Where(e => !e.Final && e.Stage is "sample" or "download" or "check").ToList(); if (open.Count == 0) continue;
             int k = open.Any(e => e.State == Tags.Unclassified) ? 3 : open.Any(e => e.Hold == "ai") ? 2 : open.Any(e => e.Stage == "download") ? 1 : 0;   // one upload counts once

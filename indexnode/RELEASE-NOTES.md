@@ -1,3 +1,8 @@
+## 0.13.136
+
+- **Fix: the table walk's in-memory state was not safe for requests at the same moment.** Nodes ask for work together and the service's own pass runs beside them; the source settings map was rebuilt into the walk's order while another request wrote it ("Collection was modified", a failed pass on 2026-12-02 22:26Z). The settings map and the ordered list are now read and changed under one gate; the member cache and the last-full-listing map are concurrent maps.
+- A source's `thumb` also comes from an upload with no publish time (335 of 878 sources had a picture; the queue has uploads for about 800).
+
 ## 0.13.135
 
 - **Add a source from the phone** (owner 2026-12-02). `POST /v1/sources` `{ url, kind?, ytId?, name?, priority?, by? }` adds a followed source (schedule dynamic; a channel with its newest 100, a playlist whole) whose first listing is due now; an existing source is left as it is. The service never asks YouTube: without `kind` and `ytId` the address itself must say what it is (`playlist?list=...`, `/channel/UC...`), and a @handle is refused with the reason. The phone's plugin (0.1.7, operation `addSource`) resolves any address through Medusa, adds it, and lists it at once.

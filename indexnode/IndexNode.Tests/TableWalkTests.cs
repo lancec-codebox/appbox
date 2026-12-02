@@ -108,6 +108,21 @@ public class TableWalkTests
     }
 
     [Fact]
+    public async Task Nodes_that_ask_at_the_same_moment_get_different_uploads_and_the_walk_state_holds()
+    {
+        // 0.13.136: twelve requests at once, while the settings of the sources change under them (a pass failed with "Collection was modified" on 2026-12-02)
+        var lines = new List<QLine> { Src("ch-A", 100) }; for (int i = 0; i < 20; i++) lines.Add(Src("ch-S" + i.ToString("D2")));
+        var r = await Rig.Make(lines.ToArray());
+        await r.Listed("ch-A", Enumerable.Range(0, 30).Select(i => ("m" + i.ToString("D2"), Member("2026-11-" + (1 + i % 28).ToString("D2"), 80))).ToArray());
+        for (int i = 0; i < 20; i++) await r.Listed("ch-S" + i.ToString("D2"));
+        var asks = Enumerable.Range(0, 12).Select(i => Task.Run(() => r.Svc.NextAsync("n" + i, ["sample"], default))).ToList();
+        var changes = Task.Run(async () => { for (int i = 0; i < 20; i++) await SourceAdmin.SetPriorityAsync(r.Full, "ch-S" + i.ToString("D2"), 10 + i, null, false, default); });
+        var got = await Task.WhenAll(asks); await changes;
+        var ids = got.Where(c => c != null).Select(c => c!.Subject).ToList();
+        Assert.Equal(ids.Count, ids.Distinct().Count()); Assert.NotEmpty(ids); Assert.All(ids, id => Assert.StartsWith("m", id));
+    }
+
+    [Fact]
     public void A_channel_gives_its_newest_look_back_and_a_playlist_everything()
     {
         var mem = Enumerable.Range(0, 150).Select(i => new SourceTable.Known("m" + i.ToString("D3"), At, 0, null, "t", i == 149 ? 60 : 4000, null, "2026-01-01T00:00:00Z".Replace("01-01", "0" + (1 + i / 28).ToString() + "-" + (1 + i % 28).ToString("D2")), PubTime.Listing)).ToList();

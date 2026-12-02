@@ -188,9 +188,15 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
         }
         if (table != null && plan != null)
         {
-            if (res.Subscribers is { } sc) { plan.Source["subscribers"] = sc; if (srcConfig != null && srcConfig.TryGetValue(id, out var cfgRow)) { cfgRow["subscribers"] = sc; srcOrdered = null; } }   // 0.13.134: the count goes to the source's row with the listing that brought it
+            if (res.Subscribers is { } sc)
+            {
+                plan.Source["subscribers"] = sc;
+                await tableGate.WaitAsync(ct);
+                try { if (srcConfig != null && srcConfig.TryGetValue(id, out var cfgRow)) { cfgRow["subscribers"] = sc; srcOrdered = null; } } finally { tableGate.Release(); }
+            }   // 0.13.134: the count goes to the source's row with the listing that brought it
             int ops = await SourceTable.ApplyAsync(table, id, plan, ct);
-            memberCache.Remove(id); if ((string?)plan.Source["lastFullAt"] is { Length: > 0 } lf) { srcLastFull[id] = lf; srcOrdered = null; }   // 0.13.134: what the service keeps of the table follows its own write
+            memberCache.TryRemove(id, out _);
+            if ((string?)plan.Source["lastFullAt"] is { Length: > 0 } lf) { srcLastFull[id] = lf; await tableGate.WaitAsync(ct); try { srcOrdered = null; } finally { tableGate.Release(); } }   // 0.13.134: what the service keeps of the table follows its own write
             if (job.Kind == "channel" && (plan.Gone.Count > 0 || plan.Returned.Count > 0)) await SourceTable.MarkUploadsAsync(table, id, plan.Gone, plan.Returned, at, ct);
             Log.Info($"download service: {id} {plan.Source["lastResult"]}; {added} sample(s) added, {ops} table request(s) for the changes");
         }
@@ -449,8 +455,11 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
     /// <summary>The walk reads the table whenever one is attached.</summary>
     IMediaTable? WalkTable => walk && store != null ? MediaTables.For(store) : null;
     Dictionary<string, System.Text.Json.Nodes.JsonObject>? srcConfig;                         // source id -> its settings as its row holds them; null: the rows were not read yet
-    readonly Dictionary<string, string?> srcLastFull = new(StringComparer.Ordinal);           // source id -> its row's last full listing
-    readonly Dictionary<string, IReadOnlyCollection<SourceTable.Known>> memberCache = new(StringComparer.Ordinal);   // the member rows read so far; a source's are dropped when a listing of it is folded
+    readonly System.Collections.Concurrent.ConcurrentDictionary<string, string?> srcLastFull = new(StringComparer.Ordinal);           // source id -> its row's last full listing
+    readonly System.Collections.Concurrent.ConcurrentDictionary<string, IReadOnlyCollection<SourceTable.Known>> memberCache = new(StringComparer.Ordinal);   // the member rows read so far; a source's are dropped when a listing of it is folded
+    /// <summary>0.13.136: nodes ask for work at the same moment and the service's own pass runs beside them. The settings map and the ordered list are read and changed only under this gate
+    /// (on 2026-12-02 a pass failed with "Collection was modified" while a request rebuilt the order from a map another one was writing).</summary>
+    readonly SemaphoreSlim tableGate = new(1, 1);
     List<TableWalk.Src>? srcOrdered; TableWalk.Window? tableWindow; bool sourceRowsFailed;
     /// <summary>How many sources' member rows one hand-out may read from the table (one query each, a page per 1,000 rows): the rest of the window comes with the next asks.</summary>
     public const int MemberReadsPerPass = 4;
@@ -462,6 +471,11 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
     /// in batches of 100. The settings are still changed through the queue's source entry (the commands, the phone); this carries them over within one pass.
     /// </summary>
     async Task SyncSourceRowsAsync(IMediaTable table, CancellationToken ct)
+    {
+        await tableGate.WaitAsync(ct);
+        try { await SyncSourceRowsCoreAsync(table, ct); } finally { tableGate.Release(); }
+    }
+    async Task SyncSourceRowsCoreAsync(IMediaTable table, CancellationToken ct)
     {
         if (srcConfig == null)
         {
@@ -485,7 +499,9 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
     /// <summary>The next uploads of the walk from the table (TableWalk.NextAsync) against what the queues know.</summary>
     async Task<TableWalk.Window> TableWindowAsync(IMediaTable table, string now, CancellationToken ct)
     {
-        srcOrdered ??= TableWalk.Order(srcConfig!.Select(kv => TableWalk.SrcOf(kv.Key, kv.Value, srcLastFull.GetValueOrDefault(kv.Key))));
+        List<TableWalk.Src> ordered;
+        await tableGate.WaitAsync(ct);
+        try { ordered = srcOrdered ??= TableWalk.Order(srcConfig!.Select(kv => TableWalk.SrcOf(kv.Key, kv.Value, srcLastFull.GetValueOrDefault(kv.Key)))); } finally { tableGate.Release(); }
         var onWork = work.Read(w => w.Subjects.Values.Where(s => s.Entries.ContainsKey("sample")).Select(s => s.Id).ToHashSet(StringComparer.Ordinal));
         // a never-listed source the walk can wait for: its listing has not failed for good and was not tried in the last day (one that was asked for already still counts: the walk waits for it)
         var notSince = Protocol.Utc(Clock() - SourceWalk.ListAgain);
@@ -497,7 +513,7 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
             return full.Read(st => st.Get(id) is not { } s ? TableWalk.State.New
                 : s.ClaimBy == null && s.Entries.Count == 1 && s.Entries.GetValueOrDefault("sample") is { State: "pending", Hold: null } sm && Ready(sm, now) ? TableWalk.State.Waiting : TableWalk.State.Started);
         }
-        return await TableWalk.NextAsync(srcOrdered, async s => memberCache.TryGetValue(s.Id, out var m) ? (m, false) : (memberCache[s.Id] = (await SourceTable.ReadMembersAsync(table, s.Id, ct)).Values, true),
+        return await TableWalk.NextAsync(ordered, async s => memberCache.TryGetValue(s.Id, out var m) ? (m, false) : (memberCache[s.Id] = (await SourceTable.ReadMembersAsync(table, s.Id, ct)).Values, true),
             StateOf, now, SourceWalk.Window, MemberReadsPerPass, SourceWalk.ListingsAhead, s => listable.Contains(s.Id));
     }
 
