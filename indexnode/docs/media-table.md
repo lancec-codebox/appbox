@@ -76,6 +76,10 @@ service reads this partition once (pages of 1000), compares in memory, and write
 Rules (owner, 2026-11-30): only a FULL listing can mark a member missing; a listing with fewer than 80% of the members now present is suspect (`shortListing`): nothing is marked missing from it; a result from a node older than 0.13.117
 (the new videos only) adds members and never marks one missing. Leaving a playlist is not a takedown; a member gone from a channel source also sets `goneAt` and `goneFrom` on its `upload` row (when it exists).
 
+## `stats-yyyyMM` rows (0.13.126)
+
+One row per quarter hour (row key: the quarter's UTC start, `yyyy-MM-ddTHH:mm:ssZ`), written by the download service with one Insert Or Merge (`QueueStats.RecordAsync`), read by `GET /v1/stats` for the phone's graph. Flat integers only: `at` and the counts named in `QueueStats.Keys` (`unclassified`, `sampleWaiting`, `sampling`, `checkWaiting`, `downloadReady`, `downloading`, `heldAi`, `downloaded`, `duplicates`, `rejected`, `halted`, `failed`, `processWaiting`, `processing`, `processed`, `processHeldAi`, `describeWaiting`, `actorsWaiting`, `processFailed`, `sources`, `sourcesTrusted`, `sourcesHalted`, `listingsDue`). About 2,900 rows a month.
+
 ## `source` rows (0.13.117)
 
 One merge per full listing (the import writes `kind`, `name`, `present` and `lastResult`; a row that already has `lastFullAt` keeps its counts). `sources list` shows `present`, `added` and `gone`.

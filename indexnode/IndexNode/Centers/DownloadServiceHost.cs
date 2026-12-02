@@ -36,6 +36,7 @@ public static class DownloadServiceHost
                     else await store.RenewLeaseAsync(name, lease, ct);
                     if (!loaded) { await full.LoadAsync(ct); await work.LoadAsync(ct); await proc.LoadAsync(ct); loaded = true; }
                     var pass = await svc.RunOnceAsync(ct);
+                    await svc.RecordStatsAsync(ct);   // 0.13.126: once per quarter hour, the counts for the phone's graph
                     await control.RefreshIfAnnouncedAsync(work.Read(st => st.ControlETag), ct);   // the pass polled the work queue: a control change announced there is read now
                     if (pass.Cleared > 0 && work.Blocks >= 200) await svc.RollOverWorkAsync(ct);   // the snapshot then holds only the live items
                     if (pass.FoldedBack + pass.Checked + pass.Entered + pass.ToppedUp + pass.Cleared > 0) Log.Info($"download service: folded back {pass.FoldedBack}, checked {pass.Checked}, entered {pass.Entered}, topped up {pass.ToppedUp}, cleared {pass.Cleared}");

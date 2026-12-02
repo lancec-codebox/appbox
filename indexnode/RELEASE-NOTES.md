@@ -1,3 +1,8 @@
+## 0.13.126
+
+- **The pipeline's counts for the phone** (owner 2026-12-01: "see the counts of the particular stages in the mobile app ... in a tabular form and also in a graph form over time"). `GET /v1/stats?hours=N` (the serve token) answers the counts now, every upload counted once by where it stands (not classified, waiting for a sample, being sampled, waiting for the check, ready to download, downloading, held as AI, downloaded, duplicates, turned down, halted, failed; waiting for processing, being processed, processed, held at processing, waiting for describe / actors, processing failed; sources, trusted, halted, listings due), and one stored row per quarter hour of the last N hours. The download service writes that row to the media table (partition `stats-yyyyMM`, one Insert Or Merge a quarter hour; `docs/media-table.md`). Counting reads no store: both queues are in the service's memory.
+- The Android page 0.1.10.0 (no APK) shows them on the Status tab and moves the old Activity tab's log to the bottom of Status.
+
 ## 0.13.125
 
 - **"Update members" from the phone** (owner 2026-12-01): `POST /v1/sources/<id>` also takes `listNow: true`: the source's listing is due now, ahead of everything (priority 500, as `sources refresh <id>`); the next node that lists takes it and the service folds what it saw into the member rows. A halted source is refused. The Android page 0.1.9.1 has the button; after asking, it starts the phone's own run, which lists through Medusa unless a downloader took the listing first.

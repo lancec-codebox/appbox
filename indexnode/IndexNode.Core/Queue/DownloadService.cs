@@ -413,6 +413,22 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
         return added;
     }
 
+    // ---------------------------------------------------------------- 0.13.126: the pipeline's counts for the phone (see QueueStats)
+    string? statsKey;
+    /// <summary>The counts now. Both queues are polled first (ranged reads of their logs' tails).</summary>
+    public async Task<SortedDictionary<string, int>> StatsAsync(CancellationToken ct) { await full.PollAsync(ct); await processing.PollAsync(ct); return QueueStats.Count(full, processing, full.NowUtc()); }
+    /// <summary>Once per quarter hour (and at the first pass after a start): the counts go into the media table for the graph. A failure is logged and tried again at the next pass.</summary>
+    public async Task RecordStatsAsync(CancellationToken ct)
+    {
+        if (store == null || MediaTables.For(store) is not { } table) return;
+        var now = DateTimeOffset.Parse(full.NowUtc(), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal); var key = QueueStats.RowKey(now);
+        if (key == statsKey) return;
+        try { await QueueStats.RecordAsync(table, await StatsAsync(ct), now, ct); statsKey = key; }
+        catch (Exception e) when (e is not OperationCanceledException) { Log.Info("stats: the counts were not recorded: " + Redact.Sas(e.Message).Split('\n')[0]); }
+    }
+    public async Task<List<System.Text.Json.Nodes.JsonObject>> StatsHistoryAsync(int hours, CancellationToken ct) =>
+        store == null ? [] : await QueueStats.HistoryAsync(MediaTables.For(store), DateTimeOffset.Parse(full.NowUtc(), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal), hours, ct);
+
     // ---------------------------------------------------------------- 0.13.124: the owner's hand on a source (the phone's Sources tab)
     async Task<List<string>?> MembersAsync(string id, CancellationToken ct)
     {

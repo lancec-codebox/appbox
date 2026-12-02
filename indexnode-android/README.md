@@ -21,6 +21,11 @@ Debug signing: `keytool -genkeypair -keystore debug.keystore -storepass android 
 
 ## Release notes
 
+### Page 0.1.10.0 (no APK; needs IndexNode 0.13.126 on the service)
+- **A Pipeline card on the Status tab** (owner, 2026-12-01): a one-line summary, the counts of every stage as a table in three groups (Downloads, Processing, Sources) with each count's change over the chosen window beside it, and a graph of one count over time (24 hours, 3 days or 7 days; tap a row of the table to draw that count; touch the graph for a reading). From `GET /v1/stats`; reloads every minute while the tab is open.
+- **Status and Activity are one tab**: the log, its filter and Share / Clear are at the bottom of Status; the Activity tab is gone (an old `#activity` link opens Status).
+- Seen in a browser at phone width against canned answers (dark theme), and the script run outside a browser; not verified on a phone.
+
 ### Page 0.1.9.2 (no APK; needs IndexNode 0.13.125 on the service)
 - The one button of 0.1.9.1 is two (owner, 2026-12-01: "queue a list job even if it doesn't go to the phone"): **Queue a listing** only makes the source's listing due now, for whichever node lists next (a downloader on a runner, or this phone at its next run); **List on this phone** also starts this phone's run, which lists through Medusa. Not verified on a phone.
 

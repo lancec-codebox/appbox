@@ -2,7 +2,7 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <!-- The page has its own version: CI publishes it on the rolling release when this number is new, and the app loads the newest page that is newer than the one inside it.
      Raise ui-version with every change to this file; ui-min-host is the oldest app whose bridge this page needs. -->
-<meta name="ui-version" content="0.1.9.2"><meta name="ui-min-host" content="0.1.8">
+<meta name="ui-version" content="0.1.10.0"><meta name="ui-min-host" content="0.1.8">
 <title>IndexNode</title>
 <style>
  :root{--bg:#f4f5f7;--card:#fff;--ink:#16181d;--mute:#5d6470;--line:#dfe2e8;--accent:#1f5fbf;--accent-ink:#fff;--ok:#1a7f43;--bad:#b3261e;--warn:#9a5b00;--chip:#e7eaf0;--log-bg:#11141a;--log-ink:#d5d9e0}
@@ -61,6 +61,9 @@
  .seg{display:flex;gap:6px;flex-wrap:wrap} .seg button.b{min-height:36px;padding:6px 12px;font-weight:600} .seg button.b.on{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
  .rvb{display:flex;gap:8px;align-items:center;padding:0 12px 10px} .rvb button.b{flex:1;min-height:44px} .rvb button.real{border-color:var(--ok);color:var(--ok)} .rvb button.ai{border-color:var(--bad);color:var(--bad)}
  .rvb .chip{flex:0 0 auto} .rvc .msg{padding:0 12px 8px;margin:0}
+ /* pipeline (page 0.1.10) */
+ .plrow{cursor:pointer} .plrow.on .k{color:var(--accent);font-weight:700} .plrow .d{color:var(--mute);font-size:12px;margin-left:6px} .plg{font-size:12px;letter-spacing:.05em;text-transform:uppercase;color:var(--mute);padding:10px 12px 2px;border-top:1px solid var(--line)}
+ #plchart svg{display:block;width:100%;height:auto;touch-action:pan-y} #plchart .ax{fill:var(--mute);font-size:10px} #plchart .gl{stroke:var(--line);stroke-width:1} #plchart .ln{fill:none;stroke:var(--accent);stroke-width:2;stroke-linejoin:round;stroke-linecap:round} #plchart .dot{fill:var(--accent);stroke:var(--card);stroke-width:2}
  /* sources (page 0.1.9) */
  .src .rvb{flex-wrap:wrap} .src .rvb input.pri{flex:0 0 76px;min-height:44px;text-align:center} .src .rvb button.b{flex:1 1 auto} .src .msg{padding:0 12px 8px;margin:0} .src .counts{padding:0 12px 6px;font-size:13px}
 </style></head><body>
@@ -77,9 +80,21 @@
   <div class="btns"><button class="b p" id="run">Run now</button><button class="b" id="stop">Stop</button></div>
   <div class="msg" id="runmsg"></div>
  </div></div>
+ <div class="card" id="plcard"><h2>Pipeline</h2><div class="pad">
+  <div id="plsum" style="color:var(--mute)">Loading the counts…</div>
+  <div class="seg" style="margin-top:8px"><button class="b on" data-h="24">24 hours</button><button class="b" data-h="72">3 days</button><button class="b" data-h="168">7 days</button><button class="b" id="plload">Refresh</button></div>
+  <div id="pltitle" style="margin-top:10px;font-weight:600"></div>
+  <div id="plchart"></div>
+  <div id="plpoint" style="color:var(--mute);font-size:12px;min-height:16px"></div>
+  <div class="msg" id="plmsg"></div></div>
+  <div id="pltable"></div></div>
  <div class="card"><h2>Ready to run</h2><div id="checks"></div></div>
  <div class="card"><h2>Last run</h2><div id="last"></div></div>
  <div class="card"><h2>This phone</h2><div id="phone"></div></div>
+ <!-- 0.1.10: the log of the old Activity tab (owner 2026-12-01: "it could just go at the bottom of the status page") -->
+ <div class="card"><h2>Log</h2><div class="pad" style="padding-bottom:8px"><input type="search" id="logq" placeholder="Filter the log (for example: failed, download, plugin)"></div>
+  <pre id="log"></pre>
+  <div class="pad"><div class="btns" style="margin-top:8px"><button class="b" id="share">Share</button><button class="b" id="clear">Clear</button></div><div class="msg" id="logmsg"></div></div></div>
 </div>
 <!-- ============ Search (0.1.6) ============ -->
 <div class="tab" id="t-search">
@@ -112,11 +127,6 @@
   <div class="msg" id="srmsg"></div></div></div>
  <div id="srlist"></div>
  <div class="pad"><button class="b" id="srmore" style="display:none;width:100%">Show more</button></div>
-</div>
-<div class="tab" id="t-activity">
- <div class="card"><h2>Log</h2><div class="pad" style="padding-bottom:8px"><input type="search" id="logq" placeholder="Filter the log (for example: failed, download, plugin)"></div>
-  <pre id="log"></pre>
-  <div class="pad"><div class="btns" style="margin-top:8px"><button class="b" id="share">Share</button><button class="b" id="clear">Clear</button></div><div class="msg" id="logmsg"></div></div></div>
 </div>
 <!-- ============ Setup ============ -->
 <div class="tab" id="t-setup">
@@ -165,7 +175,7 @@
 </div>
 </main>
 <nav>
- <button data-t="status" class="on">Status</button><button data-t="search">Search</button><button data-t="review">Review</button><button data-t="sources">Sources</button><button data-t="activity">Activity</button><button data-t="setup">Setup<span class="dot" id="setupdot" style="display:none"></span></button><button data-t="settings">Settings<span class="dot" id="setdot" style="display:none"></span></button>
+ <button data-t="status" class="on">Status</button><button data-t="search">Search</button><button data-t="review">Review</button><button data-t="sources">Sources</button><button data-t="setup">Setup<span class="dot" id="setupdot" style="display:none"></span></button><button data-t="settings">Settings<span class="dot" id="setdot" style="display:none"></span></button>
 </nav>
 <script>
 const $=id=>document.getElementById(id); let n=0; const pend={};
@@ -179,9 +189,9 @@ const mb=b=>b>0?(b/1048576).toFixed(0)+' MB':'';
 
 // ---- tabs ----
 let tab='status';
-function show(t){tab=t;for(const b of document.querySelectorAll('nav button'))b.classList.toggle('on',b.dataset.t===t);for(const d of document.querySelectorAll('.tab'))d.classList.toggle('on',d.id==='t-'+t);if(location.hash!=='#'+t)location.hash=t;if(t==='activity')log();if(t==='settings')diag();if(t==='review')rvOpen();if(t==='sources')srOpen();}
+function show(t){tab=t;for(const b of document.querySelectorAll('nav button'))b.classList.toggle('on',b.dataset.t===t);for(const d of document.querySelectorAll('.tab'))d.classList.toggle('on',d.id==='t-'+t);if(location.hash!=='#'+t)location.hash=t;if(t==='status'){log();plOpen();}if(t==='settings')diag();if(t==='review')rvOpen();if(t==='sources')srOpen();}
 for(const b of document.querySelectorAll('nav button'))b.onclick=()=>show(b.dataset.t);
-window.onhashchange=()=>{const t=location.hash.slice(1);if(['status','search','review','sources','activity','setup','settings'].includes(t)&&t!==tab)show(t);};
+window.onhashchange=()=>{let t=location.hash.slice(1);if(t==='activity')t='status';if(['status','search','review','sources','setup','settings'].includes(t)&&t!==tab)show(t);};
 
 // ---- state ----
 let S=null, loaded=false, dirty=false;
@@ -291,6 +301,38 @@ async function actor(id,box){box.innerHTML='<div class="empty">Loading '+esc(id)
  }catch(e){box.innerHTML='<div class="empty bad">'+esc(e.message)+'</div>';}}
 $('findactors').onclick=()=>work('findactors','Looking at the faces…',async live=>{const a=await svc({op:'actors',image:pic.b64});if(!live())return;$('results').innerHTML='<div class="card"><h2>Faces in the picture</h2>'+faces(a,'fa')+'</div>';wire($('results'));});
 
+// ---- pipeline (page 0.1.10; needs IndexNode 0.13.126 on the service): the counts of every stage, and one of them over time ----
+// GET /v1/stats?hours=N: the counts now and one stored row per quarter hour. Tap a row of the table to draw that count.
+let PL=null, plHours=24, plKey='downloaded', plLoading=false, plAt=0;
+const PLN={unclassified:'Not classified yet',sampleWaiting:'Waiting for a sample',sampling:'Being sampled',checkWaiting:'Waiting for the check',downloadReady:'Ready to download',downloading:'Downloading',heldAi:'Held as AI',downloaded:'Downloaded',duplicates:'Duplicates',rejected:'Turned down by classify',halted:'Halted with their source',failed:'Failed',
+ processWaiting:'Waiting for processing',processing:'Being processed',processed:'Processed',processHeldAi:'Held as AI at processing',describeWaiting:'Waiting for the describe step',actorsWaiting:'Waiting for the actors step',processFailed:'Processing failed',sources:'Sources',sourcesTrusted:'Trusted',sourcesHalted:'Halted',listingsDue:'Listings due'};
+const PLG=[['Downloads',['unclassified','sampleWaiting','sampling','checkWaiting','downloadReady','downloading','heldAi','downloaded','duplicates','rejected','halted','failed']],['Processing',['processWaiting','processing','processed','processHeldAi','describeWaiting','actorsWaiting','processFailed']],['Sources',['sources','sourcesTrusted','sourcesHalted','listingsDue']]];
+const plNum=n=>n==null?'–':Number(n).toLocaleString();
+const plWhen=t=>new Date(t).toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
+const plSeries=k=>((PL&&PL.history)||[]).filter(r=>r[k]!=null).map(r=>[Date.parse(r.t),r[k]]).concat(PL&&PL.counts&&PL.counts[k]!=null?[[Date.parse(PL.at),PL.counts[k]]]:[]);
+function plChart(){const pts=plSeries(plKey), W=320, H=130, L=44, R=8, T=8, B=20; $('pltitle').textContent=(PLN[plKey]||plKey)+', last '+(plHours>=48?(plHours/24)+' days':plHours+' hours'); $('plpoint').textContent='';
+ if(pts.length<2){$('plchart').innerHTML='<div class="empty" style="padding:14px 0">'+(pts.length?'Only one reading so far: the graph fills in as the service records one every 15 minutes.':'No readings yet.')+'</div>';return;}
+ let lo=Math.min(...pts.map(p=>p[1])), hi=Math.max(...pts.map(p=>p[1])); if(hi===lo){hi=lo+1;lo=Math.max(0,lo-1);} const t0=pts[0][0], t1=pts[pts.length-1][0];
+ const x=t=>L+(W-L-R)*(t1===t0?1:(t-t0)/(t1-t0)), y=v=>T+(H-T-B)*(1-(v-lo)/(hi-lo));
+ const d=pts.map((p,i)=>(i?'L':'M')+x(p[0]).toFixed(1)+' '+y(p[1]).toFixed(1)).join(' '), last=pts[pts.length-1];
+ $('plchart').innerHTML='<svg viewBox="0 0 '+W+' '+H+'" role="img" aria-label="'+esc(PLN[plKey]||plKey)+' over time"><line class="gl" x1="'+L+'" y1="'+y(hi)+'" x2="'+(W-R)+'" y2="'+y(hi)+'"/><line class="gl" x1="'+L+'" y1="'+y(lo)+'" x2="'+(W-R)+'" y2="'+y(lo)+'"/>'
+  +'<text class="ax" x="'+(L-4)+'" y="'+(y(hi)+3)+'" text-anchor="end">'+plNum(hi)+'</text><text class="ax" x="'+(L-4)+'" y="'+(y(lo)+3)+'" text-anchor="end">'+plNum(lo)+'</text>'
+  +'<text class="ax" x="'+L+'" y="'+(H-5)+'">'+esc(plWhen(t0))+'</text><text class="ax" x="'+(W-R)+'" y="'+(H-5)+'" text-anchor="end">now</text>'
+  +'<path class="ln" d="'+d+'"/><circle class="dot" id="pldot" r="4" cx="'+x(last[0]).toFixed(1)+'" cy="'+y(last[1]).toFixed(1)+'"/></svg>';
+ const svg=$('plchart').querySelector('svg'); const pick=ev=>{const b=svg.getBoundingClientRect(), px=((ev.touches?ev.touches[0].clientX:ev.clientX)-b.left)/b.width*W; let best=pts[0];for(const p of pts)if(Math.abs(x(p[0])-px)<Math.abs(x(best[0])-px))best=p;
+  const dot=$('pldot');dot.setAttribute('cx',x(best[0]).toFixed(1));dot.setAttribute('cy',y(best[1]).toFixed(1));$('plpoint').textContent=plWhen(best[0])+': '+plNum(best[1]);};
+ svg.addEventListener('pointerdown',pick);svg.addEventListener('pointermove',e=>{if(e.pressure>0||e.pointerType==='mouse')pick(e);});}
+function plDraw(){if(!PL)return;const c=PL.counts||{}, h=PL.history||[], f=h[0]||{};
+ $('plsum').textContent=plNum(c.sampleWaiting)+' waiting for a sample · '+plNum(c.downloadReady)+' ready to download · '+plNum(c.heldAi)+' held as AI · '+plNum(c.processWaiting)+' waiting for processing';
+ $('pltable').innerHTML=PLG.map(g=>'<div class="plg">'+g[0]+'</div>'+g[1].map(k=>{const dlt=f[k]!=null&&c[k]!=null?c[k]-f[k]:null;return '<div class="row plrow'+(k===plKey?' on':'')+'" data-k="'+k+'"><span class="k" style="flex:1">'+esc(PLN[k]||k)+'</span><span class="val" style="text-align:right">'+plNum(c[k])+(dlt?'<span class="d">'+(dlt>0?'+':'−')+plNum(Math.abs(dlt))+'</span>':'')+'</span></div>';}).join('')).join('');
+ plChart();}
+async function plLoad(){if(plLoading)return;plLoading=true;$('plmsg').className='msg';
+ try{PL=await api('GET','/v1/stats?hours='+plHours);plAt=Date.now();$('plmsg').textContent='';plDraw();}catch(e){$('plmsg').className='msg bad';$('plmsg').textContent=e.message.replace(/^[A-Za-z]+Exception: /,'');if(!PL)$('plsum').textContent='The counts come from the check server.';}plLoading=false;}
+function plOpen(){if(!PL||Date.now()-plAt>55000)plLoad();}
+$('plload').onclick=plLoad;
+for(const b of document.querySelectorAll('#plcard .seg button[data-h]'))b.onclick=()=>{plHours=+b.dataset.h;for(const o of document.querySelectorAll('#plcard .seg button[data-h]'))o.classList.toggle('on',o===b);plLoad();};
+$('pltable').onclick=e=>{const r=e.target.closest('.plrow');if(!r)return;plKey=r.dataset.k;for(const o of document.querySelectorAll('#pltable .plrow'))o.classList.toggle('on',o===r);plChart();$('plcard').scrollIntoView({block:'start',behavior:'smooth'});};
+
 // ---- sources (page 0.1.9; needs IndexNode 0.13.124 on the service): priority, trusted, halt ----
 // The list and every change go through the service (GET /v1/sources, POST /v1/sources/<id>); nothing is decided on the phone.
 let SR=null, srMode='all', srShown=0, srLoading=false; const SRPAGE=30;
@@ -376,6 +418,6 @@ async function copyText(t){try{await navigator.clipboard.writeText(t);return tru
 act('copyd',async()=>{await diag();return (await copyText(lastReport))?'Copied ('+lastReport.length+' characters; no storage key or token in it)':'Copy failed: use Share on the Activity tab';},'diagmsg');
 act('cleard',async()=>{await call('clearDiagnostics');await diag();return 'Cleared';},'diagmsg');
 
-const first=location.hash.slice(1); if(['search','review','sources','activity','setup','settings'].includes(first))show(first);
-refresh(); setInterval(()=>{refresh();if(tab==='activity')log();},3000); setInterval(()=>{if(tab==='settings')diag();},6000);
+const first=location.hash.slice(1); if(['search','review','sources','setup','settings'].includes(first))show(first); else{log();plOpen();}
+refresh(); setInterval(()=>{refresh();if(tab==='status')log();},3000); setInterval(()=>{if(tab==='status')plOpen();},60000); setInterval(()=>{if(tab==='settings')diag();},6000);
 </script></body></html>

@@ -1,0 +1,97 @@
+using System.Text.Json.Nodes;
+
+namespace IndexNode;
+
+/// <summary>
+/// 0.13.126 the pipeline's counts for the phone (owner, 2026-12-01: "see the counts of the particular stages in the mobile app ... in a tabular form and also in a graph form over time").
+/// <see cref="Count"/> counts every upload once, by where it stands now, from the two queues the download service already holds in memory (no store read).
+/// <see cref="RecordAsync"/> keeps one row of those counts per quarter hour in the media table (partition <c>stats-yyyyMM</c>, row key the UTC time), which <see cref="HistoryAsync"/> reads back for the graph.
+/// </summary>
+public static class QueueStats
+{
+    /// <summary>The counts, in the order the page shows them. Download side first (an upload is in exactly one of them), then processing, then sources.</summary>
+    public static readonly string[] Keys =
+    [
+        "unclassified", "sampleWaiting", "sampling", "checkWaiting", "downloadReady", "downloading", "heldAi", "downloaded", "duplicates", "rejected", "halted", "failed",
+        "processWaiting", "processing", "processed", "processHeldAi", "describeWaiting", "actorsWaiting", "processFailed",
+        "sources", "sourcesTrusted", "sourcesHalted", "listingsDue",
+    ];
+    public const string PartitionPrefix = "stats-";
+    public static string Partition(DateTimeOffset t) => PartitionPrefix + t.UtcDateTime.ToString("yyyyMM");
+    /// <summary>The quarter hour a time belongs to: one row per quarter, so a second writer or a restart merges into the same row.</summary>
+    public static string RowKey(DateTimeOffset t) { var u = t.UtcDateTime; return new DateTime(u.Year, u.Month, u.Day, u.Hour, u.Minute / 15 * 15, 0, DateTimeKind.Utc).ToString("yyyy-MM-ddTHH:mm:ssZ"); }
+
+    public static SortedDictionary<string, int> Count(JobQueue full, JobQueue processing, string nowUtc)
+    {
+        var c = new SortedDictionary<string, int>(StringComparer.Ordinal); foreach (var k in Keys) c[k] = 0;
+        full.Read(st =>
+        {
+            foreach (var s in st.Subjects.Values)
+            {
+                if (s.Entries.TryGetValue("refresh", out var r))
+                {
+                    c["sources"]++; if (r.Job?.Trusted == true) c["sourcesTrusted"]++;
+                    if (r.State == "failed" && (r.LastError?.StartsWith("source halted: ", StringComparison.Ordinal) ?? false)) c["sourcesHalted"]++;
+                    else if (r.State == "pending" && r.Due.Length > 0 && string.CompareOrdinal(r.Due, nowUtc) <= 0) c["listingsDue"]++;
+                    continue;
+                }
+                var open = s.Entries.Values.Where(e => !e.Final && e.Stage is "sample" or "check" or "download").ToList();
+                if (open.Count > 0)
+                {
+                    bool claimed = s.ClaimBy != null;
+                    if (open.Any(e => e.State == Tags.Unclassified)) c["unclassified"]++;
+                    else if (open.Any(e => e.Hold == "ai")) c["heldAi"]++;
+                    else if (open.Any(e => e.Stage == "download")) c[claimed ? "downloading" : "downloadReady"]++;
+                    else if (open.Any(e => e.Stage == "check")) c["checkWaiting"]++;
+                    else c[claimed ? "sampling" : "sampleWaiting"]++;
+                    continue;
+                }
+                if (!s.Entries.TryGetValue("download", out var d)) { if (s.Entries.Values.Any(e => e.State == "duplicate")) c["duplicates"]++; else if (s.Entries.Values.Any(e => e.State == "failed")) c["failed"]++; continue; }
+                if (d.State == "done") c["downloaded"]++;
+                else if (d.State == "duplicate" || s.Entries.Values.Any(e => e.State == "duplicate")) c["duplicates"]++;
+                else if (d.LastError?.StartsWith("classify: ", StringComparison.Ordinal) ?? false) c["rejected"]++;
+                else if (d.LastError?.StartsWith("source halted: ", StringComparison.Ordinal) ?? false) c["halted"]++;
+                else c["failed"]++;
+            }
+            return 0;
+        });
+        processing.Read(st =>
+        {
+            foreach (var s in st.Subjects.Values)
+            {
+                if (!s.Entries.TryGetValue("process", out var p)) { if (s.Entries.TryGetValue("describe", out var d0) && !d0.Final) c["describeWaiting"]++; continue; }
+                if (p.State == "done") c["processed"]++;
+                else if (p.Final) c["processFailed"]++;
+                else if (p.Hold == "ai") c["processHeldAi"]++;
+                else c[s.ClaimBy != null ? "processing" : "processWaiting"]++;
+                if (s.Entries.TryGetValue("describe", out var d) && !d.Final) c["describeWaiting"]++;
+                if (s.Entries.TryGetValue("actors", out var a) && !a.Final && a.Hold == null) c["actorsWaiting"]++;
+            }
+            return 0;
+        });
+        return c;
+    }
+
+    /// <summary>Writes the counts as the row of this quarter hour (Insert Or Merge: no read). Null table: nothing.</summary>
+    public static async Task RecordAsync(IMediaTable? table, IReadOnlyDictionary<string, int> counts, DateTimeOffset now, CancellationToken ct)
+    {
+        if (table == null) return;
+        var props = new JsonObject { ["at"] = now.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ") }; foreach (var kv in counts) props[kv.Key] = kv.Value;
+        await table.InsertOrMergeAsync(Partition(now), RowKey(now), props, ct);
+    }
+
+    /// <summary>The rows of the last <paramref name="hours"/> hours, oldest first (at most two partitions: this month's and last month's).</summary>
+    public static async Task<List<JsonObject>> HistoryAsync(IMediaTable? table, DateTimeOffset now, int hours, CancellationToken ct)
+    {
+        var res = new List<JsonObject>(); if (table == null) return res;
+        hours = Math.Clamp(hours, 1, 24 * 31); var from = now.AddHours(-hours); string lo = RowKey(from);
+        foreach (var part in new[] { Partition(from), Partition(now) }.Distinct())
+            foreach (var r in await table.QueryAsync($"PartitionKey eq '{part}' and RowKey ge '{lo}'", null, ct))
+            {
+                var o = new JsonObject { ["t"] = r.RowKey };
+                foreach (var k in Keys) if (r.Num(k) is { } v) o[k] = (int)v;
+                res.Add(o);
+            }
+        return res.OrderBy(o => (string)o["t"]!, StringComparer.Ordinal).ToList();
+    }
+}

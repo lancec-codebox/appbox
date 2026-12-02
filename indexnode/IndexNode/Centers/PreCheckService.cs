@@ -294,6 +294,19 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
             catch (OperationCanceledException) { return Results.StatusCode(499); }
             catch (Exception e) { Interlocked.Increment(ref failures); Log.Info("serve: request failed: " + Redact.Sas(e.ToString())); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 500); }
         });
+        // 0.13.126 (owner 2026-12-01: the stage counts in the phone app, as a table and as a graph over time): the counts now, and one row per quarter hour of the last N hours. The serve token only.
+        app.MapGet("/v1/stats", async (HttpContext c) =>
+        {
+            if (!TokenOk(c)) return Results.Json(new { error = "unauthorized" }, statusCode: 401);
+            if (Downloads == null) return Results.Json(new { error = "this serve does not run the download service" }, statusCode: 404);
+            try
+            {
+                int hours = int.TryParse(c.Request.Query["hours"], out var h) ? h : 48;
+                var counts = await Downloads.StatsAsync(c.RequestAborted); var hist = hours > 0 ? await Downloads.StatsHistoryAsync(hours, c.RequestAborted) : [];
+                return Results.Json(new JsonObject { ["at"] = Protocol.NowUtc(), ["order"] = new JsonArray(QueueStats.Keys.Select(k => (JsonNode?)JsonValue.Create(k)).ToArray()), ["counts"] = new JsonObject(counts.Select(kv => new KeyValuePair<string, JsonNode?>(kv.Key, JsonValue.Create(kv.Value)))), ["hours"] = hours, ["history"] = new JsonArray(hist.Select(o => (JsonNode?)o).ToArray()) });
+            }
+            catch (Exception e) { Interlocked.Increment(ref failures); Log.Info("serve: stats failed: " + Redact.Sas(e.ToString())); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 500); }
+        });
         // 0.13.124 (owner 2026-12-01: managing sources from the phone): the sources with what waits for each, and one change request (priority, trusted, halt / resume). The serve token only.
         app.MapGet("/v1/sources", async (HttpContext c) =>
         {
