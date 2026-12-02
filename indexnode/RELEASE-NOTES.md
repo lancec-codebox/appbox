@@ -1,3 +1,7 @@
+## 0.13.127
+
+- **Fix: the phone's source list said "never listed" for a source that had just been listed** (owner 2026-12-02, pl-PLGLAUWiHi0zo: queued 07:37Z, listed 07:43Z, 25 members written, still shown as not listed). Since 0.13.117 a listing's outcome goes to the source's row in the media table, not to the queue job the list read. `GET /v1/sources` now takes the last listing's time, the member count and its one-line result from the table (one query of the `source` partition), and says `listingQueued` while a listing asked for by hand waits for a node; its priority of 500 is no longer shown as the source's priority.
+
 ## 0.13.126
 
 - **The pipeline's counts for the phone** (owner 2026-12-01: "see the counts of the particular stages in the mobile app ... in a tabular form and also in a graph form over time"). `GET /v1/stats?hours=N` (the serve token) answers the counts now, every upload counted once by where it stands (not classified, waiting for a sample, being sampled, waiting for the check, ready to download, downloading, held as AI, downloaded, duplicates, turned down, halted, failed; waiting for processing, being processed, processed, held at processing, waiting for describe / actors, processing failed; sources, trusted, halted, listings due), and one stored row per quarter hour of the last N hours. The download service writes that row to the media table (partition `stats-yyyyMM`, one Insert Or Merge a quarter hour; `docs/media-table.md`). Counting reads no store: both queues are in the service's memory.

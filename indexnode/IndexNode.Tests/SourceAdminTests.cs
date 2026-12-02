@@ -87,6 +87,18 @@ public class SourceAdminTests
     }
 
     [Fact]
+    public async Task The_list_takes_a_listings_outcome_from_the_table_and_says_when_a_listing_is_queued()
+    {
+        var q = await QueueAsync(); var t = new FakeMediaTable();
+        await t.InsertOrMergeAsync(SourceTable.SourcePartition, "ch-A", new System.Text.Json.Nodes.JsonObject { ["lastFullAt"] = "2026-12-02T07:44:04Z", ["listed"] = 25, ["present"] = 24, ["lastResult"] = "25 listed: 25 new, 0 missed, 0 gone, 0 back" }, default);
+        var rows = await SourceAdmin.WithListingsAsync(SourceAdmin.List(q), t, default); var a = rows.First(r => r.Id == "ch-A"); var b = rows.First(r => r.Id == "pl-B");
+        Assert.Equal(("2026-12-02T07:44:04Z", 24, "25 listed: 25 new, 0 missed, 0 gone, 0 back"), (a.LastListed, a.Members, a.LastResult)); Assert.Null(b.LastListed); Assert.Null(b.LastResult);
+        Assert.Same(rows, await SourceAdmin.WithListingsAsync(rows, null, default));
+        Assert.False(a.ListingQueued); await SourceAdmin.ListNowAsync(q, "ch-A", default);
+        a = SourceAdmin.List(q).First(r => r.Id == "ch-A"); Assert.True(a.ListingQueued); Assert.Equal(0, a.Priority);   // the 500 of a hand-made listing is not the source's priority
+    }
+
+    [Fact]
     public async Task Priority_goes_to_the_source_and_to_everything_of_it_that_is_waiting()
     {
         var q = await QueueAsync();

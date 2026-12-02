@@ -21,6 +21,11 @@ Debug signing: `keytool -genkeypair -keystore debug.keystore -storepass android 
 
 ## Release notes
 
+### Plugin 0.1.4 and page 0.1.10.1 (no APK; need IndexNode 0.13.127 on the service)
+- **Plugin 0.1.4: the same node code, built on today's IndexNode.Core.** Plugin 0.1.3 was built on 2026-11-28, before 0.13.117: its listing of a source reported only the new videos, so the service folded it as an "older node" (nothing compared, no listing time). 0.1.4 lists a source in full and reports what it saw, like the desktop nodes, so "List on this phone" writes the members and the listing time.
+- **After "Queue a listing" or "List on this phone" the card follows the listing** (owner, 2026-12-02: "it says that it's going to do it but then you don't really see anything else"): every 8 seconds it says whether the listing is still queued or a node has taken it, how long it has been, and for the phone what its run is doing (its job, or why it is not running); when the listing is in, it shows the time and the result. The two actions are buttons on their own row.
+- Sources tab: a source shows the time and the result of its last listing ("25 listed: 25 new, 0 missed, 0 gone, 0 back") and a "Listing queued" chip while a listing asked for by hand waits for a node.
+
 ### Page 0.1.10.0 (no APK; needs IndexNode 0.13.126 on the service)
 - **A Pipeline card on the Status tab** (owner, 2026-12-01): a one-line summary, the counts of every stage as a table in three groups (Downloads, Processing, Sources) with each count's change over the chosen window beside it, and a graph of one count over time (24 hours, 3 days or 7 days; tap a row of the table to draw that count; touch the graph for a reading). From `GET /v1/stats`; reloads every minute while the tab is open.
 - **Status and Activity are one tab**: the log, its filter and Share / Clear are at the bottom of Status; the Activity tab is gone (an old `#activity` link opens Status).

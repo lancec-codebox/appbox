@@ -437,7 +437,7 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
         catch (Exception e) { Log.Info($"sources: {id}: members.json could not be read ({Redact.Sas(e.Message).Split('\n')[0]}); only the uploads whose job records the source are touched"); return null; }
     }
 
-    public async Task<List<SourceAdmin.Row>> SourcesAsync(CancellationToken ct) { await full.PollAsync(ct); return SourceAdmin.List(full); }
+    public async Task<List<SourceAdmin.Row>> SourcesAsync(CancellationToken ct) { await full.PollAsync(ct); return await SourceAdmin.WithListingsAsync(SourceAdmin.List(full), store == null ? null : MediaTables.For(store), ct); }
 
     /// <summary>One change request: any of priority, trusted, halted (true with an optional reason, false = resume). Returns one line per change made, for the page to show.</summary>
     public async Task<List<string>> SetSourceAsync(string id, int? priority, bool? trusted, bool? halted, string? reason, string by, CancellationToken ct, bool listNow = false)

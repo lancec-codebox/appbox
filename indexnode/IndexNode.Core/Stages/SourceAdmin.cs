@@ -14,7 +14,17 @@ public static class SourceAdmin
     /// <summary>The kinds of rejection the rules themselves give: a trusted source's upload turned down for one of these stays turned down.</summary>
     static readonly string[] RuleKinds = ["short", "no length", "unavailable"];
 
-    public sealed record Row(string Id, string? Kind, string? Name, string Url, int Priority, string? Schedule, bool Trusted, bool Halted, string? HaltReason, int? Members, string? LastListed, string? NextListing, int Waiting, int Ready, int HeldAi, int Unclassified);
+    public sealed record Row(string Id, string? Kind, string? Name, string Url, int Priority, string? Schedule, bool Trusted, bool Halted, string? HaltReason, int? Members, string? LastListed, string? NextListing, int Waiting, int Ready, int HeldAi, int Unclassified, string? LastResult = null, bool ListingQueued = false);
+
+    /// <summary>0.13.127: since 0.13.117 a listing's outcome is written to the source's row in the media table (lastFullAt, present, lastResult), not to the queue job, so the list takes it from there:
+    /// one query of the <c>source</c> partition. Without it a source listed an hour ago still read "never listed" on the phone (2026-12-02, pl-PLGLAUWiHi0zo). Null table: the rows as they are.</summary>
+    public static async Task<List<Row>> WithListingsAsync(List<Row> rows, IMediaTable? table, CancellationToken ct)
+    {
+        if (table == null) return rows;
+        var t = (await table.QueryAsync($"PartitionKey eq '{SourceTable.SourcePartition}'", ["lastFullAt", "present", "listed", "lastResult"], ct)).ToDictionary(r => r.RowKey, StringComparer.Ordinal);
+        return rows.Select(r => t.TryGetValue(r.Id, out var x) && !string.IsNullOrEmpty(x.Str("lastFullAt"))
+            ? r with { LastListed = string.CompareOrdinal(x.Str("lastFullAt"), r.LastListed ?? "") > 0 ? x.Str("lastFullAt") : r.LastListed, Members = (int?)(x.Num("present") ?? x.Num("listed")) ?? r.Members, LastResult = x.Str("lastResult") } : r).ToList();
+    }
     public sealed record TrustReport(bool Changed, int Decided, int Candidates, int Reopened, int StillRejected);
 
     public static string UrlOf(JobDescriptor? j, string id) => j?.Url is { Length: > 0 } u ? u : j?.Kind == "playlist" ? $"https://www.youtube.com/playlist?list={j.Id}" : $"https://www.youtube.com/channel/{j?.Id ?? (id.Length > 3 ? id[3..] : id)}";
@@ -46,7 +56,8 @@ public static class SourceAdmin
         {
             var e = s.Entries["refresh"]; var j = e.Job; var c = counts.GetValueOrDefault(s.Id) ?? new int[4];
             bool halted = e.State == "failed" && (e.LastError?.StartsWith("source halted: ", StringComparison.Ordinal) ?? false);
-            return new Row(s.Id, j?.Kind, j?.Name, UrlOf(j, s.Id), j?.Priority ?? e.Priority, j?.Schedule ?? j?.Every, j?.Trusted == true, halted, halted ? e.LastError : null, j?.Members, j?.LastRefresh ?? j?.LastLookup, j?.NextRefresh, c[0], c[1], c[2], c[3]);
+            bool queued = e.State == "pending" && e.Priority == Protocol.RefreshNowPriority;   // a listing asked for by hand (or a new source's first look) that no node has taken yet
+            return new Row(s.Id, j?.Kind, j?.Name, UrlOf(j, s.Id), j?.Priority ?? (queued ? 0 : e.Priority), j?.Schedule ?? j?.Every, j?.Trusted == true, halted, halted ? e.LastError : null, j?.Members, j?.LastRefresh ?? j?.LastLookup, j?.NextRefresh, c[0], c[1], c[2], c[3], null, queued);
         }).OrderByDescending(r => r.Priority).ThenBy(r => r.Name ?? r.Id, StringComparer.OrdinalIgnoreCase).ToList();
     });
 

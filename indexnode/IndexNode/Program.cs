@@ -582,8 +582,8 @@ public static class Commands
                         foreach (var k in QueueStats.Keys) Console.WriteLine($"{cs[k],8}  {k}");
                         return 0;
                     }
-                    var rows = SourceAdmin.List(queue); var only = a.Positional.ElementAtOrDefault(1);
-                    foreach (var r in rows.Where(r => only == null || r.Id == only)) Console.WriteLine($"{r.Id}  priority {r.Priority}  {(r.Trusted ? "trusted  " : "")}{(r.Halted ? "halted  " : "")}{r.Kind}  listed {r.Members?.ToString() ?? "?"}  waiting {r.Waiting}  ready {r.Ready}  held-ai {r.HeldAi}  unclassified {r.Unclassified}  {r.Name}");
+                    var rows = await SourceAdmin.WithListingsAsync(SourceAdmin.List(queue), MediaTables.For(store), default); var only = a.Positional.ElementAtOrDefault(1);
+                    foreach (var r in rows.Where(r => only == null || r.Id == only)) Console.WriteLine($"{r.Id}  priority {r.Priority}  {(r.Trusted ? "trusted  " : "")}{(r.Halted ? "halted  " : "")}{r.Kind}  listed {r.Members?.ToString() ?? "?"}  waiting {r.Waiting}  ready {r.Ready}  held-ai {r.HeldAi}  unclassified {r.Unclassified}  {(r.ListingQueued ? "listing queued  " : "")}last listed {r.LastListed ?? "never"}{(r.LastResult != null ? " (" + r.LastResult + ")" : "")}  {r.Name}");
                     Console.WriteLine($"{rows.Count} source(s): {rows.Count(r => r.Trusted)} trusted, {rows.Count(r => r.Halted)} halted; {rows.Sum(r => r.Waiting)} upload(s) waiting for a sample, {rows.Sum(r => r.Ready)} ready to download");
                     return 0;
                 }
