@@ -175,15 +175,21 @@ public static class SiteCommands
         if (sub == "export")
         {
             var outDir = a.Get("out") ?? throw new ArgumentException("describe export --job <id> --out <folder>");
-            var m = await Entry.ExportAsync(src, video, outDir, ct, async u => (string?)(await VideoOf(u))?["youtube"]?["title"]);
-            Console.WriteLine($"describe export: {outDir}: prompt.md, text.zh.txt ({m["cues"]} lines, {m["textChars"]} characters), {((JsonArray)m["images"]!).Count} picture(s), manifest.json, answer.example.json; the answer goes to {Entry.AnswerFile}");
+            var m = await Entry.ExportAsync(src, video, outDir, ct, async u => (string?)(await VideoOf(u))?["youtube"]?["title"], a.Has("images"));
+            Console.WriteLine($"describe export: {outDir}: prompt.md, text.zh.txt ({m["cues"]} lines, {m["textChars"]} characters), {((JsonArray)m["images"]!).Count} picture(s) (--images to add them), manifest.json, answer.example.json; the answer goes to {Entry.AnswerFile}");
             return 0;
         }
         var from = a.Get("from") ?? throw new ArgumentException("describe ingest --job <id> --from <answer.json> [--write]");
         var answer = JsonNode.Parse(File.ReadAllText(from)) as JsonObject ?? throw new ArgumentException(from + " is not a JSON object");
-        double dur = double.TryParse((string?)video["youtube"]?["durationSeconds"] ?? "", System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var dv) ? dv : 0;
+        double dur = video["youtube"]?["durationSeconds"] is JsonValue dsv ? (dsv.TryGetValue<double>(out var dn) ? dn : double.TryParse(dsv.ToString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var dv) ? dv : 0) : 0;   // a number, or a number written as text
         var clusters = await src.ReadAsync("cast/clusters.json", ct) is { } cb && JsonNode.Parse(cb)?["clusters"] is JsonArray ca ? ca.OfType<JsonObject>().Select(c => (int)c["id"]!).ToList() : null;
         var plan = Entry.Check(answer, id, dur, clusters, Protocol.NowUtc());
+        // the leads' faces from their speaking times: the text track's lines and the main clusters' faces (cast/faces.json); no picture is looked at
+        var track = TextTrack.Merge(DescribeJob.TextCues(await src.ReadAsync("ocr/subs.zh.vtt", ct)), DescribeJob.TextCues(await src.ReadAsync("asr/" + Transcribe.ModelName + ".zh.vtt", ct))).Select(c => new SpeakerFaces.Line(c.Start, c.End)).ToList();
+        var main = await src.ReadAsync("cast/clusters.json", ct) is { } cb2 && JsonNode.Parse(cb2)?["clusters"] is JsonArray ca2 ? ca2.OfType<JsonObject>().Where(c => (bool?)c["main"] == true).Select(c => (int)c["id"]!).ToHashSet() : [];
+        var faces = await src.ReadAsync("cast/faces.json", ct) is { } fb && JsonNode.Parse(fb)?["faces"] is JsonArray fa ? fa.OfType<JsonObject>().Where(f => main.Contains((int?)f["cluster"] ?? -1)).Select(f => new SpeakerFaces.Face((double)f["t"]!, (int)f["cluster"]!)).ToList() : [];
+        Console.WriteLine($"describe ingest: faces from speaking times ({track.Count} lines, {faces.Count} faces of {main.Count} main clusters):");
+        foreach (var line in Entry.ApplyFaces(plan, track, faces)) Console.WriteLine("  " + line);
         Console.WriteLine($"describe ingest: {id}: the upload row gets {plan.Row.Count} entry properties:");
         foreach (var (k, v) in plan.Row) { var t = v?.ToString() ?? ""; Console.WriteLine($"  {k,-17} {(t.Length > 110 ? t[..110] + $"... ({t.Length} characters)" : t)}"); }
         foreach (var (name, bytes) in plan.Blobs) Console.WriteLine($"  blob videos/{id}/{name} ({bytes.Length:N0} bytes)");

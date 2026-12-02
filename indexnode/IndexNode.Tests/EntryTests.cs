@@ -26,12 +26,14 @@ public class EntryTests
         var m = await Entry.ExportAsync(new LocalJob(job, "up1"), video, outDir, default, u => Task.FromResult<string?>(u == "otherUpload1" ? "Another title" : null));
         Assert.Equal(("up1", 2, "entry-1"), ((string)m["upload"]!, (int)m["cues"]!, (string)m["promptVersion"]!));
         Assert.Equal(["[0:00:01] 老大，相亲对象到了", "[1:02:03] 我不嫁"], File.ReadAllLines(Path.Combine(outDir, "text.zh.txt")));
-        Assert.Equal(["images/thumb.jpg", "images/sheet_3.jpg"], ((JsonArray)m["images"]!).Select(x => (string)x!));
-        Assert.True(File.Exists(Path.Combine(outDir, "images", "sheet_3.jpg")));
+        Assert.Empty((JsonArray)m["images"]!); Assert.False(Directory.Exists(Path.Combine(outDir, "images")));   // text only by default (owner: no pictures for the model)
+        var withPics = await Entry.ExportAsync(new LocalJob(job, "up1"), video, outDir + "b", default, null, withImages: true);
+        Assert.Equal(["images/thumb.jpg", "images/sheet_3.jpg"], ((JsonArray)withPics["images"]!).Select(x => (string)x!)); Assert.True(File.Exists(Path.Combine(outDir + "b", "images", "sheet_3.jpg")));
+        Assert.DoesNotContain("sheet_3", File.ReadAllText(Path.Combine(outDir + "b", "prompt.md")));
         var prompt = File.ReadAllText(Path.Combine(outDir, "prompt.md"));
         Assert.Contains("玻璃糖劇場", prompt); Assert.Contains("text.zh.txt", prompt); Assert.Contains("otherUpload1 \"Another title\"", prompt); Assert.Contains("answer.json", prompt); Assert.DoesNotContain("{upload}", prompt);
         var ex = JsonNode.Parse(File.ReadAllText(Path.Combine(outDir, "answer.example.json")))!;
-        Assert.Equal((1, "up1", 3), ((int)ex["v"]!, (string)ex["upload"]!, (int)ex["leads"]![0]!["cluster"]!));
+        Assert.Equal((1, "up1"), ((int)ex["v"]!, (string)ex["upload"]!)); Assert.Null(ex["leads"]![0]!["cluster"]);
     }
 
     static JsonObject Answer() => (JsonObject)JsonNode.Parse("""
@@ -52,6 +54,28 @@ public class EntryTests
         var store = new FakeStore(); var table = new FakeMediaTable();
         Assert.Equal(1, await Entry.WriteAsync(store, new Paths("index/"), table, p, default));
         Assert.Equal("She Walks Away From the Script", (string)table.Props("upload", "up1")!["entryTitle"]!);
+    }
+
+    [Fact]
+    public void A_characters_face_is_the_cluster_on_screen_while_it_speaks_measured_against_how_often_it_is_on_screen_at_all()
+    {
+        // 40 lines of 2 s each; cluster 1 (the female lead) speaks the even lines, cluster 2 the odd ones; cluster 5 (the male lead's face) is on screen in every line: it must not take anyone's face
+        var track = Enumerable.Range(0, 40).Select(i => new SpeakerFaces.Line(i * 10, i * 10 + 2)).ToList();
+        var faces = new List<SpeakerFaces.Face>();
+        for (int i = 0; i < 40; i++) { faces.Add(new(i * 10 + 1, i % 2 == 0 ? 1 : 2)); faces.Add(new(i * 10 + 1, 5)); }
+        var speaks = new Dictionary<string, IReadOnlyList<double>> { ["her"] = Enumerable.Range(0, 10).Select(i => i * 20.0).ToList(), ["him"] = Enumerable.Range(0, 10).Select(i => i * 20.0 + 10.4).ToList(), ["nobody"] = [9999] };
+        var m = SpeakerFaces.Assign(speaks, track, faces);
+        Assert.Equal((1, "strong", 10), (m["her"].Cluster, m["her"].Confidence, m["her"].Lines)); Assert.Equal((2, "strong"), (m["him"].Cluster, m["him"].Confidence));
+        Assert.Equal((null, "none", 0), (m["nobody"].Cluster, m["nobody"].Confidence, m["nobody"].Lines));
+        Assert.Equal(3723, SpeakerFaces.Seconds(JsonValue.Create("1:02:03"))); Assert.Equal(62, SpeakerFaces.Seconds(JsonValue.Create("[1:02]"))); Assert.Null(SpeakerFaces.Seconds(JsonValue.Create("soon")));
+        // through an answer: speaks are kept, the matched cluster and the cast step's portrait go into the leads
+        var a = Answer(); a["leads"]![0]!["speaks"] = new JsonArray(Enumerable.Range(0, 10).Select(i => (JsonNode)JsonValue.Create($"0:{i * 20 / 60:D2}:{i * 20 % 60:D2}")).ToArray());
+        var p = Entry.Check(a, "up1", 600, null, "t"); var lines = Entry.ApplyFaces(p, track, faces);
+        var l0 = JsonNode.Parse((string)p.Row["entryLeads"]!)![0]!;
+        Assert.Equal(3, (int)l0["cluster"]!);   // the answer gave cluster 3: kept, not matched
+        a["leads"]![0]!["cluster"] = null; p = Entry.Check(a, "up1", 600, null, "t"); Entry.ApplyFaces(p, track, faces);
+        l0 = JsonNode.Parse((string)p.Row["entryLeads"]!)![0]!;
+        Assert.Equal((1, "cast/portrait_1.jpg", "strong"), ((int)l0["cluster"]!, (string)l0["portrait"]!, (string)l0["face"]!["confidence"]!));
     }
 
     [Fact]
