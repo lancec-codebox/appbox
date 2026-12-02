@@ -60,7 +60,7 @@ public static class Entry
         File.WriteAllText(Path.Combine(outDir, "prompt.md"), prompt.ToString());
         var example = new JsonObject
         {
-            ["v"] = V, ["upload"] = src.JobId, ["source"] = "",
+            ["v"] = V, ["upload"] = src.JobId, ["source"] = "", ["facts"] = new JsonArray(new JsonObject { ["claim"] = "", ["times"] = new JsonArray("0:00:00") }),
             ["title"] = new JsonObject { ["en"] = "", ["zh"] = "" }, ["officialName"] = new JsonObject { ["zh"] = "", ["en"] = "" },
             ["description"] = new JsonObject { ["en"] = "" }, ["plotOutline"] = new JsonObject { ["en"] = "" },
             ["leads"] = new JsonArray(new JsonObject { ["role"] = "female lead", ["cluster"] = null, ["character"] = new JsonObject { ["en"] = "", ["zh"] = "" }, ["actor"] = null, ["who"] = "" }),

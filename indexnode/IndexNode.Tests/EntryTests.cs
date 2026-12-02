@@ -24,7 +24,7 @@ public class EntryTests
         var job = Job(); var outDir = Path.Combine(Directory.CreateTempSubdirectory("entryout").FullName, "x");
         var video = new JsonObject { ["youtube"] = new JsonObject { ["title"] = "【全集】穿书女配 #短剧", ["channel"] = "玻璃糖劇場", ["description"] = "🎬 劇名：黑千金" }, ["grouping"] = new JsonObject { ["proposal"] = new JsonObject { ["joinUpload"] = "otherUpload1" } } };
         var m = await Entry.ExportAsync(new LocalJob(job, "up1"), video, outDir, default, u => Task.FromResult<string?>(u == "otherUpload1" ? "Another title" : null));
-        Assert.Equal(("up1", 2, "entry-1"), ((string)m["upload"]!, (int)m["cues"]!, (string)m["promptVersion"]!));
+        Assert.Equal(("up1", 2, "entry-2"), ((string)m["upload"]!, (int)m["cues"]!, (string)m["promptVersion"]!));
         Assert.Equal(["[0:00:01] 老大，相亲对象到了", "[1:02:03] 我不嫁"], File.ReadAllLines(Path.Combine(outDir, "text.zh.txt")));
         Assert.Empty((JsonArray)m["images"]!); Assert.False(Directory.Exists(Path.Combine(outDir, "images")));   // text only by default (owner: no pictures for the model)
         var withPics = await Entry.ExportAsync(new LocalJob(job, "up1"), video, outDir + "b", default, null, withImages: true);

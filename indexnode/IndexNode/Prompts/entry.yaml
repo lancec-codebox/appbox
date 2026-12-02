@@ -2,8 +2,9 @@
 # Used by `indexnode describe export` (rendered into prompt.md, answered by a person or by any model with an answer.json that `indexnode describe ingest` checks)
 # and later by an AI step. The C# fills the {placeholders}; there is no other copy of this text.
 # Prompt version history (newest first):
+#   entry-2 (2026-12-02): owner on the first answer: the description missed who the lead chases and why (he saved her) and gave his job instead, and it said the character 'wakes up inside the novel' when the heroine wakes up AS that character. Now: facts first (each with the times that show it), the premise said exactly (who becomes whom), relationships before jobs
 #   entry-1 (2026-12-02): text only (owner: "Haiku should not have to look at the images"); owner: accurate titles (YouTube titles are often deceptive: "inner voice" with no inner voice), a short description and a full plot outline, the leads
-version: entry-1
+version: entry-2
 
 intro: |
   You write the catalogue entry for ONE short drama (a Chinese web drama uploaded to YouTube as one long video). Work only from the evidence in this folder: the files named below.
@@ -19,13 +20,20 @@ inputs: |
   - Credits read from the video: {credits}
 
 rules: |
+  ## First, the facts
+  Before any other field, write **facts**: 8-20 short statements the rest of the entry rests on, each with `times`: 1-4 `h:mm:ss` times copied from text.zh.txt of the lines that show it. Write every other field only from these facts. Cover at least:
+  - **The premise, exactly.** Short dramas often start with a transmigration (穿书, 穿成, 穿越: someone from outside wakes up AS a character of a novel or a drama, in that character's body), a rebirth (重生: the same person lives her life again from an earlier point) or a body swap. Say precisely who becomes whom: the outsider is usually not named, and the character's name belongs to the body she wakes up in. Write "a woman wakes up as Chu Ruoxue, the novel's villainess", never "Chu Ruoxue wakes up inside a novel". When it is none of these, say what the opening situation is.
+  - **Each main character's relationship to the female lead (and to the male lead)**, and the reason it matters to the story: whom she loves or chases and why (he saved her, she owes him), who wants to marry whom, who is family, who schemes against whom. A relationship and its reason come before any job or title: "the man she has chased since he saved her" matters, "a researcher" usually does not.
+  - What the female lead sets out to do once the story starts, and what stands in her way.
+  - For the plot outline: the turning points in order, and the ending.
+
   ## What to write (English unless the field says Chinese)
   - **title.en**: our title for the entry. Concise (at most about 70 characters), plain words, and tempting enough to make someone want to watch, but ACCURATE: every claim in it must happen in the drama as the text track shows it. Uploader titles often promise what the drama does not have (an "inner voice", a "rebirth", a "system", a "CEO", a "genius baby"): use such a word only when the story really has it. No hashtags, emoji, brackets, actor names, channel names, "full version", "all episodes" or episode counts. Never reveal a twist or the ending.
   - **title.zh**: the same title in Chinese, written fresh in the style of Chinese short-drama titles (not a word-for-word translation of title.en), equally accurate.
   - **officialName**: the drama's own name when the video or the description gives one (a title card, 劇名 / 剧名 in the description): `zh` exactly as given, `en` a faithful translation. null when there is none.
-  - **description.en**: 2-4 sentences for the entry page: who the lead is, the situation at the start, and the arc the drama itself announces early (what she or he sets out to do). It may name the antagonists as the drama presents them at the start. It NEVER reveals a twist, a hidden identity, a culprit or the ending.
+  - **description.en**: 2-4 sentences for the entry page, from the facts: the premise said exactly (who wakes up as whom, when there is a transmigration or a rebirth), the lead's key relationships with their reason (whom she loves or chases and why), the situation at the start, and the arc the drama itself announces early (what she or he sets out to do). Relationships before jobs and titles. It may name the antagonists as the drama presents them at the start. It NEVER reveals a twist, a hidden identity, a culprit or the ending.
   - **plotOutline.en**: the whole story in order, ending included (spoilers allowed here): 300-900 words in plain paragraphs, one per stretch of the story, with the characters' names used the same way throughout. Say what happens, not how good it is.
-  - **leads**: the female lead and the male lead (two of each only when the story truly has dual leads), then the other main characters (those whose own actions drive the story: rivals, villains, second leads, key family). For each: `role` ("female lead", "male lead" or "main"), `cluster`: always null (faces are matched to characters elsewhere), `character` {en, zh} (the character's name as said in the text track; en in pinyin or the established English name), `actor` (the actor's name only when the credits or the description give it, else null), `who`: one short line about who the character is at the start, no spoilers, and `speaks`: 8 to 30 times copied exactly from text.zh.txt ("h:mm:ss") of lines this character is clearly the one speaking (named or addressed in the reply, or no doubt from the exchange), spread across the whole drama. The speaking times find the character's face: never guess one.
+  - **leads**: the female lead and the male lead (two of each only when the story truly has dual leads), then the other main characters (those whose own actions drive the story: rivals, villains, second leads, key family). For each: `role` ("female lead", "male lead" or "main"), `cluster`: always null (faces are matched to characters elsewhere), `character` {en, zh} (the character's name as said in the text track; en in pinyin or the established English name), `actor` (the actor's name only when the credits or the description give it, else null), `who`: one short line about who the character is at the start, its relationship to the lead first (no spoilers), and `speaks`: 8 to 30 times copied exactly from text.zh.txt ("h:mm:ss") of lines this character is clearly the one speaking (named or addressed in the reply, or no doubt from the exchange), spread across the whole drama. The speaking times find the character's face: never guess one.
   - Do not fill **cues**: the subtitle translation is a separate job.
 
 answer: |

@@ -190,6 +190,12 @@ public static class SiteCommands
         var faces = await src.ReadAsync("cast/faces.json", ct) is { } fb && JsonNode.Parse(fb)?["faces"] is JsonArray fa ? fa.OfType<JsonObject>().Where(f => main.Contains((int?)f["cluster"] ?? -1)).Select(f => new SpeakerFaces.Face((double)f["t"]!, (int)f["cluster"]!)).ToList() : [];
         Console.WriteLine($"describe ingest: faces from speaking times ({track.Count} lines, {faces.Count} faces of {main.Count} main clusters):");
         foreach (var line in Entry.ApplyFaces(plan, track, faces)) Console.WriteLine("  " + line);
+        if (a.Get("portraits") is { } pdir)   // the cast step's portrait of each matched lead, to look at (read-only; written only to that folder)
+        {
+            Directory.CreateDirectory(pdir);
+            foreach (var l in JsonNode.Parse((string)plan.Row["entryLeads"]!)!.AsArray().OfType<JsonObject>())
+                if ((string?)l["portrait"] is { } pp && await src.ReadAsync(pp, ct) is { } pb) { var f = Path.Combine(pdir, $"{((string?)l["character"]?["en"] ?? "lead").Replace(' ', '_')}_{l["cluster"]}.jpg"); File.WriteAllBytes(f, pb); Console.WriteLine("  portrait " + f); }
+        }
         Console.WriteLine($"describe ingest: {id}: the upload row gets {plan.Row.Count} entry properties:");
         foreach (var (k, v) in plan.Row) { var t = v?.ToString() ?? ""; Console.WriteLine($"  {k,-17} {(t.Length > 110 ? t[..110] + $"... ({t.Length} characters)" : t)}"); }
         foreach (var (name, bytes) in plan.Blobs) Console.WriteLine($"  blob videos/{id}/{name} ({bytes.Length:N0} bytes)");
