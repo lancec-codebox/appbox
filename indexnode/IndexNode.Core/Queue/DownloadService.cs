@@ -43,10 +43,47 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
         await full.PollAsync(ct); await work.PollAsync(ct); await processing.PollAsync(ct);
         await ResolveRequestsAsync(ct);
         int folded = await FoldRunsAsync(ct) + await FoldBackAsync(ct), checks = await CheckSamplesAsync(ct);
+        await ReleaseDeadClaimsAsync(ct);   // 0.13.136: before the idle downloads are dropped, so a download whose node went away is handed out again in this pass
         await DropIdleDownloadsAsync(ct);
         int entered = await EnterDownloadsAsync(ct);
         int top = await TopUpAsync(ct), cleared = await ClearOutAsync(ct);
         return new Pass(folded, checks, entered, top, cleared);
+    }
+
+    /// <summary>A claim on the work queue is given back when its node has not held the subject's lease for this long.</summary>
+    public static readonly TimeSpan DeadClaimAfter = TimeSpan.FromMinutes(3);
+    public const string DeadClaim = "its node went away (the claim was given back)";
+
+    /// <summary>
+    /// 0.13.136: a node that exits while it holds a job (stopped for an exit change, a runner that ended, a crash) leaves its claim in the work queue. The service hands a job out only when nobody
+    /// holds it, so such a job was never handed out again: on 2026-12-02 a listing claimed at 22:19Z by a node that exited two seconds later was still "claimed" forty minutes on, and the
+    /// samples and downloads of round 15's stopped nodes stayed "being sampled" all day. Here every claim older than <see cref="DeadClaimAfter"/> whose active file is not held any more
+    /// (one listing of jobs/active/, only when such a claim exists) is given back: its open entries are pending again, with no attempt counted. Returns how many subjects.
+    /// </summary>
+    public async Task<int> ReleaseDeadClaimsAsync(CancellationToken ct)
+    {
+        var now = work.NowUtc(); var cutoff = Protocol.Utc(DateTimeOffset.Parse(now, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal) - DeadClaimAfter);
+        var old = work.Read(w => w.Subjects.Values.Where(s => s.ClaimBy != null && string.CompareOrdinal(s.ClaimAt ?? "", cutoff) < 0).Select(s => (s.Id, s.Epoch, By: s.ClaimBy!)).ToList());
+        if (old.Count == 0) return 0;
+        var live = await work.LiveClaimsAsync(ct);
+        var dead = old.Where(x => !live.Contains(x.Id) && !handing.ContainsKey(x.Id)).ToList();
+        if (dead.Count == 0) return 0;
+        int n = 0;
+        await work.AppendLinesAsync(w =>
+        {
+            var l = new List<QLine>(); var at = work.NowUtc(); n = 0;
+            foreach (var d in dead)
+            {
+                if (w.Get(d.Id) is not { } s || s.ClaimBy != d.By || s.Epoch != d.Epoch) continue;   // it moved on meanwhile
+                var open = s.Entries.Values.Where(e => !e.Final && (s.ClaimStages == null || Array.IndexOf(s.ClaimStages, e.Stage) >= 0)).ToList();
+                if (open.Count == 0) { var any = s.Entries.Values.First(); l.Add(new QLine { T = "done", S = d.Id, Stage = any.Stage, State = any.State, By = d.By, At = at, Fin = true, Epoch = d.Epoch }); }   // nothing left to run: the claim alone ends
+                for (int i = 0; i < open.Count; i++) l.Add(new QLine { T = "failed", S = d.Id, Stage = open[i].Stage, State = "pending", Error = DeadClaim, Attempt = open[i].Attempts, By = d.By, At = at, Due = at, Fin = i == open.Count - 1 ? true : null, Epoch = d.Epoch });
+                n++;
+            }
+            return l.Count == 0 ? null : l;
+        }, ct);
+        if (n > 0) Log.Info($"download service: {n} claim(s) given back, their nodes went away: {string.Join(" ", dead.Take(12).Select(d => d.Id + " (" + d.By + ")"))}");
+        return n;
     }
 
     /// <summary>What <see cref="SampledAsync"/> answers: the download of the same upload, claimed for the node, or why there is none (duplicate of ..., held: ai, ...).</summary>

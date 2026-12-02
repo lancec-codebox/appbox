@@ -1,6 +1,7 @@
 ## 0.13.136
 
 - **Fix: the table walk's in-memory state was not safe for requests at the same moment.** Nodes ask for work together and the service's own pass runs beside them; the source settings map was rebuilt into the walk's order while another request wrote it ("Collection was modified", a failed pass on 2026-12-02 22:26Z). The settings map and the ordered list are now read and changed under one gate; the member cache and the last-full-listing map are concurrent maps.
+- **Fix: a job claimed by a node that then went away was never handed out again.** A node that exits while it holds a job (stopped for an exit change, a runner that ended) leaves its claim in the work queue, and the service only hands out what nobody holds. Each pass now gives back every claim older than 3 minutes whose active file is no longer held (`DownloadService.ReleaseDeadClaimsAsync`; one listing of `jobs/active/`, only when such a claim exists): the job is pending again with no attempt counted. Seen on 2026-12-02: a listing claimed at 22:19Z by a node that exited two seconds later, and the samples and downloads of round 15's stopped nodes, shown as "being sampled" all day.
 - A source's `thumb` also comes from an upload with no publish time (335 of 878 sources had a picture; the queue has uploads for about 800).
 
 ## 0.13.135

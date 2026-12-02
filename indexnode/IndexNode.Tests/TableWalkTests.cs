@@ -123,6 +123,29 @@ public class TableWalkTests
     }
 
     [Fact]
+    public async Task A_job_whose_node_went_away_is_given_back_and_handed_out_again()
+    {
+        var clock = T0; var store = new FakeStore { Clock = () => clock }; var t = new FakeMediaTable(); MediaTables.Attach(store, t);
+        var full = new JobQueue(store, P.DownloadQueue, "svc", () => clock); await full.LoadAsync(default);
+        var work = new JobQueue(store, P.DownloadWork, "svc", () => clock); await work.LoadAsync(default);
+        var proc = new JobQueue(store, P.ProcessQueue, "svc", () => clock); await proc.LoadAsync(default);
+        await full.AppendLinesAsync([Src("ch-A", 100), Src("ch-N", 50)], default);
+        await t.InsertOrMergeAsync(SourceTable.MemberPartition("ch-A"), "a1", Member("2026-11-01", 80), default); await t.InsertOrMergeAsync(SourceTable.SourcePartition, "ch-A", new JsonObject { ["lastFullAt"] = At, ["listed"] = 1 }, default);
+        var svc = new DownloadService(full, work, proc, (id, ct) => Task.FromResult<JsonObject?>(new JsonObject { ["decision"] = "new" }), 10, store) { WalkOverride = true, Clock = () => clock };
+        // one node takes the listing of ch-N, another the sample a1; both go away without a word
+        var c1 = await svc.NextAsync("n1", ["refresh"], default); var c2 = await svc.NextAsync("n2", ["sample"], default);
+        Assert.Equal(("ch-N", "a1"), (c1!.Subject, c2!.Subject));
+        Assert.Equal(0, await svc.ReleaseDeadClaimsAsync(default));                                   // just claimed: left alone
+        Assert.Null(await svc.NextAsync("n3", ["refresh", "sample"], default));                       // nothing for anyone else
+        clock = clock.AddMinutes(4);                                                                  // the leases lapsed (60 s), the claims are older than three minutes
+        Assert.Equal(2, await svc.ReleaseDeadClaimsAsync(default));
+        var e = work.Read(w => w.Entry("ch-N", "refresh"))!; Assert.Equal(("pending", 0, DownloadService.DeadClaim), (e.State, e.Attempts, e.LastError)); Assert.Null(work.Read(w => w.Get("ch-N")!.ClaimBy));
+        var got = new[] { await svc.NextAsync("n3", ["refresh", "sample"], default), await svc.NextAsync("n4", ["refresh", "sample"], default) }.Select(c => c!.Subject).OrderBy(x => x);
+        Assert.Equal(["a1", "ch-N"], got);                                                             // both are handed out again
+        Assert.Equal(0, await svc.ReleaseDeadClaimsAsync(default));                                   // held again
+    }
+
+    [Fact]
     public void A_channel_gives_its_newest_look_back_and_a_playlist_everything()
     {
         var mem = Enumerable.Range(0, 150).Select(i => new SourceTable.Known("m" + i.ToString("D3"), At, 0, null, "t", i == 149 ? 60 : 4000, null, "2026-01-01T00:00:00Z".Replace("01-01", "0" + (1 + i / 28).ToString() + "-" + (1 + i % 28).ToString("D2")), PubTime.Listing)).ToList();
