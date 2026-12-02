@@ -24,7 +24,7 @@ public class EntryTests
         var job = Job(); var outDir = Path.Combine(Directory.CreateTempSubdirectory("entryout").FullName, "x");
         var video = new JsonObject { ["youtube"] = new JsonObject { ["title"] = "【全集】穿书女配 #短剧", ["channel"] = "玻璃糖劇場", ["description"] = "🎬 劇名：黑千金" }, ["grouping"] = new JsonObject { ["proposal"] = new JsonObject { ["joinUpload"] = "otherUpload1" } } };
         var m = await Entry.ExportAsync(new LocalJob(job, "up1"), video, outDir, default, u => Task.FromResult<string?>(u == "otherUpload1" ? "Another title" : null));
-        Assert.Equal(("up1", 2, "entry-2"), ((string)m["upload"]!, (int)m["cues"]!, (string)m["promptVersion"]!));
+        Assert.Equal(("up1", 2, "entry-3"), ((string)m["upload"]!, (int)m["cues"]!, (string)m["promptVersion"]!));
         Assert.Equal(["[0:00:01] 老大，相亲对象到了", "[1:02:03] 我不嫁"], File.ReadAllLines(Path.Combine(outDir, "text.zh.txt")));
         Assert.Empty((JsonArray)m["images"]!); Assert.False(Directory.Exists(Path.Combine(outDir, "images")));   // text only by default (owner: no pictures for the model)
         var withPics = await Entry.ExportAsync(new LocalJob(job, "up1"), video, outDir + "b", default, null, withImages: true);
@@ -33,14 +33,14 @@ public class EntryTests
         var prompt = File.ReadAllText(Path.Combine(outDir, "prompt.md"));
         Assert.Contains("玻璃糖劇場", prompt); Assert.Contains("text.zh.txt", prompt); Assert.Contains("otherUpload1 \"Another title\"", prompt); Assert.Contains("answer.json", prompt); Assert.DoesNotContain("{upload}", prompt);
         var ex = JsonNode.Parse(File.ReadAllText(Path.Combine(outDir, "answer.example.json")))!;
-        Assert.Equal((1, "up1"), ((int)ex["v"]!, (string)ex["upload"]!)); Assert.Null(ex["leads"]![0]!["cluster"]);
+        Assert.Equal((1, "up1"), ((int)ex["v"]!, (string)ex["upload"]!)); Assert.Null(ex["cast"]![0]!["cluster"]);
     }
 
     static JsonObject Answer() => (JsonObject)JsonNode.Parse("""
         {"v":1,"upload":"up1","source":"test","title":{"en":"She Walks Away From the Script","zh":"穿书女配不走剧情"},"officialName":{"zh":"黑千金每天都在线打脸","en":"The Black-Hearted Heiress"},
          "description":{"en":"Waking up as a novel's doomed side character, she drops the hero and marries into a powerful family instead."},
          "plotOutline":{"en":"Part one. Part two. The ending."},
-         "leads":[{"role":"female lead","cluster":3,"character":{"en":"Lin Wan","zh":"林婉"},"actor":"Lin Junyi","who":"a novel's side character"},{"role":"male lead","cluster":null,"character":{"en":"Gu Yan","zh":"顾言"},"actor":null,"who":"heir"}],
+         "cast":[{"role":"female lead","cluster":3,"character":{"en":"Lin Wan","zh":"林婉"},"actor":"Lin Junyi","who":"a novel's side character"},{"role":"male lead","cluster":null,"character":{"en":"Gu Yan","zh":"顾言"},"actor":null,"who":"heir"}],
          "cues":null}
         """)!.AsObject();
 
@@ -49,7 +49,7 @@ public class EntryTests
     {
         var p = Entry.Check(Answer(), "up1", 600, [3, 7], "2026-12-02T23:00:00Z");
         Assert.Equal(("She Walks Away From the Script", "穿书女配不走剧情", "黑千金每天都在线打脸", "Part one. Part two. The ending.", "", "test", 1), ((string)p.Row["entryTitle"]!, (string)p.Row["entryTitleZh"]!, (string)p.Row["entryNameZh"]!, (string)p.Row["entryPlotOutline"]!, (string)p.Row["entryPlotBlob"]!, (string)p.Row["entrySource"]!, (int)p.Row["entryVersion"]!));
-        Assert.Equal(2, JsonNode.Parse((string)p.Row["entryLeads"]!)!.AsArray().Count); Assert.Empty(p.Blobs);
+        Assert.Equal(2, JsonNode.Parse((string)p.Row["entryCast"]!)!.AsArray().Count); Assert.Empty(p.Blobs);
         Assert.All(p.Row.Select(kv => kv.Key), k => Assert.Contains(k, Entry.UploadFields));
         var store = new FakeStore(); var table = new FakeMediaTable();
         Assert.Equal(1, await Entry.WriteAsync(store, new Paths("index/"), table, p, default));
@@ -69,12 +69,12 @@ public class EntryTests
         Assert.Equal((null, "none", 0), (m["nobody"].Cluster, m["nobody"].Confidence, m["nobody"].Lines));
         Assert.Equal(3723, SpeakerFaces.Seconds(JsonValue.Create("1:02:03"))); Assert.Equal(62, SpeakerFaces.Seconds(JsonValue.Create("[1:02]"))); Assert.Null(SpeakerFaces.Seconds(JsonValue.Create("soon")));
         // through an answer: speaks are kept, the matched cluster and the cast step's portrait go into the leads
-        var a = Answer(); a["leads"]![0]!["speaks"] = new JsonArray(Enumerable.Range(0, 10).Select(i => (JsonNode)JsonValue.Create($"0:{i * 20 / 60:D2}:{i * 20 % 60:D2}")).ToArray());
+        var a = Answer(); a["cast"]![0]!["speaks"] = new JsonArray(Enumerable.Range(0, 10).Select(i => (JsonNode)JsonValue.Create($"0:{i * 20 / 60:D2}:{i * 20 % 60:D2}")).ToArray());
         var p = Entry.Check(a, "up1", 600, null, "t"); var lines = Entry.ApplyFaces(p, track, faces);
-        var l0 = JsonNode.Parse((string)p.Row["entryLeads"]!)![0]!;
+        var l0 = JsonNode.Parse((string)p.Row["entryCast"]!)![0]!;
         Assert.Equal(3, (int)l0["cluster"]!);   // the answer gave cluster 3: kept, not matched
-        a["leads"]![0]!["cluster"] = null; p = Entry.Check(a, "up1", 600, null, "t"); Entry.ApplyFaces(p, track, faces);
-        l0 = JsonNode.Parse((string)p.Row["entryLeads"]!)![0]!;
+        a["cast"]![0]!["cluster"] = null; p = Entry.Check(a, "up1", 600, null, "t"); Entry.ApplyFaces(p, track, faces);
+        l0 = JsonNode.Parse((string)p.Row["entryCast"]!)![0]!;
         Assert.Equal((1, "cast/portrait_1.jpg", "strong"), ((int)l0["cluster"]!, (string)l0["portrait"]!, (string)l0["face"]!["confidence"]!));
     }
 
@@ -86,7 +86,7 @@ public class EntryTests
         var p = Entry.Check(a, "up1", 600 * 7, [3, 7], "t");
         Assert.Equal(("", "entry/plot.en.txt", "entry/cues.en.json"), ((string)p.Row["entryPlotOutline"]!, (string)p.Row["entryPlotBlob"]!, (string)p.Row["entryCuesBlob"]!));
         Assert.Equal(["entry/cues.en.json", "entry/plot.en.txt"], p.Blobs.Keys.OrderBy(k => k, StringComparer.Ordinal));
-        var b = Answer(); b["upload"] = "other"; b["title"]!["en"] = "穿书"; b["description"]!["en"] = ""; b["leads"]![0]!["cluster"] = 42; b["leads"]![0]!["role"] = "hero"; b["leads"]![1]!["role"] = "main"; b["source"] = "";
+        var b = Answer(); b["upload"] = "other"; b["title"]!["en"] = "穿书"; b["description"]!["en"] = ""; b["cast"]![0]!["cluster"] = 42; b["cast"]![0]!["role"] = "hero"; b["cast"]![1]!["role"] = "main"; b["source"] = "";
         var ex = Assert.Throws<ArgumentException>(() => Entry.Check(b, "up1", 600, [3, 7], "t"));
         foreach (var w in new[] { "upload must be", "title.en has Chinese", "description.en is empty", "cluster 42", "\"hero\"", "no female lead", "source is empty" }) Assert.Contains(w, ex.Message);
     }

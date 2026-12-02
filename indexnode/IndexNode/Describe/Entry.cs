@@ -17,7 +17,7 @@ public static class Entry
     public const int V = 1;
     public const string AnswerFile = "answer.json";
     /// <summary>The <c>upload</c> row properties an entry writes (docs/media-table.md names each).</summary>
-    public static readonly string[] UploadFields = ["entryTitle", "entryTitleZh", "entryName", "entryNameZh", "entryDescription", "entryPlotOutline", "entryPlotBlob", "entryLeads", "entryCuesBlob", "entrySource", "entryAt", "entryVersion"];
+    public static readonly string[] UploadFields = ["entryTitle", "entryTitleZh", "entryName", "entryNameZh", "entryDescription", "entryPlotOutline", "entryPlotBlob", "entryCast", "entryCuesBlob", "entrySource", "entryAt", "entryVersion"];
     /// <summary>A table string property holds at most 32,767 characters; a plot outline over this goes to a blob (entry/plot.en.txt) instead.</summary>
     public const int TableTextMax = 32000;
     public static readonly string[] Roles = ["female lead", "male lead", "main"];
@@ -63,7 +63,7 @@ public static class Entry
             ["v"] = V, ["upload"] = src.JobId, ["source"] = "", ["facts"] = new JsonArray(new JsonObject { ["claim"] = "", ["times"] = new JsonArray("0:00:00") }),
             ["title"] = new JsonObject { ["en"] = "", ["zh"] = "" }, ["officialName"] = new JsonObject { ["zh"] = "", ["en"] = "" },
             ["description"] = new JsonObject { ["en"] = "" }, ["plotOutline"] = new JsonObject { ["en"] = "" },
-            ["leads"] = new JsonArray(new JsonObject { ["role"] = "female lead", ["cluster"] = null, ["character"] = new JsonObject { ["en"] = "", ["zh"] = "" }, ["actor"] = null, ["who"] = "" }),
+            ["cast"] = new JsonArray(new JsonObject { ["role"] = "female lead", ["cluster"] = null, ["character"] = new JsonObject { ["en"] = "", ["zh"] = "" }, ["actor"] = null, ["who"] = "" }),
             ["cues"] = null,
         };
         File.WriteAllText(Path.Combine(outDir, "answer.example.json"), example.ToJsonString(Pretty));
@@ -100,24 +100,24 @@ public static class Entry
         if (po != null && HasHan(po)) bad.Add("plotOutline.en has Chinese characters");
         if (string.IsNullOrEmpty(src)) bad.Add("source is empty (say who wrote the answer)");
         var leads = new JsonArray();
-        if (a["leads"] is JsonArray la)
+        if ((a["cast"] ?? a["leads"]) is JsonArray la)   // owner 2026-12-02: the section is "cast" (an answer written as "leads" is still read)
             foreach (var (l, i) in la.Select((x, i) => (x as JsonObject, i)))
             {
-                if (l == null) { bad.Add($"leads[{i}] is not an object"); continue; }
-                var role = S(l["role"]); if (!Roles.Contains(role)) bad.Add($"leads[{i}].role \"{role}\" is not one of {string.Join(", ", Roles)}");
+                if (l == null) { bad.Add($"cast[{i}] is not an object"); continue; }
+                var role = S(l["role"]); if (!Roles.Contains(role)) bad.Add($"cast[{i}].role \"{role}\" is not one of {string.Join(", ", Roles)}");
                 int? cl = l["cluster"] is JsonValue cv && cv.TryGetValue<int>(out var ci) ? ci : null;
-                if (cl != null && clusters != null && !clusters.Contains(cl.Value)) bad.Add($"leads[{i}].cluster {cl} is not one of the upload's clusters ({string.Join(", ", clusters)})");
-                var ce = S(l["character"]?["en"]); if (string.IsNullOrEmpty(ce)) bad.Add($"leads[{i}].character.en is empty");
+                if (cl != null && clusters != null && !clusters.Contains(cl.Value)) bad.Add($"cast[{i}].cluster {cl} is not one of the upload's clusters ({string.Join(", ", clusters)})");
+                var ce = S(l["character"]?["en"]); if (string.IsNullOrEmpty(ce)) bad.Add($"cast[{i}].character.en is empty");
                 var speaks = new JsonArray();
-                if (l["speaks"] is JsonArray sa) foreach (var x in sa) { if (SpeakerFaces.Seconds(x) is { } sec) speaks.Add(Math.Round(sec, 1)); else bad.Add($"leads[{i}].speaks has \"{x}\": not a time"); }
+                if (l["speaks"] is JsonArray sa) foreach (var x in sa) { if (SpeakerFaces.Seconds(x) is { } sec) speaks.Add(Math.Round(sec, 1)); else bad.Add($"cast[{i}].speaks has \"{x}\": not a time"); }
                 leads.Add(new JsonObject { ["role"] = role, ["cluster"] = cl, ["character"] = new JsonObject { ["en"] = ce, ["zh"] = S(l["character"]?["zh"]) }, ["actor"] = S(l["actor"]), ["who"] = S(l["who"]), ["speaks"] = speaks });
             }
-        else bad.Add("leads is missing");
-        if (!leads.Any(l => (string?)l!["role"] is "female lead" or "male lead")) bad.Add("leads has no female lead and no male lead");
+        else bad.Add("cast is missing");
+        if (!leads.Any(l => (string?)l!["role"] is "female lead" or "male lead")) bad.Add("cast has no female lead and no male lead");
         var row = new JsonObject
         {
             ["entryTitle"] = te, ["entryTitleZh"] = tz ?? "", ["entryName"] = ne ?? "", ["entryNameZh"] = nz ?? "", ["entryDescription"] = de,
-            ["entryLeads"] = leads.ToJsonString(), ["entrySource"] = src, ["entryAt"] = nowUtc, ["entryVersion"] = V,
+            ["entryCast"] = leads.ToJsonString(), ["entrySource"] = src, ["entryAt"] = nowUtc, ["entryVersion"] = V,
         };
         var blobs = new Dictionary<string, byte[]>();
         if (string.IsNullOrEmpty(po)) notes.Add("no plot outline");
@@ -144,12 +144,12 @@ public static class Entry
     }
 
     /// <summary>
-    /// The face of each lead from its speaking times (<see cref="SpeakerFaces.Assign"/>): a lead with no cluster from the answer gets the matched one, with the evidence as <c>face</c>
-    /// {confidence, lines, share, base, second} and its portrait (the cast step's own pick, by code: the best unmasked face of the cluster) as <c>portrait</c>. Returns one line per lead.
+    /// The face of each cast member from its speaking times (<see cref="SpeakerFaces.Assign"/>): a cast member with no cluster from the answer gets the matched one, with the evidence as <c>face</c>
+    /// {confidence, lines, share, base, second} and its portrait (the cast step's own pick, by code: the best unmasked face of the cluster) as <c>portrait</c>. Returns one line per cast member.
     /// </summary>
     public static List<string> ApplyFaces(Plan p, IReadOnlyList<SpeakerFaces.Line> track, IReadOnlyList<SpeakerFaces.Face> faces)
     {
-        var leads = JsonNode.Parse((string)p.Row["entryLeads"]!)!.AsArray(); var lines = new List<string>();
+        var leads = JsonNode.Parse((string)p.Row["entryCast"]!)!.AsArray(); var lines = new List<string>();
         var speaks = new Dictionary<string, IReadOnlyList<double>>();
         for (int i = 0; i < leads.Count; i++) if (leads[i]!["cluster"] == null) speaks[i.ToString()] = ((leads[i]!["speaks"] as JsonArray) ?? []).Select(x => (double)x!).ToList();
         var m = SpeakerFaces.Assign(speaks, track, faces);
@@ -161,7 +161,7 @@ public static class Entry
             if (r.Cluster is { } c) { l["cluster"] = c; l["portrait"] = $"cast/portrait_{c}.jpg"; }
             lines.Add($"{who}: {(r.Cluster is { } cc ? $"cluster {cc} ({r.Confidence}: on screen in {r.Share:P0} of {r.Lines} of its lines with a face, {r.Base:P0} of all lines, next cluster's lift {r.Second:P0})" : $"no face ({r.Lines} of its lines had a face on screen)")}");
         }
-        p.Row["entryLeads"] = leads.ToJsonString();
+        p.Row["entryCast"] = leads.ToJsonString();
         return lines;
     }
 

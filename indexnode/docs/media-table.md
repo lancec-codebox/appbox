@@ -118,7 +118,7 @@ Written only by `indexnode describe ingest --job <id> --from <answer.json> --wri
 | `entryDescription` | the short description for the entry page (2-4 sentences, no twist, no ending) |
 | `entryPlotOutline` | the whole plot in order, ending included (empty when it is over 32,000 characters: see `entryPlotBlob`) |
 | `entryPlotBlob` | `entry/plot.en.txt` (under the upload's folder) when the plot outline was too long for the table, else empty |
-| `entryLeads` | JSON array: `{role, cluster, character {en, zh}, actor, who}`; roles female lead, male lead, main |
+| `entryCast` | JSON array, the cast: `{role, cluster, character {en, zh}, actor, who, speaks, face, portrait}`; roles female lead, male lead, main; `cluster` matched from `speaks` (the times the character speaks) against the face times, with the evidence in `face` and the cast step's portrait |
 | `entryCuesBlob` | `entry/cues.en.json` when the answer carried English cues (`[{start, end, en}]`) |
 | `entrySource`, `entryAt`, `entryVersion` | who wrote the answer (e.g. "haiku subagent", "owner"), when it was ingested (server time), the answer format (1) |
 

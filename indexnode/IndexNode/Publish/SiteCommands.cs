@@ -184,16 +184,16 @@ public static class SiteCommands
         double dur = video["youtube"]?["durationSeconds"] is JsonValue dsv ? (dsv.TryGetValue<double>(out var dn) ? dn : double.TryParse(dsv.ToString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var dv) ? dv : 0) : 0;   // a number, or a number written as text
         var clusters = await src.ReadAsync("cast/clusters.json", ct) is { } cb && JsonNode.Parse(cb)?["clusters"] is JsonArray ca ? ca.OfType<JsonObject>().Select(c => (int)c["id"]!).ToList() : null;
         var plan = Entry.Check(answer, id, dur, clusters, Protocol.NowUtc());
-        // the leads' faces from their speaking times: the text track's lines and the main clusters' faces (cast/faces.json); no picture is looked at
+        // the cast's faces from their speaking times: the text track's lines and the main clusters' faces (cast/faces.json); no picture is looked at
         var track = TextTrack.Merge(DescribeJob.TextCues(await src.ReadAsync("ocr/subs.zh.vtt", ct)), DescribeJob.TextCues(await src.ReadAsync("asr/" + Transcribe.ModelName + ".zh.vtt", ct))).Select(c => new SpeakerFaces.Line(c.Start, c.End)).ToList();
         var main = await src.ReadAsync("cast/clusters.json", ct) is { } cb2 && JsonNode.Parse(cb2)?["clusters"] is JsonArray ca2 ? ca2.OfType<JsonObject>().Where(c => (bool?)c["main"] == true).Select(c => (int)c["id"]!).ToHashSet() : [];
         var faces = await src.ReadAsync("cast/faces.json", ct) is { } fb && JsonNode.Parse(fb)?["faces"] is JsonArray fa ? fa.OfType<JsonObject>().Where(f => main.Contains((int?)f["cluster"] ?? -1)).Select(f => new SpeakerFaces.Face((double)f["t"]!, (int)f["cluster"]!)).ToList() : [];
         Console.WriteLine($"describe ingest: faces from speaking times ({track.Count} lines, {faces.Count} faces of {main.Count} main clusters):");
         foreach (var line in Entry.ApplyFaces(plan, track, faces)) Console.WriteLine("  " + line);
-        if (a.Get("portraits") is { } pdir)   // the cast step's portrait of each matched lead, to look at (read-only; written only to that folder)
+        if (a.Get("portraits") is { } pdir)   // the cast step's portrait of each matched cast member, to look at (read-only; written only to that folder)
         {
             Directory.CreateDirectory(pdir);
-            foreach (var l in JsonNode.Parse((string)plan.Row["entryLeads"]!)!.AsArray().OfType<JsonObject>())
+            foreach (var l in JsonNode.Parse((string)plan.Row["entryCast"]!)!.AsArray().OfType<JsonObject>())
                 if ((string?)l["portrait"] is { } pp && await src.ReadAsync(pp, ct) is { } pb) { var f = Path.Combine(pdir, $"{((string?)l["character"]?["en"] ?? "lead").Replace(' ', '_')}_{l["cluster"]}.jpg"); File.WriteAllBytes(f, pb); Console.WriteLine("  portrait " + f); }
         }
         Console.WriteLine($"describe ingest: {id}: the upload row gets {plan.Row.Count} entry properties:");
