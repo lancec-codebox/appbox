@@ -1,3 +1,14 @@
+## 0.13.134
+
+- **The walk from the table** (owner 2026-12-02: "all of this information comes from Azure Table. The queue is tracking activity, not things in the pending state"; `TableWalk`). With control `download-source walk` and a media table attached:
+  - every source has a row in partition `source` with its settings (priority, kind, name, url, tabs, schedule, trusted, halted, subscribers, look-back) beside the counts of its last full listing; the service reads them all once and keeps them in memory;
+  - when a node asks for work the service walks the sources in order and reads the member rows of the first ones (at most 4 sources' rows per ask, kept in memory until a listing of the source is folded), taking the members no stage was started on, newest first: a playlist's all, a channel's newest look-back (100 unless the source says more), still on YouTube and at least 60 minutes long;
+  - an upload gets its queue entry at the moment its sample is handed to a node, not before; a waiting entry made earlier is used as it is; a listing folded in this mode adds nothing to the queue;
+  - a source with no `lastFullAt` on its row is one never listed in full: listed first when the walk reaches it, while the walk goes on with the next sources, but it stops at the fifth such source: at most five listings are asked for ahead, and the walk never runs through all the sources.
+  Uploads added by hand keep their own way (the work queue). Waiting queue entries of uploads that are in no listing stay where they are. With the walk off nothing changes, except that the source rows are written (about nine batched writes once).
+- **Fix: a finished listing stripped the source's settings** from its queue entry (trusted, tabs, schedule, look-back, the subscriber count and the full-listing time were lost on every `done` of a source listed once). A source's entry is no longer slimmed.
+- `indexnode sources rows --walk --table [--top N] [--reads N] [--show N]`: the window the table walk would hand out now (read-only).
+
 ## 0.13.133
 
 - **A listing handed straight to the service** (owner 2026-12-02: "the phone will call Medusa to list the source, get all of its members back, then just send that information to the service. The service will update the table"). `GET /v1/sources/<id>/listing` says what to list (kind, id, tabs); `POST /v1/sources/<id>/listing` takes the whole listing and folds it at once, exactly as a refresh run's result is folded (member rows, new / missing / back, the source's row, the subscriber count). No queue item is made or waited for; a listing of that source that was waiting (asked for by hand, or due) is satisfied: the source is due again at its schedule's next time, or done.

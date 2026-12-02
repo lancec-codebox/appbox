@@ -582,6 +582,27 @@ public static class Commands
                         foreach (var k in QueueStats.Keys) Console.WriteLine($"{cs[k],8}  {k}");
                         return 0;
                     }
+                    if (a.Has("walk") && a.Has("table"))   // 0.13.134: `sources rows --walk --table [--top N] [--reads N]`: the walk from the table as the download service would make it now (read-only): the sources' rows, the member rows of the first sources, against the queues
+                    {
+                        var tbl = MediaTables.For(store) ?? throw new ArgumentException("this node has no media table (mediaTableSas)");
+                        var pqT = await JobQueue.OpenAsync(store, paths, "cli", false, default); var wqT = new JobQueue(store, paths.DownloadWork, "cli"); await wqT.LoadAsync(default);
+                        var nowT = queue.NowUtc(); int topT = int.TryParse(a.Get("top"), out var tt) ? tt : SourceWalk.Window, readsT = int.TryParse(a.Get("reads"), out var rr) ? rr : 12;
+                        var rowsT = (await tbl.QueryAsync($"PartitionKey eq '{SourceTable.SourcePartition}'", null, default)).ToDictionary(r => r.RowKey, StringComparer.Ordinal);
+                        var srcT = TableWalk.Order(queue.Read(st => st.Subjects.Values.Where(s => s.Entries.ContainsKey("refresh")).Select(s =>
+                        {
+                            var cfgT = TableWalk.ConfigOf(s.Id, s.Entries["refresh"]); var rowT = rowsT.GetValueOrDefault(s.Id); if (rowT?.Num("subscribers") is { } sbT) cfgT["subscribers"] = (long)sbT;
+                            return TableWalk.SrcOf(s.Id, cfgT, rowT?.Str("lastFullAt"));
+                        }).ToList()));
+                        var onWorkT = wqT.Read(w => w.Subjects.Values.Where(s => s.Entries.ContainsKey("sample")).Select(s => s.Id).ToHashSet(StringComparer.Ordinal));
+                        TableWalk.State StateT(string id) => onWorkT.Contains(id) || pqT.Read(p => p.Get(id) != null) ? TableWalk.State.Started : queue.Read(st => st.Get(id) is not { } s ? TableWalk.State.New
+                            : s.ClaimBy == null && s.Entries.Count == 1 && s.Entries.GetValueOrDefault("sample") is { State: "pending", Hold: null } ? TableWalk.State.Waiting : TableWalk.State.Started);
+                        var winT = await TableWalk.NextAsync(srcT, async s => ((await SourceTable.ReadMembersAsync(tbl, s.Id, default)).Values, true), StateT, nowT, topT, readsT);
+                        int nT = 0;
+                        foreach (var st in winT.Steps) Console.WriteLine($"{++nT,4}  priority {st.Source.Priority,4}  {st.Source.Kind,-8}  {(st.Source.NeverListed ? "never listed in full: its listing comes first" : $"members {st.Members,5}  taken {st.Eligible,5}  open {st.Open,5}"),-46}  {st.Source.Id}  {st.Source.Name}");
+                        Console.WriteLine($"{srcT.Count} source(s) in the walk ({rowsT.Count} have a row in the table, {srcT.Count(s => !s.NeverListed)} listed in full); this window: {winT.Items.Count} upload(s) from {winT.Steps.Count(s => s.Open > 0)} source(s), {winT.Items.Count(i => i.NewJob != null)} of them not in the queue yet, {winT.Steps.Count(s => s.Source.NeverListed)} source(s) to list first, {winT.Reads} member read(s){(winT.All ? "" : "; more follows")}");
+                        foreach (var it in winT.Items.Take(int.TryParse(a.Get("show"), out var sh) ? sh : 10)) Console.WriteLine($"      {it.Id}  {it.Source}  {(it.Pub is { Length: >= 10 } pb ? pb[..10] : "?")}  {(it.NewJob != null ? "new to the queue" : "its waiting entry")}");
+                        return 0;
+                    }
                     if (a.Has("walk"))   // 0.13.128: `sources rows --walk [--top N]`: the source walk as it stands, from the queue as it is now (read-only): the order the download service hands work out in when control download-source is walk
                     {
                         var now = queue.NowUtc(); var plan = queue.Read(st => SourceWalk.Plan(st, now)); int top = int.TryParse(a.Get("top"), out var tn) ? tn : 40, n = 0;

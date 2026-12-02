@@ -173,6 +173,7 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
             else if (fullListing) Log.Info($"download service: the refresh of {id} is a full listing but there is no media table: its members are not recorded this time");
         }
         fresh = fresh.GroupBy(d => d.JobId, StringComparer.Ordinal).Select(g => g.First()).ToList();
+        if (walk && table != null && plan != null) fresh = [];   // 0.13.134 the walk from the table: the new members are in their rows; an upload enters the queue when a node is handed it, not here
         int added = 0;
         foreach (var chunk in JobQueue.Chunks(fresh, d => d.ToBytes().Length))
         {
@@ -187,7 +188,9 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
         }
         if (table != null && plan != null)
         {
+            if (res.Subscribers is { } sc) { plan.Source["subscribers"] = sc; if (srcConfig != null && srcConfig.TryGetValue(id, out var cfgRow)) { cfgRow["subscribers"] = sc; srcOrdered = null; } }   // 0.13.134: the count goes to the source's row with the listing that brought it
             int ops = await SourceTable.ApplyAsync(table, id, plan, ct);
+            memberCache.Remove(id); if ((string?)plan.Source["lastFullAt"] is { Length: > 0 } lf) { srcLastFull[id] = lf; srcOrdered = null; }   // 0.13.134: what the service keeps of the table follows its own write
             if (job.Kind == "channel" && (plan.Gone.Count > 0 || plan.Returned.Count > 0)) await SourceTable.MarkUploadsAsync(table, id, plan.Gone, plan.Returned, at, ct);
             Log.Info($"download service: {id} {plan.Source["lastResult"]}; {added} sample(s) added, {ops} table request(s) for the changes");
         }
@@ -357,7 +360,13 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
         var now = work.NowUtc(); int addedRuns = await TopUpRunsAsync(now, ct);   // due refresh and classify go first (they are few and need no room)
         if (walk)
         {
-            bool first = walkReach == null; int addedWalk = await TopUpWalkAsync(now, ct);
+            bool first = walkReach == null; int addedWalk = 0;
+            if (WalkTable is { } tbl && srcConfig != null)
+            {   // 0.13.134: nothing is put on the work queue ahead of time; the window is in memory and an upload is added when it is handed out (NextAsync)
+                tableWindow = await TableWindowAsync(tbl, now, ct); walkReach = tableWindow.All || tableWindow.Reach == null ? (default, true) : (tableWindow.Reach.Value, false);
+                addedWalk = await TopUpOwnAsync(now, ct);
+            }
+            else { tableWindow = null; addedWalk = await TopUpWalkAsync(now, ct); }
             if (first && walkReach != null) addedRuns += await TopUpRunsAsync(now, ct);   // the first look: how far the walk reaches is known only now, and the listings of the sources it has reached go out with it
             return addedRuns + addedWalk;
         }
@@ -436,6 +445,90 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
         return added;
     }
 
+    // ---------------------------------------------------------------- 0.13.134: the walk from the table (see TableWalk)
+    /// <summary>The walk reads the table whenever one is attached.</summary>
+    IMediaTable? WalkTable => walk && store != null ? MediaTables.For(store) : null;
+    Dictionary<string, System.Text.Json.Nodes.JsonObject>? srcConfig;                         // source id -> its settings as its row holds them; null: the rows were not read yet
+    readonly Dictionary<string, string?> srcLastFull = new(StringComparer.Ordinal);           // source id -> its row's last full listing
+    readonly Dictionary<string, IReadOnlyCollection<SourceTable.Known>> memberCache = new(StringComparer.Ordinal);   // the member rows read so far; a source's are dropped when a listing of it is folded
+    List<TableWalk.Src>? srcOrdered; TableWalk.Window? tableWindow; bool sourceRowsFailed;
+    /// <summary>How many sources' member rows one hand-out may read from the table (one query each, a page per 1,000 rows): the rest of the window comes with the next asks.</summary>
+    public const int MemberReadsPerPass = 4;
+    /// <summary>Tests and `sources rows --walk`: the window the last top-up computed (null outside the table walk).</summary>
+    public TableWalk.Window? TableWindow => tableWindow;
+
+    /// <summary>
+    /// Every source has a row in the table with its settings (TableWalk.ConfigOf): read once (one query of the <c>source</c> partition), then only the rows whose settings changed are written,
+    /// in batches of 100. The settings are still changed through the queue's source entry (the commands, the phone); this carries them over within one pass.
+    /// </summary>
+    async Task SyncSourceRowsAsync(IMediaTable table, CancellationToken ct)
+    {
+        if (srcConfig == null)
+        {
+            var rows = await table.QueryAsync($"PartitionKey eq '{SourceTable.SourcePartition}'", null, ct);
+            foreach (var r in rows) srcLastFull[r.RowKey] = r.Str("lastFullAt");
+            srcConfig = rows.ToDictionary(r => r.RowKey, r => TableWalk.ConfigOf(r), StringComparer.Ordinal); srcOrdered = null;
+        }
+        var want = full.Read(st => st.Subjects.Values.Where(s => s.Entries.ContainsKey("refresh")).Select(s => (s.Id, Config: TableWalk.ConfigOf(s.Id, s.Entries["refresh"]))).ToList());
+        var diff = want.Where(x => !srcConfig.TryGetValue(x.Id, out var have) || TableWalk.Differs(x.Config, have)).ToList();
+        for (int i = 0; i < diff.Count; i += SourceTable.BatchSize)
+        {
+            var chunk = diff.GetRange(i, Math.Min(SourceTable.BatchSize, diff.Count - i));
+            await table.BatchInsertOrMergeAsync(SourceTable.SourcePartition, chunk.Select(x => (x.Id, x.Config.DeepClone().AsObject())).ToList(), ct);
+            foreach (var x in chunk) { if (!srcConfig.TryGetValue(x.Id, out var have)) srcConfig[x.Id] = have = new(); foreach (var kv in x.Config) have[kv.Key] = kv.Value?.DeepClone(); }
+            srcOrdered = null;
+        }
+        if (diff.Count > 0) Log.Info($"download service: {diff.Count} source row(s) written to the table (settings), {srcConfig.Count} source(s) there");
+        sourceRowsFailed = false;
+    }
+
+    /// <summary>The next uploads of the walk from the table (TableWalk.NextAsync) against what the queues know.</summary>
+    async Task<TableWalk.Window> TableWindowAsync(IMediaTable table, string now, CancellationToken ct)
+    {
+        srcOrdered ??= TableWalk.Order(srcConfig!.Select(kv => TableWalk.SrcOf(kv.Key, kv.Value, srcLastFull.GetValueOrDefault(kv.Key))));
+        var onWork = work.Read(w => w.Subjects.Values.Where(s => s.Entries.ContainsKey("sample")).Select(s => s.Id).ToHashSet(StringComparer.Ordinal));
+        // a never-listed source the walk can wait for: its listing has not failed for good and was not tried in the last day (one that was asked for already still counts: the walk waits for it)
+        var notSince = Protocol.Utc(Clock() - SourceWalk.ListAgain);
+        var listable = full.Read(st => st.Subjects.Values.Where(s => s.Entries.GetValueOrDefault("refresh") is { } e && e.State != "failed" && e.Hold == null && string.CompareOrdinal(e.Job?.LastPolled ?? "", notSince) < 0).Select(s => s.Id).ToHashSet(StringComparer.Ordinal));
+        TableWalk.State StateOf(string id)
+        {
+            if (onWork.Contains(id) || handing.ContainsKey(id)) return TableWalk.State.Started;   // on the work queue: a node has it, or it is a candidate there already
+            if (processing.Read(p => p.Get(id) != null)) return TableWalk.State.Started;
+            return full.Read(st => st.Get(id) is not { } s ? TableWalk.State.New
+                : s.ClaimBy == null && s.Entries.Count == 1 && s.Entries.GetValueOrDefault("sample") is { State: "pending", Hold: null } sm && Ready(sm, now) ? TableWalk.State.Waiting : TableWalk.State.Started);
+        }
+        return await TableWalk.NextAsync(srcOrdered, async s => memberCache.TryGetValue(s.Id, out var m) ? (m, false) : (memberCache[s.Id] = (await SourceTable.ReadMembersAsync(table, s.Id, ct)).Values, true),
+            StateOf, now, SourceWalk.Window, MemberReadsPerPass, SourceWalk.ListingsAhead, s => listable.Contains(s.Id));
+    }
+
+    /// <summary>The table walk hands a sample out: the upload gets its queue entry now if it has none ("things are added to the queue from an actual stage being initiated on them"), then the claim.</summary>
+    async Task<Claimed?> HandOutSampleAsync(string node, TableWalk.Item it, string now, CancellationToken ct)
+    {
+        if (!handing.TryAdd(it.Id, 0)) return null;
+        try
+        {
+            if (processing.Read(p => p.Get(it.Id) != null)) return null;
+            if (it.NewJob != null) await full.AppendLinesAsync(st => st.Get(it.Id) != null ? null : [QLine.Add(it.Id, "sample", it.NewJob, now, it.Priority, now)], ct);
+            var e = full.Read(st => st.Get(it.Id) is { ClaimBy: null } s ? s.Entries.GetValueOrDefault("sample") : null); if (e is not { State: "pending", Hold: null }) return null;
+            await work.AppendLinesAsync(st => st.Entry(it.Id, "sample") != null ? null : [QLine.Add(it.Id, "sample", e.Job ?? new JobDescriptor { Stage = "sample", JobId = it.Id, Url = "https://www.youtube.com/watch?v=" + it.Id, AddedAt = now }, now, e.Priority, now)], ct);
+            var h = await work.TryClaimForAsync(it.Id, node, (_, sub) => sub.ClaimBy == null && sub.Entries.GetValueOrDefault("sample") is { } x && x.Runnable(now) ? ["sample"] : null, ct);
+            return h == null ? null : new Claimed(it.Id, "sample", h.Epoch, h.Lease, work.Paths.Active(it.Id));
+        }
+        finally { handing.TryRemove(it.Id, out _); }
+    }
+
+    /// <summary>The table walk leaves one kind of waiting sample to the queue: an upload added by hand (its own priority, or a priority set on it) belongs to no source's members. Those go on the work queue as before.</summary>
+    async Task<int> TopUpOwnAsync(string now, CancellationToken ct)
+    {
+        var have = work.Read(w => w.Subjects.Values.SelectMany(s => s.Entries.Keys.Select(k => s.Id + "/" + k)).ToHashSet(StringComparer.Ordinal));
+        var own = full.Read(st => st.Subjects.Values.Where(s => s.ClaimBy == null && IsUpload(s) && s.Entries.GetValueOrDefault("sample") is { } e && Ready(e, now) && (e.Job?.OwnPriority != null || e.Job?.Explicit == true) && !have.Contains(s.Id + "/sample"))
+            .Select(s => (s.Id, E: s.Entries["sample"], s.Pub)).Take(JumpMax).ToList());
+        if (own.Count == 0) return 0;
+        int added = 0;
+        await work.AppendLinesAsync(st => { var at = work.NowUtc(); var l = own.Where(x => st.Entry(x.Id, "sample") == null).Select(x => { var j = x.E.Job!; j.Pub ??= x.Pub; return QLine.Add(x.Id, "sample", j, at, x.E.Priority, x.E.Due.Length > 0 ? x.E.Due : at); }).ToList(); added = l.Count; return l; }, ct);
+        return added;
+    }
+
     /// <summary>Walk mode: the due listings of the sources the walk has reached, in walk order, that the usual rule would not seed (a dynamic schedule while dynamic refresh is off); at most <paramref name="room"/>.</summary>
     List<(string Id, QEntry E)> WalkListings(string now, HashSet<string> have, int room)
     {
@@ -448,7 +541,7 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
     }
 
     /// <summary>Walk mode's hand-out order: classify, the availability sweep and a listing asked for by hand first; then by the place of the source: its listing, its ready downloads, its samples, newest first.</summary>
-    List<(bool Download, int I)> WalkSequence(List<(QSubject Subject, List<QEntry> Runnable)> cands, List<(string Id, int Priority)> downloads, string now) => full.Read(st =>
+    List<(bool Download, int I)> WalkSequence(List<(QSubject Subject, List<QEntry> Runnable)> cands, List<(string Id, int Priority)> downloads, string now, IReadOnlyList<TableWalk.Item>? fromTable = null) => full.Read(st =>
     {
         var src = SourceWalk.Sources(st, now); var items = new List<(int Tier, (SourceWalk.Key Key, string? Pub, string Id) At, int Sub, bool Download, int I)>();
         for (int i = 0; i < cands.Count; i++)
@@ -460,6 +553,7 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
         }
         for (int i = 0; i < downloads.Count; i++)
             if (st.Get(downloads[i].Id) is { } s) items.Add((1, (SourceWalk.KeyOf(s, src), s.Pub ?? s.Entries.GetValueOrDefault("download")?.Job?.Pub, s.Id), 1, true, i));
+        for (int i = 0; fromTable != null && i < fromTable.Count; i++) items.Add((1, (fromTable[i].Key, fromTable[i].Pub, fromTable[i].Id), 2, false, -1 - i));   // the table's window: samples, at their source's place
         return items.OrderBy(x => x.Tier).ThenBy(x => x.Tier == 0 ? default : x.At.Key).ThenBy(x => x.Sub).ThenBy(x => x.At, WalkOrder).Select(x => (x.Download, x.I)).ToList();
     });
 
@@ -586,9 +680,12 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
     async Task<int> TopUpRunsAsync(string now, CancellationToken ct)
     {
         await SourceAdmin.DecideTrustedAsync(full, ct);   // 0.13.124: a trusted source's new uploads are decided by the rules here, before a classify batch is made
+        if (store != null && MediaTables.For(store) is { } stb)
+            try { await SyncSourceRowsAsync(stb, ct); }
+            catch (Exception e) when (e is not OperationCanceledException) { if (!sourceRowsFailed) Log.Info("download service: the source rows could not be brought up to date: " + Redact.Sas(e.Message)); sourceRowsFailed = true; }
         var have = work.Read(w => w.Subjects.Values.SelectMany(s => s.Entries.Keys.Select(k => s.Id + "/" + k)).ToHashSet(StringComparer.Ordinal));
         var ctl = store != null ? ControlFile.Parse((await store.GetAsync(work.Paths.Control, ct))?.Data) : new ControlFile(); bool dyn = ctl.DynamicRefreshOn, cls = ctl.ClassifyOn;
-        bool was = walk; walk = WalkOverride ?? ctl.WalkOn; if (walk != was) { walkLooked = default; walkReach = null; Log.Info($"download service: work is handed out {(walk ? "in the order of the source walk" : "by the priority on each upload (the queue)")}"); }
+        bool was = walk; walk = WalkOverride ?? ctl.WalkOn; if (!walk) tableWindow = null; if (walk != was) { walkLooked = default; walkReach = null; Log.Info($"download service: work is handed out {(walk ? "in the order of the source walk" : "by the priority on each upload (the queue)")}"); }
         var due = full.Read(st => st.Subjects.Values.Where(s => s.ClaimBy == null).SelectMany(s => s.Entries.Values.Where(e => IsRun(e.Stage) && Ready(e, now) && QueueSplit.RefreshSeedable(e, dyn, cls)).Select(e => (s.Id, E: e))).ToList())
             .Where(x => !have.Contains(x.Id + "/" + x.E.Stage)).OrderByDescending(x => x.E.Priority).ThenBy(x => x.E.Due, StringComparer.Ordinal).ThenBy(x => x.Id, StringComparer.Ordinal).ToList();
         if (walk)
@@ -598,7 +695,7 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
             int asked = full.Read(st => st.Subjects.Values.Count(s => s.Entries.GetValueOrDefault("refresh") is { State: "pending" } r && r.Priority >= Protocol.RefreshNowPriority));
             if (asked < SourceWalk.ListingsAhead && walkReach is { } wr)
             {
-                var first = full.Read(st => SourceWalk.FirstListings(st, now, Protocol.Utc(Clock() - SourceWalk.ListAgain), wr.All ? null : wr.Reach).Take(SourceWalk.ListingsAhead - asked).ToList()); bool any = false;
+                var first = full.Read(st => SourceWalk.FirstListings(st, now, Protocol.Utc(Clock() - SourceWalk.ListAgain), wr.All ? null : wr.Reach, WalkTable != null && srcConfig != null ? id => string.IsNullOrEmpty(srcLastFull.GetValueOrDefault(id)) : null).Take(SourceWalk.ListingsAhead - asked).ToList()); bool any = false;
                 var passAt = DateTimeOffset.Parse(now, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal);
                 foreach (var id in first) any |= await Sources.TriggerAsync(full, id, "refresh", ct, () => passAt);   // due at this pass's own time, so this pass seeds them
                 if (any) due = full.Read(st => st.Subjects.Values.Where(s => s.ClaimBy == null).SelectMany(s => s.Entries.Values.Where(e => IsRun(e.Stage) && Ready(e, now) && QueueSplit.RefreshSeedable(e, dyn, cls)).Select(e => (s.Id, E: e))).ToList())
@@ -663,8 +760,8 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
         var now = work.NowUtc(); var ok = stages.Length == 0 ? (Func<string, bool>)(_ => true) : st => Array.IndexOf(stages, st) >= 0;
         var look = await work.LookAsync(st => st is "sample" or "refresh" or "classify" && ok(st), null, ct);
         var cands = look.Candidates; var downloads = ok("download") ? ReadyDownloads(now) : []; int checkedNow = 0; var started = Clock(); bool noMoreDownloads = false;
-        List<(bool Download, int I)> seq;
-        if (walk) seq = WalkSequence(cands, downloads, now);
+        List<(bool Download, int I)> seq; var fromTable = walk && ok("sample") ? tableWindow?.Items : null;
+        if (walk) seq = WalkSequence(cands, downloads, now, fromTable);
         else
         {   // the higher priority goes first; on a tie the download (its upload is one step further)
             seq = []; int ci = 0, di = 0;
@@ -672,6 +769,11 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
         }
         foreach (var (download, i) in seq)
         {
+            if (i < 0)
+            {   // 0.13.134: an upload of the table's window (index -1 - i): its queue entry is made now, as its sample is handed out
+                if (await HandOutSampleAsync(node, fromTable![-1 - i], now, ct) is { } tc) return tc;
+                continue;
+            }
             if (download)
             {
                 if (noMoreDownloads) continue;

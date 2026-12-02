@@ -21,7 +21,9 @@ public static class SourceTable
     /// <summary>The properties of a member row (the registry test checks docs/media-table.md names each).</summary>
     public static readonly string[] MemberFields = ["firstSeen", "lastSeen", "misses", "goneAt", "title", "duration", "channelId", "pub", "pubSource"];
     /// <summary>The properties of a source row.</summary>
-    public static readonly string[] SourceFields = ["kind", "name", "lastFullAt", "listed", "present", "added", "missed", "gone", "returned", "shortListing", "lastResult"];
+    /// <summary>0.13.134: the settings of a source on its row (every source has a row, listed or not): what the walk from the table orders and limits by. See TableWalk.ConfigOf.</summary>
+    public static readonly string[] ConfigFields = ["priority", "url", "ytId", "tabs", "schedule", "trusted", "halted", "haltReason", "subscribers", "lookBack", "maxHeight"];
+    public static readonly string[] SourceFields = ["kind", "name", "lastFullAt", "listed", "present", "added", "missed", "gone", "returned", "shortListing", "lastResult", .. ConfigFields];
     /// <summary>What a takedown adds to the upload row.</summary>
     public static readonly string[] UploadFields = ["goneAt", "goneFrom"];
 

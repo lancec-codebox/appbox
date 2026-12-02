@@ -187,6 +187,7 @@ public class SourceMembershipTests
         const int N = 2500, C = 250;
         var part = "member-" + r.Source;
         for (int i = 0; i < N; i += 100) await r.T.BatchInsertOrMergeAsync(part, Enumerable.Range(i, 100).Select(k => (Vid(k), new JsonObject { ["firstSeen"] = "2026-11-01T00:00:00Z", ["title"] = "t" + k, ["duration"] = 60.0, ["channelId"] = "UCx", ["pub"] = L(k).Pub, ["pubSource"] = "listing" })).ToList(), default);
+        await r.Svc.TopUpAsync(default);   // 0.13.134: the service's one read of the source rows, and the source's own row with its settings, are not this listing's requests
         int req = r.T.Requests, q = r.T.Pages, b = r.T.Batches, m = r.T.Merges, g = r.T.Gets;
         await r.Fold(Full(Enumerable.Range(0, N + C)));   // N known, C new
         Assert.Equal(3, r.T.Pages - q);                                    // ceil(2500/1000) pages of the one query

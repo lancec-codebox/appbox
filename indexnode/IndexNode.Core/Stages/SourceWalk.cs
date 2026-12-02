@@ -52,8 +52,9 @@ public static class SourceWalk
     /// <summary>The sources still to be listed in full for the first time, in walk order: not halted, not failed for good, not running, not asked for already, and not tried since <paramref name="notSinceUtc"/>.
     /// 0.13.131 (owner, 2026-12-02: "the walk should just go source by source. It shouldn't need to walk through all of the sources"): only the sources the walk has reached, those at or before
     /// <paramref name="reach"/> (the place of the last upload in the work queue's window); null: every source (nothing waits ahead of them).</summary>
-    public static IEnumerable<string> FirstListings(QueueState st, string nowUtc, string notSinceUtc, Key? reach = null) =>
-        Sources(st, nowUtc).Values.Where(x => x.NeverListed && (reach == null || x.Key.CompareTo(reach.Value) <= 0) && st.Get(x.Id) is { ClaimBy: null } s && s.Entries["refresh"] is var e && e.State != "failed" && e.Hold == null && !(e.State == "pending" && e.Priority >= Protocol.RefreshNowPriority)
+    /// <param name="neverListed">0.13.134: who was never listed in full, when the table says (its source rows' last full listing); null: what the source's queue job records.</param>
+    public static IEnumerable<string> FirstListings(QueueState st, string nowUtc, string notSinceUtc, Key? reach = null, Func<string, bool>? neverListed = null) =>
+        Sources(st, nowUtc).Values.Where(x => (neverListed?.Invoke(x.Id) ?? x.NeverListed) && (reach == null || x.Key.CompareTo(reach.Value) <= 0) && st.Get(x.Id) is { ClaimBy: null } s && s.Entries["refresh"] is var e && e.State != "failed" && e.Hold == null && !(e.State == "pending" && e.Priority >= Protocol.RefreshNowPriority)
             && string.CompareOrdinal(e.Job?.LastPolled ?? "", notSinceUtc) < 0).OrderBy(x => x.Key).Select(x => x.Id);
 
     /// <summary>The sources an upload came from: what any of its entries' jobs records (the download made after a sample check does not repeat it; the sample entry beside it does).</summary>

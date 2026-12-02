@@ -221,7 +221,8 @@ public sealed class QueueState
                             if (l.Trash != null) { e.Trash = l.Trash; e.TrashWhy = l.Why; e.TrashDeletedAt = null; }
                             e.State = l.State ?? "done"; e.FinishedAt = l.At; e.Node = l.By; e.LastError = null; e.Permanent = null; if (l.Job != null) e.Job = l.Job;
                             if (e.State == "pending") { e.Due = l.Due ?? e.Due; e.Attempts = 0; e.StepsDone = null; if (l.Job != null) e.Priority = l.Job.Priority; }   // a source or the classifier: run again later
-                            else if (e.State == "done") { var keep = e.Job?.Result; e.Job = Slim(e.Job); if (keep != null && e.Job != null) e.Job.Result = keep; }   // 0.13.26: a finished refresh / classify on the work queue keeps its result until the service folds it
+                            else if (e.State == "done" && e.Stage != "refresh") { var keep = e.Job?.Result;   // 0.13.134: not a source's entry: it is the source's record (a finished listing stripped trusted, tabs, schedule, look-back)
+                                 e.Job = Slim(e.Job); if (keep != null && e.Job != null) e.Job.Result = keep; }   // 0.13.26: a finished refresh / classify on the work queue keeps its result until the service folds it
                         }
                     }
                     if (l.Stage == "group" && l.Step == null && l.JoinKind != null) { sub.JoinOf = l.Join; sub.JoinKind = l.JoinKind; }

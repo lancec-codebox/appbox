@@ -82,6 +82,8 @@ One row per quarter hour (row key: the quarter's UTC start, `yyyy-MM-ddTHH:mm:ss
 
 ## `source` rows (0.13.117)
 
+0.13.134: **every source has a row**, listed or not. The download service writes the settings (`priority` ... `maxHeight`) from the source's queue entry whenever they change (one read of the partition at its start, then batches of the changed rows only) and reads the walk's order from them; a row without `lastFullAt` is a source never listed in full.
+
 One merge per full listing (the import writes `kind`, `name`, `present` and `lastResult`; a row that already has `lastFullAt` keeps its counts). `sources list` shows `present`, `added` and `gone`.
 
 | Property | Meaning |
@@ -96,6 +98,14 @@ One merge per full listing (the import writes `kind`, `name`, `present` and `las
 | `returned` | members that were gone and came back in it |
 | `shortListing` | true when the listing was suspect (under 80% of the present members) and nothing was marked missing |
 | `lastResult` | one short line saying what the last fold did |
+| `priority` | 0.13.134 the source's priority (the walk takes higher first) |
+| `url`, `ytId`, `tabs` | its YouTube address, id and the channel tabs a listing reads (comma-separated; empty = videos) |
+| `schedule` | once, off, dynamic, an interval or daily@hh:mm; empty = dynamic |
+| `trusted` | true: its uploads skip the AI classify (the rules still apply) |
+| `halted`, `haltReason` | true while the source is halted, and why |
+| `subscribers` | a channel's subscriber count, written by the listing that reported it |
+| `lookBack` | how many of a channel's newest members the walk takes (0 = all: a playlist) |
+| `maxHeight` | the height its downloads ask for |
 
 ## `upload` row: takedowns (0.13.117)
 
