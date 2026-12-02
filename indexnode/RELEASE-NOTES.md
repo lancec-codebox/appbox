@@ -1,3 +1,9 @@
+## 0.13.138
+
+- **The catalogue entry outside the AI steps** (owner 2026-12-02: "something that can spit out a manifest ... that you could send to your Haiku ... (so not going through hexad)"; "our generated description and title should go directly into Azure Table as top-level fields").
+  - `indexnode describe export --job <id> --out <folder>`: one folder with everything the entry is written from: `prompt.md` (from the new template `Prompts/entry.yaml`, entry-1: accurate titles, a short description, the full plot outline, the leads), `text.zh.txt` (the whole text track, `[h:mm:ss] text`), `cues.zh.json`, the pictures (thumbnail, a contact sheet per main face, the poster sheet), `manifest.json` and `answer.example.json`. It reads the store and writes only the folder.
+  - `indexnode describe ingest --job <id> --from <answer.json> [--write]`: checks an answer (format v1: title en/zh, officialName, description, plotOutline, leads, optional English cues) and prints what it would write: the `upload` row's `entry*` properties (docs/media-table.md), the plot outline in the table up to 32,000 characters (else a blob `entry/plot.en.txt`), cues to the blob `entry/cues.en.json`. Nothing is written without `--write`.
+
 ## 0.13.137
 
 - **Fix: a job claimed by a node that then went away was never handed out again.** A node that exits while it holds a job (stopped for an exit change, a runner that ended) leaves its claim in the work queue, and the service only hands out what nobody holds. Each pass now gives back every claim older than 3 minutes whose active file is no longer held (`DownloadService.ReleaseDeadClaimsAsync`; one listing of `jobs/active/`, only when such a claim exists): the job is pending again with no attempt counted. Seen on 2026-12-02: a listing claimed at 22:19Z by a node that exited two seconds later, and the samples and downloads of round 15's stopped nodes, shown as "being sampled" all day.

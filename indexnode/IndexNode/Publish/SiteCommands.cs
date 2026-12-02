@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using System.Text.Json;
 
 namespace IndexNode;
@@ -124,6 +125,7 @@ public static class SiteCommands
     public static async Task<int> DescribeAsync(Args a)
     {
         if (a.Positional.FirstOrDefault() == "ending") return await DescribeEndingAsync(a);
+        if (a.Positional.FirstOrDefault() is "export" or "ingest") return await EntryAsync(a);
         var local = a.Get("local") ?? (a.Get("job") != null ? null : throw new ArgumentException("describe --local <job folder> | --job <id> [--dry] [--out <file>] [--raw-dir <dir>] [--ai-... ]  (--job reads the store, writes only --out)"));
         if (local == null && a.Get("out") == null) throw new ArgumentException("describe --job <id> needs --out <file>: it never writes the store");
         var cfg = NodeConfig.Load(); var ai = AiConfig.Resolve(cfg.Ai, k => a.Get(k), Environment.GetEnvironmentVariable); var ct = CancellationToken.None;
@@ -153,6 +155,43 @@ public static class SiteCommands
             Console.WriteLine("describe: done"); return 0;
         }
         finally { try { Directory.Delete(work, true); } catch { } }
+    }
+
+    /// <summary>
+    /// 0.13.138 (owner 2026-12-02: a manifest any model can answer, outside hexad; the entry's title and description as top-level table fields):
+    /// `describe export --job <id> --out <folder>` writes the inputs and the prompt (see Entry.ExportAsync); it reads the store and writes only the folder.
+    /// `describe ingest --job <id> --from <answer.json> [--write]` checks an answer and shows what it would write (the upload row's entry* properties, blobs for what is too big);
+    /// only with --write does it write them.
+    /// </summary>
+    static async Task<int> EntryAsync(Args a)
+    {
+        var sub = a.Positional[0]; var id = a.Get("job") ?? throw new ArgumentException($"describe {sub} --job <upload id> ...");
+        var cfg = NodeConfig.Load(); var ct = CancellationToken.None;
+        if (string.IsNullOrEmpty(cfg.Sas)) throw new InvalidOperationException("no SAS: run 'indexnode config set-sas <url>' or set INDEXNODE_SAS_URL");
+        var raw = new RestStore(Commands.NewHttp(), cfg.Sas); var paths = new Paths(a.Get("prefix") ?? "index/");
+        var src = new StoreJob(StageZipStore.Wrap(raw), paths, id);
+        async Task<JsonObject?> VideoOf(string u) => await raw.GetAsync(paths.Video(u, "video.json"), ct) is { } b ? JsonNode.Parse(b.Data) as JsonObject : null;
+        var video = await VideoOf(id) ?? throw new ArgumentException($"no upload {id} (no videos/{id}/video.json)");
+        if (sub == "export")
+        {
+            var outDir = a.Get("out") ?? throw new ArgumentException("describe export --job <id> --out <folder>");
+            var m = await Entry.ExportAsync(src, video, outDir, ct, async u => (string?)(await VideoOf(u))?["youtube"]?["title"]);
+            Console.WriteLine($"describe export: {outDir}: prompt.md, text.zh.txt ({m["cues"]} lines, {m["textChars"]} characters), {((JsonArray)m["images"]!).Count} picture(s), manifest.json, answer.example.json; the answer goes to {Entry.AnswerFile}");
+            return 0;
+        }
+        var from = a.Get("from") ?? throw new ArgumentException("describe ingest --job <id> --from <answer.json> [--write]");
+        var answer = JsonNode.Parse(File.ReadAllText(from)) as JsonObject ?? throw new ArgumentException(from + " is not a JSON object");
+        double dur = double.TryParse((string?)video["youtube"]?["durationSeconds"] ?? "", System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var dv) ? dv : 0;
+        var clusters = await src.ReadAsync("cast/clusters.json", ct) is { } cb && JsonNode.Parse(cb)?["clusters"] is JsonArray ca ? ca.OfType<JsonObject>().Select(c => (int)c["id"]!).ToList() : null;
+        var plan = Entry.Check(answer, id, dur, clusters, Protocol.NowUtc());
+        Console.WriteLine($"describe ingest: {id}: the upload row gets {plan.Row.Count} entry properties:");
+        foreach (var (k, v) in plan.Row) { var t = v?.ToString() ?? ""; Console.WriteLine($"  {k,-17} {(t.Length > 110 ? t[..110] + $"... ({t.Length} characters)" : t)}"); }
+        foreach (var (name, bytes) in plan.Blobs) Console.WriteLine($"  blob videos/{id}/{name} ({bytes.Length:N0} bytes)");
+        foreach (var n in plan.Notes) Console.WriteLine("  note: " + n);
+        if (!a.Has("write")) { Console.WriteLine("dry run: nothing written (add --write to write the row and the blobs)"); return 0; }
+        var table = MediaTables.For(raw) ?? throw new InvalidOperationException("no media table: 'indexnode config set-media-table-sas <url>' (or INDEXNODE_MEDIA_TABLE_SAS_URL)");
+        int reqs = await Entry.WriteAsync(raw, paths, table, plan, ct);
+        Console.WriteLine($"describe ingest: written ({reqs} request(s))"); return 0;
     }
 
     /// <summary>Keeps every JSON answer of the model in a folder (describe --raw-dir), to look at what the post-processing was given.</summary>

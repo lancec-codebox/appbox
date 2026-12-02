@@ -1,0 +1,35 @@
+# The entry prompt: what our catalogue says about one drama: its titles, a short description, the full plot outline, and its leads.
+# Used by `indexnode describe export` (rendered into prompt.md, answered by a person or by any model with an answer.json that `indexnode describe ingest` checks)
+# and later by an AI step. The C# fills the {placeholders}; there is no other copy of this text.
+# Prompt version history (newest first):
+#   entry-1 (2026-12-02): owner: accurate titles (YouTube titles are often deceptive: "inner voice" with no inner voice), a short description and a full plot outline, the leads
+version: entry-1
+
+intro: |
+  You write the catalogue entry for ONE short drama (a Chinese web drama uploaded to YouTube as one long video). Work only from the evidence in this folder: the files named below.
+  Read them all before you write. When the evidence does not show something, leave it out; never guess and never take a claim from the YouTube title or description that the text track does not bear out.
+
+inputs: |
+  ## The evidence
+  - Upload {upload}: YouTube title (as the uploader wrote it, a sales pitch, often inaccurate): {youtubeTitle}
+  - Channel: {channel}. Length: {duration}.
+  - Upload description (the uploader's words):
+  {youtubeDescription}
+  - The text track: `{textFile}`, {cueCount} lines `[h:mm:ss] text` in Chinese ({textSource}). This is the main evidence: it is what the characters say, in order.
+  - Credits read from the video: {credits}
+  - The main faces, found by face clustering (cluster id, seconds on screen, first seen): {clusters}
+  - Pictures (open each): {images}. A cluster's contact sheet shows 12 numbered head shots of that one face.
+
+rules: |
+  ## What to write (English unless the field says Chinese)
+  - **title.en**: our title for the entry. Concise (at most about 70 characters), plain words, and tempting enough to make someone want to watch, but ACCURATE: every claim in it must happen in the drama as the text track shows it. Uploader titles often promise what the drama does not have (an "inner voice", a "rebirth", a "system", a "CEO", a "genius baby"): use such a word only when the story really has it. No hashtags, emoji, brackets, actor names, channel names, "full version", "all episodes" or episode counts. Never reveal a twist or the ending.
+  - **title.zh**: the same title in Chinese, written fresh in the style of Chinese short-drama titles (not a word-for-word translation of title.en), equally accurate.
+  - **officialName**: the drama's own name when the video or the description gives one (a title card, 劇名 / 剧名 in the description): `zh` exactly as given, `en` a faithful translation. null when there is none.
+  - **description.en**: 2-4 sentences for the entry page: who the lead is, the situation at the start, and the arc the drama itself announces early (what she or he sets out to do). It may name the antagonists as the drama presents them at the start. It NEVER reveals a twist, a hidden identity, a culprit or the ending.
+  - **plotOutline.en**: the whole story in order, ending included (spoilers allowed here): 300-900 words in plain paragraphs, one per stretch of the story, with the characters' names used the same way throughout. Say what happens, not how good it is.
+  - **leads**: the female lead and the male lead (two of each only when the story truly has dual leads), then the other main characters (those whose own actions drive the story: rivals, villains, second leads, key family). For each: `role` ("female lead", "male lead" or "main"), `cluster` (the face cluster id when you can match the person to one of the contact sheets, else null), `character` {en, zh} (the character's name as said in the text track; en in pinyin or the established English name), `actor` (the actor's name only when the credits or the description give it, else null), and `who`: one short line about who the character is at the start, no spoilers.
+  - Do not fill **cues**: the subtitle translation is a separate job.
+
+answer: |
+  ## The answer
+  Write `{answerFile}` in this folder: ONE JSON object of the shape in `answer.example.json`, with `"v": 1` and `"upload": "{upload}"` kept as they are, `source` saying who wrote it (for example "haiku subagent" or "owner"), and nothing else in the file.

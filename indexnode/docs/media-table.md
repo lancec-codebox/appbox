@@ -107,6 +107,21 @@ One merge per full listing (the import writes `kind`, `name`, `present` and `las
 | `lookBack` | how many of a channel's newest members the walk takes (0 = all: a playlist) |
 | `maxHeight` | the height its downloads ask for |
 
+### Catalogue entry (`describe ingest --write`, 0.13.138)
+
+Written only by `indexnode describe ingest --job <id> --from <answer.json> --write` (one merge), from an answer to `describe export` (a person or any model). Read by nothing in the node yet; the site pack will.
+
+| Property | Meaning |
+|---|---|
+| `entryTitle`, `entryTitleZh` | our title for the entry, English and Chinese (accurate: nothing the drama does not have) |
+| `entryName`, `entryNameZh` | the drama's own name when the video or description gives one (Chinese as given, English translated); empty when none |
+| `entryDescription` | the short description for the entry page (2-4 sentences, no twist, no ending) |
+| `entryPlotOutline` | the whole plot in order, ending included (empty when it is over 32,000 characters: see `entryPlotBlob`) |
+| `entryPlotBlob` | `entry/plot.en.txt` (under the upload's folder) when the plot outline was too long for the table, else empty |
+| `entryLeads` | JSON array: `{role, cluster, character {en, zh}, actor, who}`; roles female lead, male lead, main |
+| `entryCuesBlob` | `entry/cues.en.json` when the answer carried English cues (`[{start, end, en}]`) |
+| `entrySource`, `entryAt`, `entryVersion` | who wrote the answer (e.g. "haiku subagent", "owner"), when it was ingested (server time), the answer format (1) |
+
 ## `upload` row: takedowns (0.13.117)
 
 | Property | Meaning |

@@ -1,0 +1,151 @@
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace IndexNode;
+
+/// <summary>
+/// 0.13.138 the catalogue entry by hand or by any model (owner, 2026-12-02: "something that can spit out a manifest ... that you could send to your Haiku ... (so not going through hexad)";
+/// "our generated description and title should go directly into Azure Table as top-level fields").
+/// <para><see cref="ExportAsync"/> writes one folder per upload: <c>prompt.md</c> (from Prompts/entry.yaml), <c>text.zh.txt</c> (the whole text track, <c>[h:mm:ss] text</c>), <c>cues.zh.json</c>,
+/// the pictures (thumbnail, a contact sheet per main face cluster, the poster sheet), <c>manifest.json</c> and <c>answer.example.json</c>. Whoever answers writes <c>answer.json</c>.</para>
+/// <para><see cref="Check"/> turns an answer into a <see cref="Plan"/>: the <c>upload</c> row's <c>entry*</c> properties, and the blobs for what does not fit a table property.
+/// <see cref="WriteAsync"/> writes a plan (the command does only with <c>--write</c>).</para>
+/// </summary>
+public static class Entry
+{
+    public const int V = 1;
+    public const string AnswerFile = "answer.json";
+    /// <summary>The <c>upload</c> row properties an entry writes (docs/media-table.md names each).</summary>
+    public static readonly string[] UploadFields = ["entryTitle", "entryTitleZh", "entryName", "entryNameZh", "entryDescription", "entryPlotOutline", "entryPlotBlob", "entryLeads", "entryCuesBlob", "entrySource", "entryAt", "entryVersion"];
+    /// <summary>A table string property holds at most 32,767 characters; a plot outline over this goes to a blob (entry/plot.en.txt) instead.</summary>
+    public const int TableTextMax = 32000;
+    public static readonly string[] Roles = ["female lead", "male lead", "main"];
+    static readonly JsonSerializerOptions Pretty = new() { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+
+    static string Clock(double s) { int t = (int)Math.Max(0, s); return $"{t / 3600}:{t / 60 % 60:D2}:{t % 60:D2}"; }
+    static bool HasHan(string? s) => s != null && s.Any(c => c >= '㐀' && c <= '鿿');
+
+    /// <summary>Writes the export folder for one upload; returns the manifest. <paramref name="video"/> is the upload's video.json (null: what info.json says).</summary>
+    public static async Task<JsonObject> ExportAsync(IJobSource src, JsonObject? video, string outDir, CancellationToken ct, Func<string, Task<string?>>? otherTitle = null)
+    {
+        Directory.CreateDirectory(outDir);
+        var images = Path.Combine(outDir, "images");
+        var d = await DescribeJob.GatherAsync(src, images, ct);   // the same inputs describe uses; refuses an upload with no text or no duration
+        var yt = video?["youtube"] as JsonObject;
+        string ytTitle = (string?)yt?["title"] ?? d.Title, channel = (string?)yt?["channel"] ?? "", ytDesc = (string?)yt?["description"] ?? d.Description;
+        File.WriteAllText(Path.Combine(outDir, "text.zh.txt"), string.Join('\n', d.Cues.Select(c => $"[{Clock(c.Start)}] {c.Text.Replace('\n', ' ')}")) + "\n");
+        File.WriteAllText(Path.Combine(outDir, "cues.zh.json"), new JsonArray(d.Cues.Select(c => (JsonNode)new JsonObject { ["start"] = Math.Round(c.Start, 2), ["end"] = Math.Round(c.End, 2), ["zh"] = c.Text }).ToArray()).ToJsonString(Pretty));
+        var pics = new List<string>(); if (d.Thumb != null) pics.Add("images/thumb.jpg");
+        foreach (var c in d.Clusters) if (d.Sheets.ContainsKey(c.Id)) pics.Add($"images/sheet_{c.Id}.jpg");
+        if (d.PosterSheet != null) pics.Add("images/poster_sheet.jpg");
+        // another upload of the same drama (the group step joined this one to it): its YouTube title is one more candidate, never the truth
+        var g = video?["grouping"] as JsonObject; var join = (string?)g?["proposal"]?["joinUpload"] ?? (string?)g?["joinUpload"];
+        var others = new JsonArray();
+        if (join != null && otherTitle != null && await otherTitle(join) is { } ot) others.Add(new JsonObject { ["upload"] = join, ["youtubeTitle"] = ot });
+        var pf = PromptFile.Load("entry");
+        string clusters = d.Clusters.Count == 0 ? "none found" : string.Join("; ", d.Clusters.Select(c => $"{c.Id} ({c.ScreenSeconds:0} s, from {Clock(c.FirstSeen)}{(c.Masked ? ", often masked" : "")}{(d.Sheets.ContainsKey(c.Id) ? $", sheet images/sheet_{c.Id}.jpg" : ", no sheet")})"));
+        var prompt = new StringBuilder();
+        prompt.AppendLine(pf.Text("intro")).AppendLine();
+        prompt.AppendLine(pf.Fill("inputs", new Dictionary<string, string>
+        {
+            ["upload"] = src.JobId, ["youtubeTitle"] = ytTitle, ["channel"] = channel.Length > 0 ? channel : "(unknown)", ["youtubeDescription"] = string.IsNullOrWhiteSpace(ytDesc) ? "(none)" : ytDesc.Trim(),
+            ["duration"] = $"{Clock(d.Duration)} ({d.Duration:0} s)", ["textFile"] = "text.zh.txt", ["textSource"] = d.TextSource, ["cueCount"] = d.Cues.Count.ToString(),
+            ["credits"] = d.Credits.Count == 0 ? "none" : string.Join(" | ", d.Credits), ["clusters"] = clusters, ["images"] = pics.Count == 0 ? "none" : string.Join(", ", pics),
+        }));
+        if (others.Count > 0) prompt.AppendLine("- The same drama was also uploaded as: " + string.Join("; ", others.Select(o => $"{o!["upload"]} \"{o["youtubeTitle"]}\""))).AppendLine();
+        prompt.AppendLine(pf.Text("rules")).AppendLine();
+        prompt.AppendLine(pf.Fill("answer", new Dictionary<string, string> { ["answerFile"] = AnswerFile, ["upload"] = src.JobId }));
+        File.WriteAllText(Path.Combine(outDir, "prompt.md"), prompt.ToString());
+        var example = new JsonObject
+        {
+            ["v"] = V, ["upload"] = src.JobId, ["source"] = "",
+            ["title"] = new JsonObject { ["en"] = "", ["zh"] = "" }, ["officialName"] = new JsonObject { ["zh"] = "", ["en"] = "" },
+            ["description"] = new JsonObject { ["en"] = "" }, ["plotOutline"] = new JsonObject { ["en"] = "" },
+            ["leads"] = new JsonArray(new JsonObject { ["role"] = "female lead", ["cluster"] = d.Clusters.Count > 0 ? d.Clusters[0].Id : null, ["character"] = new JsonObject { ["en"] = "", ["zh"] = "" }, ["actor"] = null, ["who"] = "" }),
+            ["cues"] = null,
+        };
+        File.WriteAllText(Path.Combine(outDir, "answer.example.json"), example.ToJsonString(Pretty));
+        var manifest = new JsonObject
+        {
+            ["v"] = V, ["kind"] = "entry-export", ["upload"] = src.JobId, ["promptVersion"] = pf.Version, ["at"] = Protocol.NowUtc(),
+            ["youtube"] = new JsonObject { ["title"] = ytTitle, ["channel"] = channel, ["url"] = (string?)yt?["url"] ?? $"https://www.youtube.com/watch?v={src.JobId}", ["uploadDate"] = (string?)yt?["uploadDate"], ["description"] = ytDesc },
+            ["otherUploads"] = others, ["durationSeconds"] = Math.Round(d.Duration, 1), ["textSource"] = d.TextSource, ["cues"] = d.Cues.Count, ["textChars"] = d.Cues.Sum(c => c.Text.Length),
+            ["credits"] = new JsonArray(d.Credits.Select(c => (JsonNode?)JsonValue.Create(c)).ToArray()),
+            ["clusters"] = new JsonArray(d.Clusters.Select(c => (JsonNode?)new JsonObject { ["id"] = c.Id, ["screenSeconds"] = Math.Round(c.ScreenSeconds, 1), ["first"] = Math.Round(c.FirstSeen, 1), ["masked"] = c.Masked, ["sheet"] = d.Sheets.ContainsKey(c.Id) ? $"images/sheet_{c.Id}.jpg" : null }).ToArray()),
+            ["images"] = new JsonArray(pics.Select(p => (JsonNode?)JsonValue.Create(p)).ToArray()),
+            ["files"] = new JsonArray("prompt.md", "text.zh.txt", "cues.zh.json", "answer.example.json"), ["answerFile"] = AnswerFile,
+        };
+        File.WriteAllText(Path.Combine(outDir, "manifest.json"), manifest.ToJsonString(Pretty));
+        return manifest;
+    }
+
+    /// <summary>What an answer would write: the upload row's properties, and the blobs (store-relative to the upload's folder) with their bytes.</summary>
+    public sealed record Plan(string Upload, JsonObject Row, Dictionary<string, byte[]> Blobs, List<string> Notes);
+
+    /// <summary>Checks an answer; every problem is named in one ArgumentException. <paramref name="duration"/> and <paramref name="clusters"/> come from the upload (0 / null: not checked).</summary>
+    public static Plan Check(JsonObject a, string upload, double duration, IReadOnlyCollection<int>? clusters, string nowUtc)
+    {
+        var bad = new List<string>(); var notes = new List<string>();
+        string? S(JsonNode? n) => n is JsonValue v && v.TryGetValue<string>(out var s) ? s.Trim() : null;
+        if ((int?)a["v"] != V) bad.Add($"v must be {V}");
+        if (S(a["upload"]) != upload) bad.Add($"upload must be \"{upload}\" (the answer says \"{S(a["upload"])}\")");
+        string? te = S(a["title"]?["en"]), tz = S(a["title"]?["zh"]), ne = S(a["officialName"]?["en"]), nz = S(a["officialName"]?["zh"]), de = S(a["description"]?["en"]), po = S(a["plotOutline"]?["en"]), src = S(a["source"]);
+        if (string.IsNullOrEmpty(te)) bad.Add("title.en is empty"); else if (te.Length > 120) bad.Add($"title.en is {te.Length} characters (at most 120)");
+        if (HasHan(te)) bad.Add("title.en has Chinese characters");
+        if (tz != null && tz.Length > 80) bad.Add($"title.zh is {tz.Length} characters (at most 80)");
+        if (string.IsNullOrEmpty(de)) bad.Add("description.en is empty"); else if (de.Length > 1500) bad.Add($"description.en is {de.Length} characters (at most 1,500)");
+        if (HasHan(de)) bad.Add("description.en has Chinese characters");
+        if (po != null && HasHan(po)) bad.Add("plotOutline.en has Chinese characters");
+        if (string.IsNullOrEmpty(src)) bad.Add("source is empty (say who wrote the answer)");
+        var leads = new JsonArray();
+        if (a["leads"] is JsonArray la)
+            foreach (var (l, i) in la.Select((x, i) => (x as JsonObject, i)))
+            {
+                if (l == null) { bad.Add($"leads[{i}] is not an object"); continue; }
+                var role = S(l["role"]); if (!Roles.Contains(role)) bad.Add($"leads[{i}].role \"{role}\" is not one of {string.Join(", ", Roles)}");
+                int? cl = l["cluster"] is JsonValue cv && cv.TryGetValue<int>(out var ci) ? ci : null;
+                if (cl != null && clusters != null && !clusters.Contains(cl.Value)) bad.Add($"leads[{i}].cluster {cl} is not one of the upload's clusters ({string.Join(", ", clusters)})");
+                var ce = S(l["character"]?["en"]); if (string.IsNullOrEmpty(ce)) bad.Add($"leads[{i}].character.en is empty");
+                leads.Add(new JsonObject { ["role"] = role, ["cluster"] = cl, ["character"] = new JsonObject { ["en"] = ce, ["zh"] = S(l["character"]?["zh"]) }, ["actor"] = S(l["actor"]), ["who"] = S(l["who"]) });
+            }
+        else bad.Add("leads is missing");
+        if (!leads.Any(l => (string?)l!["role"] is "female lead" or "male lead")) bad.Add("leads has no female lead and no male lead");
+        var row = new JsonObject
+        {
+            ["entryTitle"] = te, ["entryTitleZh"] = tz ?? "", ["entryName"] = ne ?? "", ["entryNameZh"] = nz ?? "", ["entryDescription"] = de,
+            ["entryLeads"] = leads.ToJsonString(), ["entrySource"] = src, ["entryAt"] = nowUtc, ["entryVersion"] = V,
+        };
+        var blobs = new Dictionary<string, byte[]>();
+        if (string.IsNullOrEmpty(po)) notes.Add("no plot outline");
+        else if (po.Length <= TableTextMax) { row["entryPlotOutline"] = po; row["entryPlotBlob"] = ""; }
+        else { blobs["entry/plot.en.txt"] = Encoding.UTF8.GetBytes(po); row["entryPlotOutline"] = ""; row["entryPlotBlob"] = "entry/plot.en.txt"; notes.Add($"plot outline is {po.Length} characters: it goes to the blob entry/plot.en.txt"); }
+        if (a["cues"] is JsonArray cues && cues.Count > 0)
+        {
+            var clean = new JsonArray(); double last = -1;
+            foreach (var (c, i) in cues.Select((x, i) => (x as JsonObject, i)))
+            {
+                double? s = (double?)c?["start"], e = (double?)c?["end"]; var en = S(c?["en"]);
+                if (s == null || e == null || e <= s || s < 0) { bad.Add($"cues[{i}]: start and end must be numbers with end after start"); continue; }
+                if (duration > 0 && e > duration + 5) { bad.Add($"cues[{i}] ends at {e:0.0} s, after the upload ({duration:0} s)"); continue; }
+                if (string.IsNullOrEmpty(en)) { bad.Add($"cues[{i}].en is empty"); continue; }
+                if (s < last) bad.Add($"cues[{i}] starts before the cue before it");
+                last = s.Value; clean.Add(new JsonObject { ["start"] = s, ["end"] = e, ["en"] = en });
+                if (bad.Count > 20) break;
+            }
+            blobs["entry/cues.en.json"] = Encoding.UTF8.GetBytes(clean.ToJsonString()); row["entryCuesBlob"] = "entry/cues.en.json";
+            notes.Add($"{clean.Count} English cue(s) go to the blob entry/cues.en.json");
+        }
+        if (bad.Count > 0) throw new ArgumentException("the answer is not usable:\n- " + string.Join("\n- ", bad));
+        return new Plan(upload, row, blobs, notes);
+    }
+
+    /// <summary>Writes a plan: the blobs first (under the upload's folder), then one merge of the upload row. Returns the requests made.</summary>
+    public static async Task<int> WriteAsync(IStore store, Paths paths, IMediaTable table, Plan p, CancellationToken ct)
+    {
+        int n = 0;
+        foreach (var (name, bytes) in p.Blobs) { await store.PutAsync(paths.Video(p.Upload, name), bytes, null, null, false, ct, name.EndsWith(".json") ? "application/json" : "text/plain; charset=utf-8"); n++; }
+        await table.MergeAsync("upload", p.Upload, p.Row, ct); n++;
+        return n;
+    }
+}
