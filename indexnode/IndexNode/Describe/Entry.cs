@@ -25,10 +25,10 @@ public static class Entry
 
     /// <summary>
     /// 0.13.138 (owner, 2026-12-02: "In cases where the leads names are not shown, we should probably pass the comments since the leads names are often mentioned there ... to avoid calling AI if comments don't contain lead names"):
-    /// the comments that name who plays whom, found without AI: a role marker followed by a separator and a name ("ML: Hu Jiahao", "女主：黎晟萱", "主演是尤洋"). A question ("男主叫什么名字？") or a comment
+    /// the comments that name who plays whom, found without AI: a role word, then a colon or a dash (whitespace allowed either side; owner, 2026-12-02), then a name ("ML: Hu Jiahao", "女主：黎晟萱", "FL - You Yang"). A question ("男主叫什么名字？") or a comment
     /// that only mentions the leads does not count. On a sample of 80 uploads on 2026-12-02: 39 had comments, the uploader's description named the actors in 12, and comments named them in about 4 more.
     /// </summary>
-    static readonly System.Text.RegularExpressions.Regex NamesActor = new(@"(?:\b(?:FL|ML|SFL|SML)\b|女主角?|男主角?|女一|男一|女二|男二|主演|演员|演員|cast)\s*(?:[:：=]|是|叫|饰|飾)\s*(?![吗嗎呢？?什谁誰哪])[\p{IsCJKUnifiedIdeographs}A-Za-z][\p{IsCJKUnifiedIdeographs}A-Za-z .·]{1,30}", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+    static readonly System.Text.RegularExpressions.Regex NamesActor = new(@"(?:\b(?:FL|ML|SFL|SML)\b|女主角?|男主角?|女一|男一|女二|男二|主演|演员|演員|cast)\s*[:：\-–—－]\s*(?![吗嗎呢？?什谁誰哪])[\p{IsCJKUnifiedIdeographs}A-Za-z][\p{IsCJKUnifiedIdeographs}A-Za-z .·]{1,30}", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
     public static List<string> CommentsNamingActors(IEnumerable<string> texts, int max = 20) =>
         texts.Where(t => !string.IsNullOrWhiteSpace(t) && NamesActor.IsMatch(t)).Select(t => t.Replace('\n', ' ').Trim()).Select(t => t.Length > 300 ? t[..300] + "..." : t).Distinct().Take(max).ToList();
 
