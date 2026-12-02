@@ -21,9 +21,12 @@ public static class QueueStats
     /// <summary>The quarter hour a time belongs to: one row per quarter, so a second writer or a restart merges into the same row.</summary>
     public static string RowKey(DateTimeOffset t) { var u = t.UtcDateTime; return new DateTime(u.Year, u.Month, u.Day, u.Hour, u.Minute / 15 * 15, 0, DateTimeKind.Utc).ToString("yyyy-MM-ddTHH:mm:ssZ"); }
 
-    public static SortedDictionary<string, int> Count(JobQueue full, JobQueue processing, string nowUtc)
+    /// <param name="work">The download work queue: a node's claim on a sample or a download is made there, not in the full queue, so "being sampled" and "downloading" need it.</param>
+    public static SortedDictionary<string, int> Count(JobQueue full, JobQueue processing, string nowUtc, JobQueue? work = null)
     {
         var c = new SortedDictionary<string, int>(StringComparer.Ordinal); foreach (var k in Keys) c[k] = 0;
+        var inHand = work?.Read(st => st.Subjects.Values.Where(s => s.ClaimBy != null).Select(s => s.Id).ToHashSet(StringComparer.Ordinal)) ?? [];
+        static bool Halted(QEntry e) => e.LastError?.StartsWith("source halted: ", StringComparison.Ordinal) ?? false;
         full.Read(st =>
         {
             foreach (var s in st.Subjects.Values)
@@ -38,7 +41,7 @@ public static class QueueStats
                 var open = s.Entries.Values.Where(e => !e.Final && e.Stage is "sample" or "check" or "download").ToList();
                 if (open.Count > 0)
                 {
-                    bool claimed = s.ClaimBy != null;
+                    bool claimed = s.ClaimBy != null || inHand.Contains(s.Id);
                     if (open.Any(e => e.State == Tags.Unclassified)) c["unclassified"]++;
                     else if (open.Any(e => e.Hold == "ai")) c["heldAi"]++;
                     else if (open.Any(e => e.Stage == "download")) c[claimed ? "downloading" : "downloadReady"]++;
@@ -46,11 +49,11 @@ public static class QueueStats
                     else c[claimed ? "sampling" : "sampleWaiting"]++;
                     continue;
                 }
-                if (!s.Entries.TryGetValue("download", out var d)) { if (s.Entries.Values.Any(e => e.State == "duplicate")) c["duplicates"]++; else if (s.Entries.Values.Any(e => e.State == "failed")) c["failed"]++; continue; }
+                if (!s.Entries.TryGetValue("download", out var d)) { if (s.Entries.Values.Any(e => e.State == "duplicate")) c["duplicates"]++; else if (s.Entries.Values.Any(Halted)) c["halted"]++; else if (s.Entries.Values.Any(e => e.State == "failed")) c["failed"]++; continue; }
                 if (d.State == "done") c["downloaded"]++;
                 else if (d.State == "duplicate" || s.Entries.Values.Any(e => e.State == "duplicate")) c["duplicates"]++;
                 else if (d.LastError?.StartsWith("classify: ", StringComparison.Ordinal) ?? false) c["rejected"]++;
-                else if (d.LastError?.StartsWith("source halted: ", StringComparison.Ordinal) ?? false) c["halted"]++;
+                else if (Halted(d)) c["halted"]++;
                 else c["failed"]++;
             }
             return 0;
@@ -61,7 +64,7 @@ public static class QueueStats
             {
                 if (!s.Entries.TryGetValue("process", out var p)) { if (s.Entries.TryGetValue("describe", out var d0) && !d0.Final) c["describeWaiting"]++; continue; }
                 if (p.State == "done") c["processed"]++;
-                else if (p.Final) c["processFailed"]++;
+                else if (p.Final) { if (p.State == "failed" && !Halted(p)) c["processFailed"]++; }   // a duplicate found at processing and a halted source's upload are not failures
                 else if (p.Hold == "ai") c["processHeldAi"]++;
                 else c[s.ClaimBy != null ? "processing" : "processWaiting"]++;
                 if (s.Entries.TryGetValue("describe", out var d) && !d.Final) c["describeWaiting"]++;

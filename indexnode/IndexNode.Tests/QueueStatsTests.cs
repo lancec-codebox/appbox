@@ -17,6 +17,8 @@ public class QueueStatsTests
         var s = new FakeStore();
         var full = new JobQueue(s, P.DownloadQueue, "t"); await full.LoadAsync(default);
         var proc = new JobQueue(s, P, "t"); await proc.LoadAsync(default);
+        var work = new JobQueue(s, P.DownloadWork, "t"); await work.LoadAsync(default);
+        await work.AppendLinesAsync([Add("sampled", "download"), Add("wait2", "sample"), new QLine { T = "claim", S = "sampled", By = "node-2", Epoch = 1, At = At, Stages = ["download"] }], default);   // a claim made on the work queue
         await full.AppendLinesAsync([
             Add("ch-A", "refresh"), Add("ch-B", "refresh", due: "2026-12-05T00:00:00Z"), Add("ch-H", "refresh"),
             Add("unc", "download", Tags.Unclassified), Add("wait1", "sample"), Add("wait2", "sample"), Add("busy", "sample"),
@@ -30,10 +32,12 @@ public class QueueStatsTests
             new QLine { T = "cls", S = "no", Stage = "download", State = "failed", Error = "classify: short 12 min", At = At }, Failed("gone", "sample", SourceHalt.Error("ch-H")), Failed("bad", "sample", "yt-dlp: private video"),
         ], default);
         await proc.AppendLinesAsync([Add("got", "process"), Add("p-done", "process"), Add("p-done", "describe"), Add("p-held", "process", hold: "ai"), Add("p-fail", "process"), Add("p-act", "process"), Add("p-act", "actors")], default);
-        await proc.AppendLinesAsync([Done("p-done", "process"), Failed("p-fail", "process", "boom"), Done("p-act", "process")], default);
-        var c = QueueStats.Count(full, proc, Later);
+        await proc.AppendLinesAsync([Add("p-halt", "process"), Add("p-dup", "process")], default);
+        await proc.AppendLinesAsync([Done("p-done", "process"), Failed("p-fail", "process", "boom"), Done("p-act", "process"), Failed("p-halt", "process", SourceHalt.Error("ch-H")), Done("p-dup", "process", "duplicate")], default);
+        var c = QueueStats.Count(full, proc, Later, work);
         Assert.Equal((1, 2, 1, 0), (c["unclassified"], c["sampleWaiting"], c["sampling"], c["checkWaiting"]));
-        Assert.Equal((1, 0, 1, 1, 1, 1, 0, 2), (c["downloadReady"], c["downloading"], c["heldAi"], c["downloaded"], c["duplicates"], c["rejected"], c["halted"], c["failed"]));   // gone and bad never had a download entry
+        Assert.Equal((0, 1, 1, 1, 1, 1, 1, 1), (c["downloadReady"], c["downloading"], c["heldAi"], c["downloaded"], c["duplicates"], c["rejected"], c["halted"], c["failed"]));   // sampled is in a node's hands (the work queue's claim); gone was halted with its source, bad failed
+        Assert.Equal(1, QueueStats.Count(full, proc, Later)["downloadReady"]);   // without the work queue the claim is not seen
         Assert.Equal((1, 0, 2, 1, 1, 1, 1), (c["processWaiting"], c["processing"], c["processed"], c["processHeldAi"], c["describeWaiting"], c["actorsWaiting"], c["processFailed"]));
         Assert.Equal((3, 1, 1, 1), (c["sources"], c["sourcesTrusted"], c["sourcesHalted"], c["listingsDue"]));   // ch-B is not due yet, ch-H is halted
         Assert.Equal(QueueStats.Keys.OrderBy(k => k, StringComparer.Ordinal), c.Keys);   // every key is always there, so the page's table has no holes

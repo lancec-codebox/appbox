@@ -416,7 +416,7 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
     // ---------------------------------------------------------------- 0.13.126: the pipeline's counts for the phone (see QueueStats)
     string? statsKey;
     /// <summary>The counts now. Both queues are polled first (ranged reads of their logs' tails).</summary>
-    public async Task<SortedDictionary<string, int>> StatsAsync(CancellationToken ct) { await full.PollAsync(ct); await processing.PollAsync(ct); return QueueStats.Count(full, processing, full.NowUtc()); }
+    public async Task<SortedDictionary<string, int>> StatsAsync(CancellationToken ct) { await full.PollAsync(ct); await processing.PollAsync(ct); await work.PollAsync(ct); return QueueStats.Count(full, processing, full.NowUtc(), work); }
     /// <summary>Once per quarter hour (and at the first pass after a start): the counts go into the media table for the graph. A failure is logged and tried again at the next pass.</summary>
     public async Task RecordStatsAsync(CancellationToken ct)
     {

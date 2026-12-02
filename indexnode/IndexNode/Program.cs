@@ -576,6 +576,12 @@ public static class Commands
                 // 0.13.124: `sources trust <id> [--off] [--dry-run]` (see SourceAdmin: the AI classify is skipped, the rules stay) and `sources rows [<id>]` (the list the phone shows)
                 if (sub == "rows")
                 {
+                    if (a.Has("stats"))   // 0.13.126: `sources rows --stats`: the counts GET /v1/stats answers, from the two queues as they are now (read-only)
+                    {
+                        var pq = await JobQueue.OpenAsync(store, paths, "cli", false, default); var wq = new JobQueue(store, paths.DownloadWork, "cli"); await wq.LoadAsync(default); var cs = QueueStats.Count(queue, pq, queue.NowUtc(), wq);
+                        foreach (var k in QueueStats.Keys) Console.WriteLine($"{cs[k],8}  {k}");
+                        return 0;
+                    }
                     var rows = SourceAdmin.List(queue); var only = a.Positional.ElementAtOrDefault(1);
                     foreach (var r in rows.Where(r => only == null || r.Id == only)) Console.WriteLine($"{r.Id}  priority {r.Priority}  {(r.Trusted ? "trusted  " : "")}{(r.Halted ? "halted  " : "")}{r.Kind}  listed {r.Members?.ToString() ?? "?"}  waiting {r.Waiting}  ready {r.Ready}  held-ai {r.HeldAi}  unclassified {r.Unclassified}  {r.Name}");
                     Console.WriteLine($"{rows.Count} source(s): {rows.Count(r => r.Trusted)} trusted, {rows.Count(r => r.Halted)} halted; {rows.Sum(r => r.Waiting)} upload(s) waiting for a sample, {rows.Sum(r => r.Ready)} ready to download");
