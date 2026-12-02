@@ -23,6 +23,24 @@ public static class Entry
     public static readonly string[] Roles = ["female lead", "male lead", "main"];
     static readonly JsonSerializerOptions Pretty = new() { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
+    /// <summary>
+    /// 0.13.138 (owner, 2026-12-02: "In cases where the leads names are not shown, we should probably pass the comments since the leads names are often mentioned there ... to avoid calling AI if comments don't contain lead names"):
+    /// the comments that name who plays whom, found without AI: a role marker followed by a separator and a name ("ML: Hu Jiahao", "女主：黎晟萱", "主演是尤洋"). A question ("男主叫什么名字？") or a comment
+    /// that only mentions the leads does not count. On a sample of 80 uploads on 2026-12-02: 39 had comments, the uploader's description named the actors in 12, and comments named them in about 4 more.
+    /// </summary>
+    static readonly System.Text.RegularExpressions.Regex NamesActor = new(@"(?:\b(?:FL|ML|SFL|SML)\b|女主角?|男主角?|女一|男一|女二|男二|主演|演员|演員|cast)\s*(?:[:：=]|是|叫|饰|飾)\s*(?![吗嗎呢？?什谁誰哪])[\p{IsCJKUnifiedIdeographs}A-Za-z][\p{IsCJKUnifiedIdeographs}A-Za-z .·]{1,30}", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+    public static List<string> CommentsNamingActors(IEnumerable<string> texts, int max = 20) =>
+        texts.Where(t => !string.IsNullOrWhiteSpace(t) && NamesActor.IsMatch(t)).Select(t => t.Replace('\n', ' ').Trim()).Select(t => t.Length > 300 ? t[..300] + "..." : t).Distinct().Take(max).ToList();
+
+    static async Task<List<string>> CommentTextsAsync(IJobSource src, CancellationToken ct)
+    {
+        var texts = new List<string>();
+        foreach (var f in await src.ListAsync("comments/", ct))
+            if (f.EndsWith(".json") && await src.ReadAsync(f, ct) is { } b)
+                try { foreach (var c in (JsonNode.Parse(b)?["comments"] as JsonArray) ?? []) if ((string?)c?["text"] is { Length: > 0 } t) texts.Add(t); } catch (JsonException) { }
+        return texts;
+    }
+
     static string Clock(double s) { int t = (int)Math.Max(0, s); return $"{t / 3600}:{t / 60 % 60:D2}:{t % 60:D2}"; }
     static bool HasHan(string? s) => s != null && s.Any(c => c >= '㐀' && c <= '鿿');
 
@@ -36,6 +54,8 @@ public static class Entry
         try { d = await DescribeJob.GatherAsync(src, images, ct); }   // the same inputs describe uses; refuses an upload with no text or no duration
         finally { if (!withImages) try { Directory.Delete(images, true); } catch { } }
         var yt = video?["youtube"] as JsonObject;
+        var allComments = await CommentTextsAsync(src, ct); var naming = CommentsNamingActors(allComments);
+        if (naming.Count > 0) File.WriteAllText(Path.Combine(outDir, "comments.txt"), string.Join("\n", naming) + "\n");
         string ytTitle = (string?)yt?["title"] ?? d.Title, channel = (string?)yt?["channel"] ?? "", ytDesc = (string?)yt?["description"] ?? d.Description;
         File.WriteAllText(Path.Combine(outDir, "text.zh.txt"), string.Join('\n', d.Cues.Select(c => $"[{Clock(c.Start)}] {c.Text.Replace('\n', ' ')}")) + "\n");
         File.WriteAllText(Path.Combine(outDir, "cues.zh.json"), new JsonArray(d.Cues.Select(c => (JsonNode)new JsonObject { ["start"] = Math.Round(c.Start, 2), ["end"] = Math.Round(c.End, 2), ["zh"] = c.Text }).ToArray()).ToJsonString(Pretty));
@@ -53,6 +73,7 @@ public static class Entry
             ["upload"] = src.JobId, ["youtubeTitle"] = ytTitle, ["channel"] = channel.Length > 0 ? channel : "(unknown)", ["youtubeDescription"] = string.IsNullOrWhiteSpace(ytDesc) ? "(none)" : ytDesc.Trim(),
             ["duration"] = $"{Clock(d.Duration)} ({d.Duration:0} s)", ["textFile"] = "text.zh.txt", ["textSource"] = d.TextSource, ["cueCount"] = d.Cues.Count.ToString(),
             ["credits"] = d.Credits.Count == 0 ? "none" : string.Join(" | ", d.Credits),
+            ["comments"] = naming.Count == 0 ? $"none ({allComments.Count} comment(s) stored, none names an actor)" : $"`comments.txt`, {naming.Count} of the {allComments.Count} stored comments (one per line)",
         }));
         if (others.Count > 0) prompt.AppendLine("- The same drama was also uploaded as: " + string.Join("; ", others.Select(o => $"{o!["upload"]} \"{o["youtubeTitle"]}\""))).AppendLine();
         prompt.AppendLine(pf.Text("rules")).AppendLine();
@@ -71,11 +92,11 @@ public static class Entry
         {
             ["v"] = V, ["kind"] = "entry-export", ["upload"] = src.JobId, ["promptVersion"] = pf.Version, ["at"] = Protocol.NowUtc(),
             ["youtube"] = new JsonObject { ["title"] = ytTitle, ["channel"] = channel, ["url"] = (string?)yt?["url"] ?? $"https://www.youtube.com/watch?v={src.JobId}", ["uploadDate"] = (string?)yt?["uploadDate"], ["description"] = ytDesc },
-            ["otherUploads"] = others, ["durationSeconds"] = Math.Round(d.Duration, 1), ["textSource"] = d.TextSource, ["cues"] = d.Cues.Count, ["textChars"] = d.Cues.Sum(c => c.Text.Length),
+            ["otherUploads"] = others, ["durationSeconds"] = Math.Round(d.Duration, 1), ["textSource"] = d.TextSource, ["cues"] = d.Cues.Count, ["textChars"] = d.Cues.Sum(c => c.Text.Length), ["comments"] = allComments.Count, ["commentsNamingActors"] = naming.Count,
             ["credits"] = new JsonArray(d.Credits.Select(c => (JsonNode?)JsonValue.Create(c)).ToArray()),
             ["clusters"] = new JsonArray(d.Clusters.Select(c => (JsonNode?)new JsonObject { ["id"] = c.Id, ["screenSeconds"] = Math.Round(c.ScreenSeconds, 1), ["first"] = Math.Round(c.FirstSeen, 1), ["masked"] = c.Masked, ["sheet"] = withImages && d.Sheets.ContainsKey(c.Id) ? $"images/sheet_{c.Id}.jpg" : null }).ToArray()),
             ["images"] = new JsonArray(pics.Select(p => (JsonNode?)JsonValue.Create(p)).ToArray()),
-            ["files"] = new JsonArray("prompt.md", "text.zh.txt", "cues.zh.json", "answer.example.json"), ["answerFile"] = AnswerFile,
+            ["files"] = new JsonArray(new[] { "prompt.md", "text.zh.txt", "cues.zh.json", "answer.example.json" }.Concat(naming.Count > 0 ? ["comments.txt"] : []).Select(x => (JsonNode?)JsonValue.Create(x)).ToArray()), ["answerFile"] = AnswerFile,
         };
         File.WriteAllText(Path.Combine(outDir, "manifest.json"), manifest.ToJsonString(Pretty));
         return manifest;

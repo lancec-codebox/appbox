@@ -57,6 +57,22 @@ public class EntryTests
     }
 
     [Fact]
+    public async Task Comments_that_name_the_actors_go_to_the_export_and_questions_do_not()
+    {
+        Assert.Equal(["ML : Bo/Bai ChengJun 柏程俊 &   FL : You Yang 尤洋", "女主：黎晟萱", "主演是尤洋和胡家豪"],
+            Entry.CommentsNamingActors(["ML : Bo/Bai ChengJun 柏程俊 &   FL : You Yang 尤洋", "男女主角演員叫什麼名字", "请问男主叫什么名字，男主还有别的戏吗？", "男主帥❤女主美❤", "女主：黎晟萱", "主演是尤洋和胡家豪", "女主是谁？"]));
+        var job = Job(); Directory.CreateDirectory(Path.Combine(job, "comments"));
+        File.WriteAllText(Path.Combine(job, "comments", "20261129T121101Z.json"), """{"v":1,"count":3,"comments":[{"text":"男主帥❤女主美❤"},{"text":"ML: Hu Jia Hao / 胡家豪  FL: Li Sheng Xuan / 黎晟萱"},{"text":"女主叫什么名字"}]}""");
+        var outDir = Path.Combine(Directory.CreateTempSubdirectory("entryout").FullName, "c");
+        var m = await Entry.ExportAsync(new LocalJob(job, "up1"), null, outDir, default);
+        Assert.Equal((3, 1), ((int)m["comments"]!, (int)m["commentsNamingActors"]!));
+        Assert.Equal(["ML: Hu Jia Hao / 胡家豪  FL: Li Sheng Xuan / 黎晟萱"], File.ReadAllLines(Path.Combine(outDir, "comments.txt")));
+        Assert.Contains("`comments.txt`, 1 of the 3 stored comments", File.ReadAllText(Path.Combine(outDir, "prompt.md")));
+        var none = await Entry.ExportAsync(new LocalJob(Job(), "up2"), null, outDir + "2", default);
+        Assert.False(File.Exists(Path.Combine(outDir + "2", "comments.txt"))); Assert.Contains("none (0 comment(s) stored", File.ReadAllText(Path.Combine(outDir + "2", "prompt.md")));
+    }
+
+    [Fact]
     public void A_characters_face_is_the_cluster_on_screen_while_it_speaks_measured_against_how_often_it_is_on_screen_at_all()
     {
         // 40 lines of 2 s each; cluster 1 (the female lead) speaks the even lines, cluster 2 the odd ones; cluster 5 (the male lead's face) is on screen in every line: it must not take anyone's face
