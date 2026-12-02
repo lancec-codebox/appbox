@@ -413,9 +413,50 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
         return added;
     }
 
+    // ---------------------------------------------------------------- 0.13.124: the owner's hand on a source (the phone's Sources tab)
+    async Task<List<string>?> MembersAsync(string id, CancellationToken ct)
+    {
+        if (store == null) return null;
+        try { return (await SourceMembers.ReadAsync(store, new Paths(full.Paths.Prefix), id, ct)).Members.Select(m => m.Id).ToList(); }
+        catch (Exception e) { Log.Info($"sources: {id}: members.json could not be read ({Redact.Sas(e.Message).Split('\n')[0]}); only the uploads whose job records the source are touched"); return null; }
+    }
+
+    public async Task<List<SourceAdmin.Row>> SourcesAsync(CancellationToken ct) { await full.PollAsync(ct); return SourceAdmin.List(full); }
+
+    /// <summary>One change request: any of priority, trusted, halted (true with an optional reason, false = resume). Returns one line per change made, for the page to show.</summary>
+    public async Task<List<string>> SetSourceAsync(string id, int? priority, bool? trusted, bool? halted, string? reason, string by, CancellationToken ct)
+    {
+        await full.PollAsync(ct);
+        if (full.Read(st => st.Entry(id, "refresh")) == null) throw new ArgumentException($"no source {id}");
+        var said = new List<string>(); var mem = await MembersAsync(id, ct);
+        if (halted == true)
+        {
+            var r = await SourceHalt.HaltAsync(full, work, processing, id, mem ?? [], string.IsNullOrWhiteSpace(reason) ? by : $"{by}: {reason.Trim()}", false, ct);
+            said.Add($"halted: {r.Download} waiting entr{(r.Download == 1 ? "y" : "ies")} stopped in the download queue, {r.Process} in processing, {r.Work} taken off the work list{(r.Claimed > 0 ? $"; {r.Claimed} in a node's hands left alone" : "")}");
+        }
+        else if (halted == false)
+        {
+            var r = await SourceHalt.ResumeAsync(full, processing, id, mem ?? [], false, ct);
+            said.Add($"resumed: {r.Download} entr{(r.Download == 1 ? "y" : "ies")} re-opened in the download queue, {r.Process} in processing");
+        }
+        if (trusted is { } t)
+        {
+            var r = await SourceAdmin.SetTrustedAsync(full, id, t, mem, false, ct);
+            said.Add(t ? $"trusted: {r.Decided} unclassified upload(s) decided by the rules ({r.Candidates} go on), {r.Reopened} the AI had turned down opened again, {r.StillRejected} stay turned down by a rule" : "no longer trusted: new uploads go through the AI classify again");
+        }
+        if (priority is { } p)
+        {
+            int n = await SourceAdmin.SetPriorityAsync(full, id, p, mem, false, ct);
+            said.Add($"priority {p}: {n} waiting upload(s) re-tagged");
+        }
+        Log.Info($"sources: {id} by {by}: {string.Join("; ", said)}");
+        return said;
+    }
+
     /// <summary>The refresh entries (channel / playlist subjects) and the classify singleton that are due and not in the work queue yet; classify carries its batch of unclassified uploads on the job.</summary>
     async Task<int> TopUpRunsAsync(string now, CancellationToken ct)
     {
+        await SourceAdmin.DecideTrustedAsync(full, ct);   // 0.13.124: a trusted source's new uploads are decided by the rules here, before a classify batch is made
         var have = work.Read(w => w.Subjects.Values.SelectMany(s => s.Entries.Keys.Select(k => s.Id + "/" + k)).ToHashSet(StringComparer.Ordinal));
         var ctl = store != null ? ControlFile.Parse((await store.GetAsync(work.Paths.Control, ct))?.Data) : new ControlFile(); bool dyn = ctl.DynamicRefreshOn, cls = ctl.ClassifyOn;
         var due = full.Read(st => st.Subjects.Values.Where(s => s.ClaimBy == null).SelectMany(s => s.Entries.Values.Where(e => IsRun(e.Stage) && Ready(e, now) && QueueSplit.RefreshSeedable(e, dyn, cls)).Select(e => (s.Id, E: e))).ToList())

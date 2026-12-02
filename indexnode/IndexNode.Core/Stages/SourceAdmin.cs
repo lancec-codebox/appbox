@@ -1,0 +1,107 @@
+namespace IndexNode;
+
+/// <summary>
+/// 0.13.124 the owner's hand on a source, from the phone (owner, 2026-12-01: "the ability for me to manage sources"; "mark the channel as trusted and restart downloading on that"):
+/// the list of sources with what is waiting for each, and three changes: its priority, trusted, halt / resume (<see cref="SourceHalt"/>).
+/// A source is its refresh entry in the full download queue; an upload belongs to it by the source its job records (or by the source's members, for uploads queued before jobs recorded one).
+/// <para>Trusted (owner: "they should still go through the programmatic checks, just not the AI-requiring ones"): the source's uploads skip the AI classify. Still unclassified:
+/// decided by the rules alone (unavailable, no length, shorter than <see cref="MinMinutes"/>), candidates go on to sample and download. Turned down by the AI before
+/// ("classify: other ...", clip, recap, trailer, ...): opened again when the rules let them through. A new upload of a trusted source is decided the same way at the next top-up, before the classify node sees it.</para>
+/// </summary>
+public static class SourceAdmin
+{
+    public const int MinMinutes = 60;
+    /// <summary>The kinds of rejection the rules themselves give: a trusted source's upload turned down for one of these stays turned down.</summary>
+    static readonly string[] RuleKinds = ["short", "no length", "unavailable"];
+
+    public sealed record Row(string Id, string? Kind, string? Name, string Url, int Priority, string? Schedule, bool Trusted, bool Halted, string? HaltReason, int? Members, string? LastListed, string? NextListing, int Waiting, int Ready, int HeldAi, int Unclassified);
+    public sealed record TrustReport(bool Changed, int Decided, int Candidates, int Reopened, int StillRejected);
+
+    public static string UrlOf(JobDescriptor? j, string id) => j?.Url is { Length: > 0 } u ? u : j?.Kind == "playlist" ? $"https://www.youtube.com/playlist?list={j.Id}" : $"https://www.youtube.com/channel/{j?.Id ?? (id.Length > 3 ? id[3..] : id)}";
+
+    /// <summary>What the rules alone say about an upload: null lets it through, otherwise the kind and the reason of the rejection (the same words as the classify stage's).</summary>
+    public static (string Kind, string Reason)? Rule(JobDescriptor d)
+    {
+        if (ClassifyJobs.IsUnavailable(d)) return ("unavailable", ClassifyJobs.UnavailableReason(d));
+        if (d.Duration is null or <= 0) return ("no length", "no length in the listing");
+        if (d.Duration is { } dur && dur < MinMinutes * 60) return ("short", $"{dur / 60:F0} min: shorter than {MinMinutes} min");
+        return null;
+    }
+
+    /// <summary>The sources an upload came from: what any of its entries' jobs records (the download made after a sample check does not repeat it; the sample entry beside it does).</summary>
+    static IEnumerable<string> SourcesOf(QSubject s) => s.Entries.Values.SelectMany(e => (e.Job?.Sources ?? []).Append(e.Job?.Source)).Where(x => x != null).Distinct()!;
+    static bool Of(QSubject s, string sourceId, HashSet<string>? members) => (members?.Contains(s.Id) ?? false) || SourcesOf(s).Contains(sourceId);
+
+    /// <summary>Every source, highest priority first then by name, with what is waiting for it (counted from the jobs that record their source).</summary>
+    public static List<Row> List(JobQueue full) => full.Read(st =>
+    {
+        var counts = new Dictionary<string, int[]>(StringComparer.Ordinal);   // waiting (sample), ready (download), held as AI, unclassified
+        foreach (var s in st.Subjects.Values)
+        {
+            var open = s.Entries.Values.Where(e => !e.Final && e.Stage is "sample" or "download" or "check").ToList(); if (open.Count == 0) continue;
+            int k = open.Any(e => e.State == Tags.Unclassified) ? 3 : open.Any(e => e.Hold == "ai") ? 2 : open.Any(e => e.Stage == "download") ? 1 : 0;   // one upload counts once
+            foreach (var src in SourcesOf(s)) { if (!counts.TryGetValue(src, out var c)) counts[src] = c = new int[4]; c[k]++; }
+        }
+        return st.Subjects.Values.Where(s => s.Entries.ContainsKey("refresh")).Select(s =>
+        {
+            var e = s.Entries["refresh"]; var j = e.Job; var c = counts.GetValueOrDefault(s.Id) ?? new int[4];
+            bool halted = e.State == "failed" && (e.LastError?.StartsWith("source halted: ", StringComparison.Ordinal) ?? false);
+            return new Row(s.Id, j?.Kind, j?.Name, UrlOf(j, s.Id), j?.Priority ?? e.Priority, j?.Schedule ?? j?.Every, j?.Trusted == true, halted, halted ? e.LastError : null, j?.Members, j?.LastRefresh ?? j?.LastLookup, j?.NextRefresh, c[0], c[1], c[2], c[3]);
+        }).OrderByDescending(r => r.Priority).ThenBy(r => r.Name ?? r.Id, StringComparer.OrdinalIgnoreCase).ToList();
+    });
+
+    /// <summary>Sets or clears trusted on the source and, when it becomes or is trusted, decides its unclassified uploads by the rules and opens again the ones only the AI turned down.</summary>
+    public static async Task<TrustReport> SetTrustedAsync(JobQueue full, string sourceId, bool trusted, IReadOnlyCollection<string>? members, bool dry, CancellationToken ct)
+    {
+        await full.PollAsync(ct); var at = full.NowUtc(); var mem = members?.ToHashSet(StringComparer.Ordinal);
+        var src = full.Read(st => st.Entry(sourceId, "refresh")) ?? throw new ArgumentException($"no source {sourceId}");
+        var lines = new List<QLine>(); bool changed = (src.Job?.Trusted == true) != trusted;
+        if (changed) { var j = Sources.Clone(src.Job ?? new JobDescriptor { Stage = "refresh", JobId = sourceId }); j.Trusted = trusted ? true : null; lines.Add(new QLine { T = "upd", S = sourceId, Stage = "refresh", Job = j }); }
+        int decided = 0, cand = 0, reopened = 0, still = 0;
+        if (trusted)
+            foreach (var (id, e) in full.Read(st => st.Subjects.Values.Where(s => s.ClaimBy == null && s.Entries.ContainsKey("download") && Of(s, sourceId, mem)).Select(s => (s.Id, s.Entries["download"])).ToList()))
+            {
+                var d = Sources.Clone(e.Job ?? new JobDescriptor { Stage = "download", JobId = id }); d.Source ??= sourceId;
+                if (e.State == Tags.Unclassified)
+                {
+                    var r = Rule(d); decided++; if (r == null) cand++;
+                    lines.Add(ClassifyJobs.Decision(id, d, r == null, r?.Kind ?? "", r?.Reason ?? "", at));
+                }
+                else if (e.State == "failed" && e.Permanent == true && (e.LastError?.StartsWith("classify: ", StringComparison.Ordinal) ?? false))
+                {
+                    var why = e.LastError!["classify: ".Length..];
+                    if (RuleKinds.Any(k => why.StartsWith(k, StringComparison.Ordinal)) || Rule(d) != null) { still++; continue; }   // a rule turned it down (or would): trusted does not change that
+                    d.Reason = null; d.LastError = null; d.Permanent = null; d.FinishedAt = null; d.Classified = null; reopened++;
+                    lines.Add(new QLine { T = "retry", S = id, Stage = "download", Due = at, At = at, Job = d });
+                }
+            }
+        if (!dry) foreach (var chunk in JobQueue.Chunks(lines, _ => 600)) await full.AppendLinesAsync(chunk, ct);
+        return new TrustReport(changed, decided, cand, reopened, still);
+    }
+
+    /// <summary>The trusted sources' unclassified uploads, decided by the rules before a classify batch is made (a new upload of a trusted source never reaches the AI). Returns how many were decided.</summary>
+    public static async Task<int> DecideTrustedAsync(JobQueue full, CancellationToken ct)
+    {
+        var at = full.NowUtc();
+        var lines = full.Read(st =>
+        {
+            var trusted = st.Subjects.Values.Where(s => s.Entries.TryGetValue("refresh", out var r) && r.Job?.Trusted == true).Select(s => s.Id).ToHashSet(StringComparer.Ordinal);
+            if (trusted.Count == 0) return new List<QLine>();
+            return st.Subjects.Values.Where(s => s.ClaimBy == null && s.Entries.TryGetValue("download", out var d) && d.State == Tags.Unclassified && ((d.Job?.Source is { } so && trusted.Contains(so)) || (d.Job?.Sources?.Any(trusted.Contains) ?? false)))
+                .Select(s => { var d = Sources.Clone(s.Entries["download"].Job ?? new JobDescriptor { Stage = "download", JobId = s.Id }); var r = Rule(d); return ClassifyJobs.Decision(s.Id, d, r == null, r?.Kind ?? "", r?.Reason ?? "", at); }).ToList();
+        });
+        foreach (var chunk in JobQueue.Chunks(lines, _ => 600)) await full.AppendLinesAsync(chunk, ct);
+        return lines.Count;
+    }
+
+    /// <summary>The source's priority, and the same on everything of it that is still waiting (sample, check and download entries alike). Returns how many uploads were re-tagged.</summary>
+    public static async Task<int> SetPriorityAsync(JobQueue full, string sourceId, int priority, IReadOnlyCollection<string>? members, bool dry, CancellationToken ct)
+    {
+        Tags.CheckPriority(priority); await full.PollAsync(ct); var mem = members?.ToHashSet(StringComparer.Ordinal);
+        if (full.Read(st => st.Entry(sourceId, "refresh")) == null) throw new ArgumentException($"no source {sourceId}");
+        var ids = full.Read(st => st.Subjects.Values.Where(s => s.Id != sourceId && Of(s, sourceId, mem) && s.Entries.Values.Any(e => !e.Final && e.Stage != "refresh" && e.Priority != priority)).Select(s => s.Id).ToList());
+        var lines = new List<QLine> { new() { T = "pri", S = sourceId, Pri = priority } }; lines.AddRange(ids.Select(id => new QLine { T = "pri", S = id, Pri = priority }));
+        if (!dry) foreach (var chunk in JobQueue.Chunks(lines, _ => 60)) await full.AppendLinesAsync(chunk, ct);
+        return ids.Count;
+    }
+}

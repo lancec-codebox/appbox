@@ -2,7 +2,7 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <!-- The page has its own version: CI publishes it on the rolling release when this number is new, and the app loads the newest page that is newer than the one inside it.
      Raise ui-version with every change to this file; ui-min-host is the oldest app whose bridge this page needs. -->
-<meta name="ui-version" content="0.1.8.0"><meta name="ui-min-host" content="0.1.8">
+<meta name="ui-version" content="0.1.9.0"><meta name="ui-min-host" content="0.1.8">
 <title>IndexNode</title>
 <style>
  :root{--bg:#f4f5f7;--card:#fff;--ink:#16181d;--mute:#5d6470;--line:#dfe2e8;--accent:#1f5fbf;--accent-ink:#fff;--ok:#1a7f43;--bad:#b3261e;--warn:#9a5b00;--chip:#e7eaf0;--log-bg:#11141a;--log-ink:#d5d9e0}
@@ -61,6 +61,8 @@
  .seg{display:flex;gap:6px;flex-wrap:wrap} .seg button.b{min-height:36px;padding:6px 12px;font-weight:600} .seg button.b.on{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
  .rvb{display:flex;gap:8px;align-items:center;padding:0 12px 10px} .rvb button.b{flex:1;min-height:44px} .rvb button.real{border-color:var(--ok);color:var(--ok)} .rvb button.ai{border-color:var(--bad);color:var(--bad)}
  .rvb .chip{flex:0 0 auto} .rvc .msg{padding:0 12px 8px;margin:0}
+ /* sources (page 0.1.9) */
+ .src .rvb{flex-wrap:wrap} .src .rvb input.pri{flex:0 0 76px;min-height:44px;text-align:center} .src .rvb button.b{flex:1 1 auto} .src .msg{padding:0 12px 8px;margin:0} .src .counts{padding:0 12px 6px;font-size:13px}
 </style></head><body>
 <header><b>IndexNode</b><span class="v" id="ver"></span><span class="sp"></span><span class="chip" id="chip">…</span><button id="reload" aria-label="Reload the page" title="Reload the page">↻</button></header>
 <main>
@@ -102,6 +104,15 @@
  <div class="card"><div class="pad" style="color:var(--mute)">Real: the hold is released and the verdict is written to the upload's record; a held download is fetched the next time downloads are on. AI: it stays held. Either can be changed later.</div></div>
 </div>
 <!-- ============ Activity ============ -->
+<div class="tab" id="t-sources">
+ <div class="card"><h2>Sources</h2><div class="pad">
+  <div id="srsum" style="color:var(--mute)">Open this tab to load the list.</div>
+  <div class="seg" style="margin-top:8px"><button class="b on" data-m="all">All</button><button class="b" data-m="work">Work waiting</button><button class="b" data-m="trusted">Trusted</button><button class="b" data-m="halted">Halted</button><button class="b" id="srload">Refresh</button></div>
+  <input type="search" id="srq" placeholder="Filter by name" style="margin-top:8px">
+  <div class="msg" id="srmsg"></div></div></div>
+ <div id="srlist"></div>
+ <div class="pad"><button class="b" id="srmore" style="display:none;width:100%">Show more</button></div>
+</div>
 <div class="tab" id="t-activity">
  <div class="card"><h2>Log</h2><div class="pad" style="padding-bottom:8px"><input type="search" id="logq" placeholder="Filter the log (for example: failed, download, plugin)"></div>
   <pre id="log"></pre>
@@ -154,7 +165,7 @@
 </div>
 </main>
 <nav>
- <button data-t="status" class="on">Status</button><button data-t="search">Search</button><button data-t="review">Review</button><button data-t="activity">Activity</button><button data-t="setup">Setup<span class="dot" id="setupdot" style="display:none"></span></button><button data-t="settings">Settings<span class="dot" id="setdot" style="display:none"></span></button>
+ <button data-t="status" class="on">Status</button><button data-t="search">Search</button><button data-t="review">Review</button><button data-t="sources">Sources</button><button data-t="activity">Activity</button><button data-t="setup">Setup<span class="dot" id="setupdot" style="display:none"></span></button><button data-t="settings">Settings<span class="dot" id="setdot" style="display:none"></span></button>
 </nav>
 <script>
 const $=id=>document.getElementById(id); let n=0; const pend={};
@@ -168,9 +179,9 @@ const mb=b=>b>0?(b/1048576).toFixed(0)+' MB':'';
 
 // ---- tabs ----
 let tab='status';
-function show(t){tab=t;for(const b of document.querySelectorAll('nav button'))b.classList.toggle('on',b.dataset.t===t);for(const d of document.querySelectorAll('.tab'))d.classList.toggle('on',d.id==='t-'+t);if(location.hash!=='#'+t)location.hash=t;if(t==='activity')log();if(t==='settings')diag();if(t==='review')rvOpen();}
+function show(t){tab=t;for(const b of document.querySelectorAll('nav button'))b.classList.toggle('on',b.dataset.t===t);for(const d of document.querySelectorAll('.tab'))d.classList.toggle('on',d.id==='t-'+t);if(location.hash!=='#'+t)location.hash=t;if(t==='activity')log();if(t==='settings')diag();if(t==='review')rvOpen();if(t==='sources')srOpen();}
 for(const b of document.querySelectorAll('nav button'))b.onclick=()=>show(b.dataset.t);
-window.onhashchange=()=>{const t=location.hash.slice(1);if(['status','search','review','activity','setup','settings'].includes(t)&&t!==tab)show(t);};
+window.onhashchange=()=>{const t=location.hash.slice(1);if(['status','search','review','sources','activity','setup','settings'].includes(t)&&t!==tab)show(t);};
 
 // ---- state ----
 let S=null, loaded=false, dirty=false;
@@ -280,6 +291,38 @@ async function actor(id,box){box.innerHTML='<div class="empty">Loading '+esc(id)
  }catch(e){box.innerHTML='<div class="empty bad">'+esc(e.message)+'</div>';}}
 $('findactors').onclick=()=>work('findactors','Looking at the faces…',async live=>{const a=await svc({op:'actors',image:pic.b64});if(!live())return;$('results').innerHTML='<div class="card"><h2>Faces in the picture</h2>'+faces(a,'fa')+'</div>';wire($('results'));});
 
+// ---- sources (page 0.1.9; needs IndexNode 0.13.124 on the service): priority, trusted, halt ----
+// The list and every change go through the service (GET /v1/sources, POST /v1/sources/<id>); nothing is decided on the phone.
+let SR=null, srMode='all', srShown=0, srLoading=false; const SRPAGE=30;
+const srList=()=>{const q=$('srq').value.trim().toLowerCase();let l=(SR||[]).filter(x=>srMode==='work'?(x.waiting+x.ready+x.unclassified)>0:srMode==='trusted'?x.trusted:srMode==='halted'?x.halted:true);
+ if(q)l=l.filter(x=>((x.name||'')+' '+x.id).toLowerCase().includes(q));return l;};
+const srCard=x=>'<div class="card res src" id="sr_'+esc(x.id)+'" data-id="'+esc(x.id)+'"><div class="head">'+(x.halted?'<span class="chip bad">Halted</span>':'')+(x.trusted?'<span class="chip ok">Trusted</span>':'')+'<span class="chip">Priority '+x.priority+'</span><span class="t">'+esc(x.name||x.id)+'</span></div>'
+ +'<div class="sub">'+esc([x.kind,x.members!=null?x.members+' listed':'',x.lastListed?'last listed '+x.lastListed.slice(0,10):'never listed',x.schedule?'schedule '+x.schedule:''].filter(Boolean).join(' · '))+'</div>'
+ +'<div class="counts">'+esc(x.waiting+' waiting for a sample · '+x.ready+' ready to download · '+x.heldAi+' held as AI · '+x.unclassified+' not classified yet')+'</div>'
+ +'<div class="links"><a href="'+esc(x.url)+'">Open on YouTube</a></div>'
+ +'<div class="rvb"><button class="b'+(x.trusted?'':' real')+'" data-a="trust">'+(x.trusted?'Remove trust':'Trust')+'</button><input type="number" class="pri" value="'+x.priority+'" min="0" max="999" inputmode="numeric" aria-label="Priority"><button class="b" data-a="pri">Set priority</button><button class="b'+(x.halted?' real':' ai')+'" data-a="halt">'+(x.halted?'Resume':'Halt')+'</button></div>'
+ +'<div class="msg">'+(x.haltReason?esc(x.haltReason):'')+'</div></div>';
+function srSum(){if(!SR)return;const w=SR.reduce((a,x)=>a+x.waiting,0),r=SR.reduce((a,x)=>a+x.ready,0);$('srsum').textContent=SR.length+' sources · '+SR.filter(x=>x.trusted).length+' trusted · '+SR.filter(x=>x.halted).length+' halted · '+w+' uploads waiting for a sample · '+r+' ready to download';}
+function srDraw(more){const l=srList();if(!more){srShown=0;$('srlist').innerHTML='';}
+ const next=l.slice(srShown,srShown+SRPAGE);srShown+=next.length;$('srlist').insertAdjacentHTML('beforeend',next.map(srCard).join(''));
+ if(!l.length)$('srlist').innerHTML='<div class="card"><div class="empty">'+(SR&&SR.length?'Nothing matches.':'No sources.')+'</div></div>';
+ $('srmore').style.display=l.length>srShown?'':'none';$('srmore').textContent='Show more ('+(l.length-srShown)+' left)';srSum();}
+async function srLoad(){if(srLoading)return;srLoading=true;$('srmsg').className='msg';$('srmsg').textContent='Loading the list…';
+ try{const r=await api('GET','/v1/sources');SR=r.sources||[];$('srmsg').textContent='';srDraw();}catch(e){$('srmsg').className='msg bad';$('srmsg').textContent=e.message.replace(/^[A-Za-z]+Exception: /,'');}srLoading=false;}
+function srOpen(){if(!SR)srLoad();else srDraw();}
+$('srload').onclick=srLoad; $('srmore').onclick=()=>srDraw(true); $('srq').oninput=()=>srDraw();
+for(const b of document.querySelectorAll('#t-sources .seg button[data-m]'))b.onclick=()=>{srMode=b.dataset.m;for(const o of document.querySelectorAll('#t-sources .seg button[data-m]'))o.classList.toggle('on',o===b);srDraw();};
+$('srlist').onclick=async e=>{const b=e.target.closest('button[data-a]');if(!b||!SR)return;const c=b.closest('.src'),id=c.dataset.id,x=SR.find(y=>y.id===id),m=c.querySelector('.msg');if(!x)return;
+ let body;
+ if(b.dataset.a==='trust')body={trusted:!x.trusted};
+ else if(b.dataset.a==='pri'){const p=parseInt(c.querySelector('.pri').value,10);if(isNaN(p)||p<0||p>999){m.className='msg bad';m.textContent='Give a priority from 0 to 999.';return;}body={priority:p};}
+ else{if(!x.halted&&b.dataset.sure!=='1'){b.dataset.sure='1';b.textContent='Tap again to halt';setTimeout(()=>{if(b.isConnected&&b.dataset.sure==='1'){b.dataset.sure='';b.textContent='Halt';}},4000);return;}body={halted:!x.halted};}
+ body.by=(S&&S.nodeName)||'';
+ for(const y of c.querySelectorAll('button'))y.disabled=true;m.className='msg';m.textContent='Saving…';
+ try{const r=await api('POST','/v1/sources/'+encodeURIComponent(id),{json:body});if(r.source)Object.assign(x,r.source);
+  const said=(r.changes||[]).join('. ');c.outerHTML=srCard(x);const n=$('sr_'+id);if(n){const nm=n.querySelector('.msg');nm.textContent=said?said.charAt(0).toUpperCase()+said.slice(1)+'.':'Saved.';}srSum();}
+ catch(err){m.className='msg bad';m.textContent=err.message.replace(/^[A-Za-z]+Exception: /,'');for(const y of c.querySelectorAll('button'))y.disabled=false;}};
+
 // ---- review (0.1.7): the uploads held as AI ----
 // The list comes from the service (the queues as they are now); a verdict goes back through it and is written to the store there, as `indexnode ai set` does.
 let RV=null, rvMode='todo', rvSort='score', rvShown=0, rvLoading=false, rvPump=false; const RVPAGE=20, rvPics={}, rvWant=[];
@@ -329,6 +372,6 @@ async function copyText(t){try{await navigator.clipboard.writeText(t);return tru
 act('copyd',async()=>{await diag();return (await copyText(lastReport))?'Copied ('+lastReport.length+' characters; no storage key or token in it)':'Copy failed: use Share on the Activity tab';},'diagmsg');
 act('cleard',async()=>{await call('clearDiagnostics');await diag();return 'Cleared';},'diagmsg');
 
-const first=location.hash.slice(1); if(['search','review','activity','setup','settings'].includes(first))show(first);
+const first=location.hash.slice(1); if(['search','review','sources','activity','setup','settings'].includes(first))show(first);
 refresh(); setInterval(()=>{refresh();if(tab==='activity')log();},3000); setInterval(()=>{if(tab==='settings')diag();},6000);
 </script></body></html>

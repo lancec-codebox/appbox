@@ -295,6 +295,8 @@ public sealed class JobDescriptor
     public List<ClassifyEntry>? Entries { get; set; }
     /// <summary>How many new videos this source has produced so far.</summary>
     public int? Found { get; set; }
+    /// <summary>0.13.124, on a source: the owner trusts it, so its uploads skip the AI classify (the rules still apply). See SourceAdmin.</summary>
+    public bool? Trusted { get; set; }
     /// <summary>On a download job: the watch job that found the video.</summary>
     public string? Source { get; set; }
     /// <summary>Claim priority (idx_priority): higher first, default 0. Jobs this job creates carry it; a source's priority goes to its downloads.</summary>

@@ -58,6 +58,7 @@ public static class Program
         indexnode sources import-members [--dry-run] [--per-minute N]   (0.13.117, one-off; --per-minute paces the reads and writes under a box's storage limit: every sources/<id>/members.json becomes member-<id> rows and a source row in the media table; idempotent; the files stay)
         indexnode sources migrate-seen [--dry-run]   (0.13.2: seen.json ids become members of members.json, then seen.json goes; a refresh does it for its own source on first touch)
         indexnode sources set-tabs videos|videos,shorts --all [--dry-run]   (0.13.2: the tabs of every followed source; the default is videos only)
+        indexnode sources trust <id> [--off] [--dry-run] | rows [<id>]   (0.13.124: trust = the source's uploads skip the AI classify, the rules still apply; its unclassified uploads are decided by the rules and the ones only the AI turned down are opened again. rows = the list the phone's Sources tab shows)
         indexnode sources halt <id> [--reason R] [--ids <file>] [--claimed (0.13.121: also uploads a node still holds a claim on, ending the claim: for a claim left by a node that is gone)] [--dry-run] | resume <id> [--ids <file>] [--dry-run]   (0.13.119: halt = the source is no longer listed and everything of its uploads still waiting (sample, check, download, AI-held, processing) is failed for good with 'source halted: <id>' and dropped from the work queue; what is downloaded or indexed stays. resume re-opens exactly those entries)
         indexnode sources list | remove <id> | import <channels.json> [--every 1d] [--tabs videos,shorts] [--priority N]
         indexnode sources schedule <id> dynamic|off|once|1d|6h|daily@03:00   (dynamic: the next check follows the age of the newest upload; new sources are "once" unless --every says otherwise)
@@ -567,6 +568,24 @@ public static class Commands
                 }
                 var r = await PriorityTool.SetSourceAsync(queue, sid, np, listed, default);
                 Console.WriteLine($"{sid}: priority {np}; {r.Videos} video(s), {r.Changed} job(s) changed, skipped {r.Skipped.Values.Sum()}{(r.Skipped.Count > 0 ? " (" + string.Join(", ", r.Skipped.Select(k => $"{k.Value} {k.Key}")) + ")" : "")}{(r.Matched > 0 ? $"; {r.Matched} older job(s) matched by the listing" : "")}");
+                return 0;
+            }
+            case "trust":
+            case "rows":
+            {
+                // 0.13.124: `sources trust <id> [--off] [--dry-run]` (see SourceAdmin: the AI classify is skipped, the rules stay) and `sources rows [<id>]` (the list the phone shows)
+                if (sub == "rows")
+                {
+                    var rows = SourceAdmin.List(queue); var only = a.Positional.ElementAtOrDefault(1);
+                    foreach (var r in rows.Where(r => only == null || r.Id == only)) Console.WriteLine($"{r.Id}  priority {r.Priority}  {(r.Trusted ? "trusted  " : "")}{(r.Halted ? "halted  " : "")}{r.Kind}  listed {r.Members?.ToString() ?? "?"}  waiting {r.Waiting}  ready {r.Ready}  held-ai {r.HeldAi}  unclassified {r.Unclassified}  {r.Name}");
+                    Console.WriteLine($"{rows.Count} source(s): {rows.Count(r => r.Trusted)} trusted, {rows.Count(r => r.Halted)} halted; {rows.Sum(r => r.Waiting)} upload(s) waiting for a sample, {rows.Sum(r => r.Ready)} ready to download");
+                    return 0;
+                }
+                var id = a.Positional.ElementAtOrDefault(1) ?? throw new ArgumentException("sources trust <id> [--off] [--dry-run]");
+                var mem = (await SourceMembers.ReadAsync(store, paths, id, default)).Members.Select(m => m.Id).ToList(); bool dry = a.Has("dry-run"), on = !a.Has("off");
+                var t = await SourceAdmin.SetTrustedAsync(queue, id, on, mem, dry, default);
+                Console.WriteLine($"{id}: {(dry ? "would be " : "")}{(on ? "trusted" : "no longer trusted")} ({mem.Count} member(s)); {t.Decided} unclassified upload(s) decided by the rules ({t.Candidates} go on), {t.Reopened} the AI had turned down opened again, {t.StillRejected} stay turned down by a rule");
+                if (dry) Console.WriteLine("dry run: nothing written");
                 return 0;
             }
             case "halt":

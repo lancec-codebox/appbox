@@ -294,6 +294,31 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
             catch (OperationCanceledException) { return Results.StatusCode(499); }
             catch (Exception e) { Interlocked.Increment(ref failures); Log.Info("serve: request failed: " + Redact.Sas(e.ToString())); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 500); }
         });
+        // 0.13.124 (owner 2026-12-01: managing sources from the phone): the sources with what waits for each, and one change request (priority, trusted, halt / resume). The serve token only.
+        app.MapGet("/v1/sources", async (HttpContext c) =>
+        {
+            if (!TokenOk(c)) return Results.Json(new { error = "unauthorized" }, statusCode: 401);
+            if (Downloads == null) return Results.Json(new { error = "this serve does not run the download service" }, statusCode: 404);
+            try { var rows = await Downloads.SourcesAsync(c.RequestAborted); return Results.Json(new { count = rows.Count, sources = rows }, new System.Text.Json.JsonSerializerOptions { PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase }); }
+            catch (Exception e) { Interlocked.Increment(ref failures); Log.Info("serve: sources failed: " + Redact.Sas(e.ToString())); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 500); }
+        });
+        app.MapPost("/v1/sources/{id}", async (HttpContext c, string id) =>
+        {
+            if (!TokenOk(c)) return Results.Json(new { error = "unauthorized" }, statusCode: 401);
+            if (Downloads == null) return Results.Json(new { error = "this serve does not run the download service" }, statusCode: 404);
+            try
+            {
+                using var sr = new StreamReader(c.Request.Body); var body = JsonNode.Parse(await sr.ReadToEndAsync(c.RequestAborted)) as JsonObject ?? throw new ArgumentException("the body is not a JSON object");
+                int? pri = body["priority"] is JsonValue pv && pv.TryGetValue<int>(out var p) ? p : null; bool? tr = body["trusted"] is JsonValue tv && tv.TryGetValue<bool>(out var t) ? t : null, ha = body["halted"] is JsonValue hv && hv.TryGetValue<bool>(out var h) ? h : null;
+                if (pri == null && tr == null && ha == null) throw new ArgumentException("nothing to change: give priority, trusted or halted");
+                var who = "app" + ((string?)body["by"] is { Length: > 0 } b ? ":" + new string(b.Trim().Where(ch => char.IsLetterOrDigit(ch) || ch is '-' or '_' or '.').Take(40).ToArray()) : "");
+                var said = await Downloads.SetSourceAsync(id, pri, tr, ha, (string?)body["reason"], who, c.RequestAborted);
+                var row = (await Downloads.SourcesAsync(c.RequestAborted)).FirstOrDefault(r => r.Id == id);
+                return Results.Json(new { id, changes = said, source = row }, new System.Text.Json.JsonSerializerOptions { PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase });
+            }
+            catch (ArgumentException e) { return Results.Json(new { error = e.Message }, statusCode: 400); }
+            catch (Exception e) { Interlocked.Increment(ref failures); Log.Info("serve: source change failed: " + Redact.Sas(e.ToString())); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 500); }
+        });
         app.MapGet("/v1/download/queue", (HttpContext c) =>
         {
             if (!TokenOk(c)) return Results.Json(new { error = "unauthorized" }, statusCode: 401);

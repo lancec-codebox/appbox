@@ -21,6 +21,11 @@ Debug signing: `keytool -genkeypair -keystore debug.keystore -storepass android 
 
 ## Release notes
 
+### Page 0.1.9.0 (no APK; needs IndexNode 0.13.124 on the service; host 0.1.8 or later)
+- **A Sources tab** (owner, 2026-12-01). The list comes from the service (`GET /v1/sources`): each source with its priority, kind, listed count, last listing, schedule, and what waits for it (uploads waiting for a sample, ready to download, held as AI, not classified yet); filters All / Work waiting / Trusted / Halted and by name.
+- Each card has **Trust** (the source's uploads skip the AI classify, the rules still apply; the uploads only the AI turned down are opened again), **Set priority** (0 to 999; it goes to everything of the source that is waiting) and **Halt** (tap twice; everything of the source that is waiting stops) or **Resume**. Each is one `POST /v1/sources/<id>` through the page's general `service` call; the service makes the change and the card shows what it did.
+- Not verified on a phone. The tab's script was run outside a browser against canned answers (list, filters, the Trust and priority requests).
+
 ### 0.1.10 (host 0.1.10, versionCode 11, plugin 0.1.2, page 0.1.8.0)
 - **Fix: Search and Review failed with "the request is outside the store container"** on a phone whose setup names no check server (seen on a Pixel 7). Finding the service through the store's `index/service.json` sent the path without the container's name, and the store gate refused it. Now the container path comes first, as in the plugin's requests; a refused read is logged and the page says no service is set up instead of failing.
 - A phone set up with a QR that carries the check server never takes this path.
