@@ -99,6 +99,20 @@ public class SourceAdminTests
     }
 
     [Fact]
+    public async Task A_source_whose_listing_is_finished_takes_a_new_priority_and_the_list_gives_its_place_in_the_walk()
+    {
+        var q = await QueueAsync();
+        await q.AppendLinesAsync([new QLine { T = "done", S = "pl-B", Stage = "refresh", State = "done", At = At }], default);   // schedule once: its entry is final
+        await SourceAdmin.SetPriorityAsync(q, "pl-B", 250, null, false, default);
+        Assert.Equal(250, q.Read(st => st.Entry("pl-B", "refresh")!.Job!.Priority));
+        var rows = SourceAdmin.List(q); Assert.Equal((250, 1), (rows.First(r => r.Id == "pl-B").Priority, rows.First(r => r.Id == "pl-B").Walk)); Assert.Equal(2, rows.First(r => r.Id == "ch-A").Walk);
+        // a listing asked for by hand keeps its place at the front when the priority is set
+        await SourceAdmin.ListNowAsync(q, "ch-A", default); await SourceAdmin.SetPriorityAsync(q, "ch-A", 300, null, false, default);
+        var a = q.Read(st => st.Entry("ch-A", "refresh"))!; Assert.Equal((Protocol.RefreshNowPriority, 300), (a.Priority, a.Job!.Priority));
+        rows = SourceAdmin.List(q); Assert.Equal((300, 1, true), (rows.First(r => r.Id == "ch-A").Priority, rows.First(r => r.Id == "ch-A").Walk, rows.First(r => r.Id == "ch-A").ListingQueued));
+    }
+
+    [Fact]
     public async Task Priority_goes_to_the_source_and_to_everything_of_it_that_is_waiting()
     {
         var q = await QueueAsync();

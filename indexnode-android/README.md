@@ -21,6 +21,9 @@ Debug signing: `keytool -genkeypair -keystore debug.keystore -storepass android 
 
 ## Release notes
 
+### Page 0.1.10.2 (no APK; needs IndexNode 0.13.129 on the service)
+- Sources tab: the list is in the order of the source walk; each source shows "Walk #n" and its subscriber count once a listing has reported it; the summary says whether the walk is on.
+
 ### Plugin 0.1.5 (no APK; with IndexNode 0.13.128)
 - The same node code, built on IndexNode.Core 0.13.128: a channel listed on the phone reports its subscriber count, which the source walk orders channels by.
 

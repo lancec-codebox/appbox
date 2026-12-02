@@ -14,7 +14,7 @@ public static class SourceAdmin
     /// <summary>The kinds of rejection the rules themselves give: a trusted source's upload turned down for one of these stays turned down.</summary>
     static readonly string[] RuleKinds = ["short", "no length", "unavailable"];
 
-    public sealed record Row(string Id, string? Kind, string? Name, string Url, int Priority, string? Schedule, bool Trusted, bool Halted, string? HaltReason, int? Members, string? LastListed, string? NextListing, int Waiting, int Ready, int HeldAi, int Unclassified, string? LastResult = null, bool ListingQueued = false);
+    public sealed record Row(string Id, string? Kind, string? Name, string Url, int Priority, string? Schedule, bool Trusted, bool Halted, string? HaltReason, int? Members, string? LastListed, string? NextListing, int Waiting, int Ready, int HeldAi, int Unclassified, string? LastResult = null, bool ListingQueued = false, int? Walk = null, long? Subscribers = null, bool ListedFull = false);
 
     /// <summary>0.13.127: since 0.13.117 a listing's outcome is written to the source's row in the media table (lastFullAt, present, lastResult), not to the queue job, so the list takes it from there:
     /// one query of the <c>source</c> partition. Without it a source listed an hour ago still read "never listed" on the phone (2026-12-02, pl-PLGLAUWiHi0zo). Null table: the rows as they are.</summary>
@@ -52,12 +52,14 @@ public static class SourceAdmin
             int k = open.Any(e => e.State == Tags.Unclassified) ? 3 : open.Any(e => e.Hold == "ai") ? 2 : open.Any(e => e.Stage == "download") ? 1 : 0;   // one upload counts once
             foreach (var src in SourcesOf(s)) { if (!counts.TryGetValue(src, out var c)) counts[src] = c = new int[4]; c[k]++; }
         }
+        // 0.13.129: the source's place in the walk (1 = first; halted sources have none), its subscribers and whether it was ever listed in full
+        var place = SourceWalk.Sources(st, Protocol.NowUtc()).Values.OrderBy(x => x.Key).Select((x, i) => (x.Id, i)).ToDictionary(x => x.Id, x => x.i + 1, StringComparer.Ordinal);
         return st.Subjects.Values.Where(s => s.Entries.ContainsKey("refresh")).Select(s =>
         {
             var e = s.Entries["refresh"]; var j = e.Job; var c = counts.GetValueOrDefault(s.Id) ?? new int[4];
             bool halted = e.State == "failed" && (e.LastError?.StartsWith("source halted: ", StringComparison.Ordinal) ?? false);
             bool queued = e.State == "pending" && e.Priority == Protocol.RefreshNowPriority;   // a listing asked for by hand (or a new source's first look) that no node has taken yet
-            return new Row(s.Id, j?.Kind, j?.Name, UrlOf(j, s.Id), j?.Priority ?? (queued ? 0 : e.Priority), j?.Schedule ?? j?.Every, j?.Trusted == true, halted, halted ? e.LastError : null, j?.Members, j?.LastRefresh ?? j?.LastLookup, j?.NextRefresh, c[0], c[1], c[2], c[3], null, queued);
+            return new Row(s.Id, j?.Kind, j?.Name, UrlOf(j, s.Id), j?.Priority ?? (queued ? 0 : e.Priority), j?.Schedule ?? j?.Every, j?.Trusted == true, halted, halted ? e.LastError : null, j?.Members, j?.LastRefresh ?? j?.LastLookup, j?.NextRefresh, c[0], c[1], c[2], c[3], null, queued, place.TryGetValue(s.Id, out var pl) ? pl : null, j?.Subscribers, j?.ListedFull != null);
         }).OrderByDescending(r => r.Priority).ThenBy(r => r.Name ?? r.Id, StringComparer.OrdinalIgnoreCase).ToList();
     });
 
@@ -119,9 +121,15 @@ public static class SourceAdmin
     public static async Task<int> SetPriorityAsync(JobQueue full, string sourceId, int priority, IReadOnlyCollection<string>? members, bool dry, CancellationToken ct)
     {
         Tags.CheckPriority(priority); await full.PollAsync(ct); var mem = members?.ToHashSet(StringComparer.Ordinal);
-        if (full.Read(st => st.Entry(sourceId, "refresh")) == null) throw new ArgumentException($"no source {sourceId}");
+        var src = full.Read(st => st.Entry(sourceId, "refresh")) ?? throw new ArgumentException($"no source {sourceId}");
         var ids = full.Read(st => st.Subjects.Values.Where(s => s.Id != sourceId && Of(s, sourceId, mem) && s.Entries.Values.Any(e => !e.Final && e.Stage != "refresh" && e.Priority != priority)).Select(s => s.Id).ToList());
-        var lines = new List<QLine> { new() { T = "pri", S = sourceId, Pri = priority } }; lines.AddRange(ids.Select(id => new QLine { T = "pri", S = id, Pri = priority }));
+        // 0.13.129: the priority goes onto the source's job (an upd line): a pri line changes only entries still open, so a source whose listing was finished (schedule once) kept its old priority,
+        // and a listing asked for by hand keeps its place at the front (its entry's 500 is left alone)
+        var lines = new List<QLine>(); var sj = Sources.Clone(src.Job ?? new JobDescriptor { Stage = "refresh", JobId = sourceId }); sj.Priority = priority;
+        bool asked = src.State == "pending" && src.Priority == Protocol.RefreshNowPriority;
+        if (!asked && !src.Final) lines.Add(new QLine { T = "pri", S = sourceId, Pri = priority });
+        lines.Add(new QLine { T = "upd", S = sourceId, Stage = "refresh", Job = sj });
+        lines.AddRange(ids.Select(id => new QLine { T = "pri", S = id, Pri = priority }));
         if (!dry) foreach (var chunk in JobQueue.Chunks(lines, _ => 60)) await full.AppendLinesAsync(chunk, ct);
         return ids.Count;
     }

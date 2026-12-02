@@ -499,6 +499,8 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
         catch (Exception e) { Log.Info($"sources: {id}: members.json could not be read ({Redact.Sas(e.Message).Split('\n')[0]}); only the uploads whose job records the source are touched"); return null; }
     }
 
+    /// <summary>0.13.129: is work handed out in the order of the source walk (control download-source)?</summary>
+    public bool WalkOn => walk;
     public async Task<List<SourceAdmin.Row>> SourcesAsync(CancellationToken ct) { await full.PollAsync(ct); return await SourceAdmin.WithListingsAsync(SourceAdmin.List(full), store == null ? null : MediaTables.For(store), ct); }
 
     /// <summary>One change request: any of priority, trusted, halted (true with an optional reason, false = resume). Returns one line per change made, for the page to show.</summary>

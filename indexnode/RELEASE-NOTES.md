@@ -1,3 +1,8 @@
+## 0.13.129
+
+- **Fix: a priority set on a source whose listing was finished did not reach the source** (a `pri` line changes only entries still open; a playlist listed once has a finished entry). `SourceAdmin.SetPriorityAsync` (the phone's Set priority) now writes the priority onto the source's job; the walk orders sources by it. A listing asked for by hand keeps its place at the front when the priority is set.
+- `GET /v1/sources`: each source carries `walk` (its place in the source walk, 1 = first; none when halted), `subscribers` and `listedFull`; the answer says `walk: true|false` (control download-source).
+
 ## 0.13.128
 
 - **The source walk** (owner 2026-12-01: "we go through the list of sources in priority order and grab the remaining uploads from that source"; `SourceWalk`). A control switch, off until it is set: `indexnode control download-source walk|queue` (control.json `downloads.source`). In walk mode the download service hands work out by the place of an upload's SOURCE, not by the priority stamped on the upload:

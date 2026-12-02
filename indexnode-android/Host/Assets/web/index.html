@@ -2,7 +2,7 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <!-- The page has its own version: CI publishes it on the rolling release when this number is new, and the app loads the newest page that is newer than the one inside it.
      Raise ui-version with every change to this file; ui-min-host is the oldest app whose bridge this page needs. -->
-<meta name="ui-version" content="0.1.10.1"><meta name="ui-min-host" content="0.1.8">
+<meta name="ui-version" content="0.1.10.2"><meta name="ui-min-host" content="0.1.8">
 <title>IndexNode</title>
 <style>
  :root{--bg:#f4f5f7;--card:#fff;--ink:#16181d;--mute:#5d6470;--line:#dfe2e8;--accent:#1f5fbf;--accent-ink:#fff;--ok:#1a7f43;--bad:#b3261e;--warn:#9a5b00;--chip:#e7eaf0;--log-bg:#11141a;--log-ink:#d5d9e0}
@@ -335,24 +335,27 @@ $('pltable').onclick=e=>{const r=e.target.closest('.plrow');if(!r)return;plKey=r
 
 // ---- sources (page 0.1.9; needs IndexNode 0.13.124 on the service): priority, trusted, halt ----
 // The list and every change go through the service (GET /v1/sources, POST /v1/sources/<id>); nothing is decided on the phone.
-let SR=null, srMode='all', srShown=0, srLoading=false; const SRPAGE=30;
+let SR=null, SRWALK=null, srMode='all', srShown=0, srLoading=false; const SRPAGE=30;
 const srList=()=>{const q=$('srq').value.trim().toLowerCase();let l=(SR||[]).filter(x=>srMode==='work'?(x.waiting+x.ready+x.unclassified)>0:srMode==='trusted'?x.trusted:srMode==='halted'?x.halted:true);
  if(q)l=l.filter(x=>((x.name||'')+' '+x.id).toLowerCase().includes(q));return l;};
-const srCard=x=>'<div class="card res src" id="sr_'+esc(x.id)+'" data-id="'+esc(x.id)+'"><div class="head">'+(x.halted?'<span class="chip bad">Halted</span>':'')+(x.trusted?'<span class="chip ok">Trusted</span>':'')+(x.listingQueued?'<span class="chip warn">Listing queued</span>':'')+'<span class="chip">Priority '+x.priority+'</span><span class="t">'+esc(x.name||x.id)+'</span></div>'
- +'<div class="sub">'+esc([x.kind,x.members!=null?x.members+' listed':'',x.lastListed?'last listed '+plWhen(x.lastListed):'never listed',x.schedule?'schedule '+x.schedule:''].filter(Boolean).join(' · '))+'</div>'
+const srCard=x=>'<div class="card res src" id="sr_'+esc(x.id)+'" data-id="'+esc(x.id)+'"><div class="head">'+(x.halted?'<span class="chip bad">Halted</span>':'')+(x.trusted?'<span class="chip ok">Trusted</span>':'')+(x.listingQueued?'<span class="chip warn">Listing queued</span>':'')+'<span class="chip">Priority '+x.priority+'</span>'+(x.walk?'<span class="chip">Walk #'+x.walk+'</span>':'')+'<span class="t">'+esc(x.name||x.id)+'</span></div>'
+ +'<div class="sub">'+esc([x.kind,x.subscribers?x.subscribers.toLocaleString()+' subscribers':'',x.members!=null?x.members+' listed':'',x.lastListed?'last listed '+plWhen(x.lastListed):'never listed',x.schedule?'schedule '+x.schedule:''].filter(Boolean).join(' · '))+'</div>'
  +(x.lastResult?'<div class="sub">'+esc('Last listing: '+x.lastResult)+'</div>':'')
  +'<div class="counts">'+esc(x.waiting+' waiting for a sample · '+x.ready+' ready to download · '+x.heldAi+' held as AI · '+x.unclassified+' not classified yet')+'</div>'
  +'<div class="links"><a href="'+esc(x.url)+'">Open on YouTube</a></div>'
  +(x.halted?'':'<div class="rvb"><button class="b" data-a="list">Queue a listing</button><button class="b" data-a="listhere">List on this phone</button></div>')
  +'<div class="rvb"><button class="b'+(x.trusted?'':' real')+'" data-a="trust">'+(x.trusted?'Remove trust':'Trust')+'</button><input type="number" class="pri" value="'+x.priority+'" min="0" max="999" inputmode="numeric" aria-label="Priority"><button class="b" data-a="pri">Set priority</button><button class="b'+(x.halted?' real':' ai')+'" data-a="halt">'+(x.halted?'Resume':'Halt')+'</button></div>'
  +'<div class="msg">'+(x.haltReason?esc(x.haltReason):'')+'</div></div>';
-function srSum(){if(!SR)return;const w=SR.reduce((a,x)=>a+x.waiting,0),r=SR.reduce((a,x)=>a+x.ready,0);$('srsum').textContent=SR.length+' sources · '+SR.filter(x=>x.trusted).length+' trusted · '+SR.filter(x=>x.halted).length+' halted · '+w+' uploads waiting for a sample · '+r+' ready to download';}
+function srSum(){if(!SR)return;const w=SR.reduce((a,x)=>a+x.waiting,0),r=SR.reduce((a,x)=>a+x.ready,0);$('srsum').textContent=SR.length+' sources · '+SR.filter(x=>x.trusted).length+' trusted · '+SR.filter(x=>x.halted).length+' halted · '+w+' uploads waiting for a sample · '+r+' ready to download'+(SRWALK==null?'':SRWALK?' · work is handed out in this order (the walk is on)':' · the walk is off: work goes by the priority on each upload');}
 function srDraw(more){const l=srList();if(!more){srShown=0;$('srlist').innerHTML='';}
  const next=l.slice(srShown,srShown+SRPAGE);srShown+=next.length;$('srlist').insertAdjacentHTML('beforeend',next.map(srCard).join(''));
  if(!l.length)$('srlist').innerHTML='<div class="card"><div class="empty">'+(SR&&SR.length?'Nothing matches.':'No sources.')+'</div></div>';
  $('srmore').style.display=l.length>srShown?'':'none';$('srmore').textContent='Show more ('+(l.length-srShown)+' left)';srSum();}
 async function srLoad(){if(srLoading)return;srLoading=true;$('srmsg').className='msg';$('srmsg').textContent='Loading the list…';
- try{const r=await api('GET','/v1/sources');SR=r.sources||[];$('srmsg').textContent='';srDraw();}catch(e){$('srmsg').className='msg bad';$('srmsg').textContent=e.message.replace(/^[A-Za-z]+Exception: /,'');}srLoading=false;}
+ try{const r=await api('GET','/v1/sources');SR=r.sources||[];SRWALK=r.walk==null?null:!!r.walk;
+  // 0.1.10.2 (IndexNode 0.13.129): the list is in the order of the source walk (priority, then video / playlist / channel, then subscribers); halted sources last
+  if(SR.some(x=>x.walk))SR.sort((a,b)=>(a.walk||1e9)-(b.walk||1e9));
+  $('srmsg').textContent='';srDraw();}catch(e){$('srmsg').className='msg bad';$('srmsg').textContent=e.message.replace(/^[A-Za-z]+Exception: /,'');}srLoading=false;}
 function srOpen(){if(!SR)srLoad();else srDraw();}
 $('srload').onclick=srLoad; $('srmore').onclick=()=>srDraw(true); $('srq').oninput=()=>srDraw();
 for(const b of document.querySelectorAll('#t-sources .seg button[data-m]'))b.onclick=()=>{srMode=b.dataset.m;for(const o of document.querySelectorAll('#t-sources .seg button[data-m]'))o.classList.toggle('on',o===b);srDraw();};

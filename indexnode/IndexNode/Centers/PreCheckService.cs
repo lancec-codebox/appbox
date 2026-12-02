@@ -312,7 +312,7 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
         {
             if (!TokenOk(c)) return Results.Json(new { error = "unauthorized" }, statusCode: 401);
             if (Downloads == null) return Results.Json(new { error = "this serve does not run the download service" }, statusCode: 404);
-            try { var rows = await Downloads.SourcesAsync(c.RequestAborted); return Results.Json(new { count = rows.Count, sources = rows }, new System.Text.Json.JsonSerializerOptions { PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase }); }
+            try { var rows = await Downloads.SourcesAsync(c.RequestAborted); return Results.Json(new { count = rows.Count, walk = Downloads.WalkOn, sources = rows }, new System.Text.Json.JsonSerializerOptions { PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase }); }
             catch (Exception e) { Interlocked.Increment(ref failures); Log.Info("serve: sources failed: " + Redact.Sas(e.ToString())); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 500); }
         });
         app.MapPost("/v1/sources/{id}", async (HttpContext c, string id) =>
