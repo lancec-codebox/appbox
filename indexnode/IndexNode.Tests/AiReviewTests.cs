@@ -83,6 +83,26 @@ public class AiReviewTests
     }
 
     [Fact]
+    public async Task An_upload_whose_record_has_no_ai_section_yet_is_marked_too_and_not_taken_again()
+    {
+        var s = new FakeStore();
+        await VideoJson.UpdateAsync(s, P, "sampled", r => { r["youtube"] = new JsonObject { ["title"] = "sampled" }; r["sample"] = new JsonObject { ["v"] = 1 }; }, default);   // a sampled upload: the score is only on the hold
+        var proc = new JobQueue(s, P, "t"); await proc.LoadAsync(default);
+        var dl = new JobQueue(s, P.DownloadQueue, "t"); await dl.LoadAsync(default);
+        await dl.AppendLinesAsync([Add("sampled", "download", "ai")], default); VideoJson.ClearCache(s);
+        var says = new Dictionary<string, string?> { ["sampled"] = "unsure" };
+        var review = Review(s, new FakeChat(new() { ["DeepSeek-V4.1-Flash"] = says, ["claude-haiku-5.5"] = says, ["claude-sonnet-5.5"] = says }));
+        var r1 = await review.RunAsync(proc, dl, 10, false, false, TimeSpan.Zero, default); Assert.Equal((1, 1), (r1.Taken, r1.Unsure));
+        VideoJson.ClearCache(s); var ai = (JsonObject)(await VideoJson.ReadAsync(s, P, "sampled", default))!.Root["ai"]!;
+        Assert.Equal(("unsure", true, 0.7), ((string)ai["review"]!, (bool)ai["flag"]!, (double)ai["score"]!)); Assert.Null(ai["verdict"]);
+        // a fresh instance (a restarted node) reads the mark and leaves it alone; a later probe result keeps the mark
+        var fresh = Review(s, new FakeChat(new() { ["DeepSeek-V4.1-Flash"] = says, ["claude-haiku-5.5"] = says, ["claude-sonnet-5.5"] = says }));
+        Assert.Equal(0, (await fresh.RunAsync(proc, dl, 10, false, false, TimeSpan.Zero, default)).Taken);
+        await VideoJson.UpdateAsync(s, P, "sampled", r => VideoJson.SetAi(r, 0.81, true, "precheck"), default); VideoJson.ClearCache(s);
+        Assert.Equal("unsure", (string)(await VideoJson.ReadAsync(s, P, "sampled", default))!.Root["ai"]!["review"]!);
+    }
+
+    [Fact]
     public async Task One_pass_records_verdicts_releases_real_marks_unsure_and_no_pictures_and_does_not_take_them_again()
     {
         var s = new FakeStore();

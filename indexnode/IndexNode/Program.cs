@@ -620,8 +620,8 @@ public static class Commands
             foreach (var id in ids)
             {
                 bool set = false;
-                if (!dry) await VideoJson.UpdateAsync(store, paths, id, root => { if (root["ai"] is System.Text.Json.Nodes.JsonObject aio && AiHold.Verdict(root) == null && aio["review"] == null) { aio["review"] = mark; aio["reviewAt"] = at; set = true; } }, default);
-                else set = (await VideoJson.ReadAsync(store, paths, id, default))?.Root is { } r0 && r0["ai"] is System.Text.Json.Nodes.JsonObject a0 && AiHold.Verdict(r0) == null && a0["review"] == null;
+                if (!dry) await VideoJson.UpdateAsync(store, paths, id, root => { if ((root["ai"] as System.Text.Json.Nodes.JsonObject)?["review"] == null) set = AiReview.Mark(root, mark, at, null); }, default);
+                else set = (await VideoJson.ReadAsync(store, paths, id, default))?.Root is { } r0 && AiHold.Verdict(r0) == null && (r0["ai"] as System.Text.Json.Nodes.JsonObject)?["review"] == null;
                 if (set) n++; else skipped++;
                 await Task.Delay(TimeSpan.FromSeconds(60.0 / perMin));
             }

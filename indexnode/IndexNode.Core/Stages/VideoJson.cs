@@ -231,7 +231,7 @@ public static class VideoJson
         var old = root["ai"] as JsonObject;
         var ai = new JsonObject { ["score"] = score == null ? null : Math.Round(score.Value, 4), ["flag"] = flag, ["source"] = source };
         // 0.13.44: the owner's verdict (ai set real|ai) outlives every probe result
-        if (old != null) foreach (var k in new[] { "verdict", "verdictBy", "verdictAt", "verdictReason" }) if (old[k] is { } v) ai[k] = v.DeepClone();
+        if (old != null) foreach (var k in new[] { "verdict", "verdictBy", "verdictAt", "verdictReason", "review", "reviewAt" }) if (old[k] is { } v) ai[k] = v.DeepClone();
         root["ai"] = ai;
     }
 

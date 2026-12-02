@@ -1,3 +1,8 @@
+## 0.13.122
+
+- **The AI review's marks reach uploads that were only sampled.** Such a record has no `ai` section yet (the score is on the hold alone), and 0.13.120/0.13.121 marked `ai.review` only on a record that had one: 23 of 25 uploads left for the owner on 2026-12-01 were not marked, so every pass would have asked the models about them again. The mark now makes the section (the hold's score, flag true), and a later probe result keeps `review` / `reviewAt` as it keeps the verdict.
+- `sources halt --claimed` also drops a claimed item from the download work queue: the claim left behind on 2026-12-01 was on a work-queue item, which 0.13.121 still left alone.
+
 ## 0.13.121
 
 - **`run --ai-review-every 10m [--ai-review-limit 40]`**: the node also runs the `ai review` pass on that interval (owner 2026-12-01: the probe nominates, the AI review decides). It needs the AI endpoint and store access, so it belongs on the host's classify node, one node only. A long-running node remembers the holds it has seen settled and reads only the records of new ones on later passes.

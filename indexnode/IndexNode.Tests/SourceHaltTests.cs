@@ -69,6 +69,12 @@ public class SourceHaltTests
         var r = await SourceHalt.HaltAsync(full, work, proc, "ch-X", Members, null, false, default, claimedToo: true);
         Assert.Equal(0, r.Claimed); Assert.Contains("wait", r.Ids);
         Assert.Equal("failed", full.Read(st => st.Entry("wait", "sample")!.State)); Assert.Null(full.Read(st => st.Get("wait")!.ClaimBy));
+        // 0.13.122: a claim left behind on the WORK queue item is dropped with it
+        var (_, full2, work2, proc2) = await SetUpAsync();
+        await work2.AppendLinesAsync([new QLine { T = "claim", S = "wait", By = "gone-node", Epoch = 1, At = At, Stages = ["sample"] }], default);
+        Assert.Equal((1, 0), ((await SourceHalt.HaltAsync(full2, work2, proc2, "ch-X", Members, null, true, default)).Claimed, 0));
+        var r2 = await SourceHalt.HaltAsync(full2, work2, proc2, "ch-X", Members, null, false, default, claimedToo: true);
+        Assert.Equal((0, 1), (r2.Claimed, r2.Work)); Assert.Null(work2.Read(st => st.Get("wait")));
     }
 
     [Fact]

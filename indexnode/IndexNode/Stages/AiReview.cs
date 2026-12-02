@@ -50,6 +50,14 @@ public sealed class AiReview(IStore store, Paths paths, Tools tools, IChat chat)
         return new string(m.Where(c => char.IsLetterOrDigit(c) || c is '-' or '.').ToArray());
     }
 
+    /// <summary>Leaves an upload for the owner: ai.review (and when). A sampled upload's record has no ai section yet (its score is only on the hold): the section is made with that score and the flag the hold stands for. False: it has a verdict.</summary>
+    public static bool Mark(JsonObject root, string mark, string at, double? holdScore)
+    {
+        if (AiHold.Verdict(root) != null) return false;
+        if (root["ai"] is not JsonObject ai) { VideoJson.SetAi(root, holdScore, true, "precheck"); ai = (JsonObject)root["ai"]!; }
+        ai["review"] = mark; ai["reviewAt"] = at; return true;
+    }
+
     /// <summary>The upload's contact sheet: 8 frames across its sample segments (or its stored frames), each at its stored size (at most 720 wide), 4 to a row, no text. Null: fewer than 4 frames could be read.</summary>
     public async Task<byte[]?> SheetAsync(string upload, CancellationToken ct)
     {
@@ -154,13 +162,14 @@ public sealed class AiReview(IStore store, Paths paths, Tools tools, IChat chat)
     /// </summary>
     public async Task<Report> RunAsync(JobQueue processing, JobQueue? download, int limit, bool again, bool dry, TimeSpan gap, CancellationToken ct, Action<string>? say = null)
     {
-        var held = new List<(string Id, string Added)>();
+        var held = new List<(string Id, string Added, double? Score)>();
         foreach (var q in new[] { processing, download })
         {
             if (q == null) continue;
             await q.PollAsync(ct);
-            held.AddRange(q.Read(st => st.Subjects.Values.SelectMany(s => s.Entries.Values.Where(e => !e.Final && e.Hold == "ai").Select(e => (s.Id, e.Added))).ToList()));
+            held.AddRange(q.Read(st => st.Subjects.Values.SelectMany(s => s.Entries.Values.Where(e => !e.Final && e.Hold == "ai").Select(e => (s.Id, e.Added, e.HoldAiScore))).ToList()));
         }
+        var scoreOf = held.GroupBy(h => h.Id, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.Select(x => x.Score).FirstOrDefault(x => x != null), StringComparer.Ordinal);
         var order = held.GroupBy(h => h.Id, StringComparer.Ordinal).Select(g => (Id: g.Key, At: g.Select(x => x.Added).Where(x => x.Length > 0).DefaultIfEmpty("").Min()!)).OrderBy(x => x.At, StringComparer.Ordinal).ThenBy(x => x.Id, StringComparer.Ordinal).ToList();
         if (!again) lock (settled) order = order.Where(x => !settled.Contains(x.Id)).ToList();
         var docs = order.Count == 0 ? new Dictionary<string, VideoJson.Doc?>() : await VideoJson.ReadManyAsync(store, paths, order.Select(x => x.Id).ToList(), ct);
@@ -187,7 +196,7 @@ public sealed class AiReview(IStore store, Paths paths, Tools tools, IChat chat)
                 if (r.Released.Count > 0) released++;
             }
             foreach (var (id, mark) in verdicts.Where(v => v.Value == "unsure").Select(v => (v.Upload, "unsure")).Concat(noPics.Select(id => (id, "no-pictures"))))
-                await VideoJson.UpdateAsync(store, paths, id, root => { if (root["ai"] is JsonObject ai && AiHold.Verdict(root) == null) { ai["review"] = mark; ai["reviewAt"] = at; } }, ct);
+                await VideoJson.UpdateAsync(store, paths, id, root => Mark(root, mark, at, scoreOf.GetValueOrDefault(id)), ct);
         }
         if (!dry) lock (settled) { foreach (var v in verdicts) settled.Add(v.Upload); foreach (var id in noPics) settled.Add(id); }
         return new Report(todo.Count, take.Count, noPics.Count, verdicts.Count(v => v.Value == "ai"), verdicts.Count(v => v.Value == "real"), verdicts.Count(v => v.Value == "unsure"), released, verdicts);

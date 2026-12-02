@@ -50,8 +50,8 @@ public static class SourceHalt
         {
             await work.PollAsync(ct);
             var live = work.Read(st => st.Subjects.Values.Where(s => set.Contains(s.Id) || s.Id == sourceId).Select(s => (s.Id, Claimed: s.ClaimBy != null)).ToList());
-            claimed += live.Count(l => l.Claimed);
-            var drop = live.Where(l => !l.Claimed).Select(l => new QLine { T = "drop", S = l.Id }).ToList(); w = drop.Count;
+            if (!claimedToo) claimed += live.Count(l => l.Claimed);
+            var drop = live.Where(l => claimedToo || !l.Claimed).Select(l => new QLine { T = "drop", S = l.Id }).ToList(); w = drop.Count;   // 0.13.122: --claimed drops a claimed work item too (the claim left behind on 2026-12-01 was one)
             if (w > 0) by["work queue: dropped"] = w;
             if (!dry) foreach (var chunk in JobQueue.Chunks(drop, _ => 120)) await work.AppendLinesAsync(chunk, ct);
         }
