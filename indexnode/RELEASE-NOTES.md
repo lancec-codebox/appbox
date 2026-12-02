@@ -1,3 +1,7 @@
+## 0.13.123
+
+- **AI probe v5: a nominator.** Since the AI review decides, the probe has to miss little, not be right. `ai-frames-v5` is the higher of two probes: the one trained on the verdicts only, and v3 counted 0.09 lower; `precheck.ai-flag` 0.45 therefore means "v5 at or above 0.45, or v3 at or above 0.54". Measured on review-judged uploads neither probe trained on (540 AI + 157 real of the 27-29 Nov holds; 6 AI + 285 real of 297 uploads v3 never held; 2.1% of never-held uploads are AI): it nominates about 98% of the AI and sends about 31% of all uploads to the review. **v4 as shipped in 0.13.118 to 0.13.122 was wrong for this** (root's mistake: it was trained with the AI-actor set added and not re-checked on never-held uploads): at 0.54 it nominated 65% of the AI and 29% of all uploads. No check ran on v4 (downloads were stopped). A config that stored v4's 0.54 / 0.488 follows the new defaults (0.45, strict 0.54 recorded only). Records say `model: ai-frames-v5`.
+
 ## 0.13.122
 
 - **The AI review's marks reach uploads that were only sampled.** Such a record has no `ai` section yet (the score is on the hold alone), and 0.13.120/0.13.121 marked `ai.review` only on a record that had one: 23 of 25 uploads left for the owner on 2026-12-01 were not marked, so every pass would have asked the models about them again. The mark now makes the section (the hold's score, flag true), and a later probe result keeps `review` / `reviewAt` as it keeps the verdict.

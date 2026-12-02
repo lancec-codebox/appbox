@@ -76,9 +76,10 @@ public sealed class PreCheckSettings
     /// and 10 AI (all 0.63 or more): 0.62 would have held the 10 and 4 of the 36. AiStrict stays the calibration's flag_max0 and is only recorded; it is now BELOW the flag.
     /// 0.13.118 (owner, 2026-12-01): model ai-frames-v4. AiFlag 0.54 keeps 90% of AI held (out-of-half, verdicts + the AI-actor set) and holds 25 of 128 real
     /// (v3 at 0.62 held 63 of the same 128); AiStrict 0.488 keeps 95% and is only recorded (flagStrict), still BELOW the flag. v3's 0.62/0.529 meant nothing for v4.
-    public const string AiModel = "ai-frames-v4";
-    public double AiFlag { get; set; } = 0.54;
-    public double AiStrict { get; set; } = 0.488;
+    /// 0.13.123: model ai-frames-v5 (see AiProbe): the flag only NOMINATES an upload for the AI review. 0.45 nominates about 98% of the AI; AiStrict 0.54 is only recorded (flagStrict).
+    public const string AiModel = "ai-frames-v5";
+    public double AiFlag { get; set; } = 0.45;
+    public double AiStrict { get; set; } = 0.54;
     /// <summary>The frame count the AI thresholds above were calibrated at (60 evenly subsampled frames). With another precheck.frames they do not apply: the record says so and a warning is logged.</summary>
     public const int AiThresholdFrames = 60;
     /// <summary>Null when the thresholds apply to this run; else the warning (frames setting, or the frames actually scored, differs from the calibration).</summary>
