@@ -1,3 +1,7 @@
+## 0.13.130
+
+- **Fix: the pipeline counts left out downloaded uploads that no node had taken yet.** A downloaded upload enters the processing queue as "full" with no process line (its process stage is ready on its own since 0.13.26); `GET /v1/stats` counted only uploads with a process line, so "waiting for processing" read 3 for hours while the boxes kept finding work (2026-12-02). They are now counted as waiting, or as being processed when a node holds them.
+
 ## 0.13.129
 
 - **Fix: a priority set on a source whose listing was finished did not reach the source** (a `pri` line changes only entries still open; a playlist listed once has a finished entry). `SourceAdmin.SetPriorityAsync` (the phone's Set priority) now writes the priority onto the source's job; the walk orders sources by it. A listing asked for by hand keeps its place at the front when the priority is set.

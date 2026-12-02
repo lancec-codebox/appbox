@@ -62,7 +62,13 @@ public static class QueueStats
         {
             foreach (var s in st.Subjects.Values)
             {
-                if (!s.Entries.TryGetValue("process", out var p)) { if (s.Entries.TryGetValue("describe", out var d0) && !d0.Final) c["describeWaiting"]++; continue; }
+                if (!s.Entries.TryGetValue("process", out var p))
+                {
+                    // 0.13.130: a downloaded upload enters this queue as "full" with no process line (0.13.26: its process stage is ready on its own, StageDeps.ReadyEntry); it waits for processing all the same.
+                    // Without this the phone read "3 waiting" for hours while the boxes kept finding work (2026-12-02).
+                    if (s.Data == "full" && s.Entries.GetValueOrDefault("download") is { State: "done" }) c[s.ClaimBy != null ? "processing" : "processWaiting"]++;
+                    if (s.Entries.TryGetValue("describe", out var d0) && !d0.Final) c["describeWaiting"]++; continue;
+                }
                 if (p.State == "done") c["processed"]++;
                 else if (p.Final) { if (p.State == "failed" && !Halted(p)) c["processFailed"]++; }   // a duplicate found at processing and a halted source's upload are not failures
                 else if (p.Hold == "ai") c["processHeldAi"]++;
