@@ -1,3 +1,7 @@
+## 0.13.125
+
+- **"Update members" from the phone** (owner 2026-12-01): `POST /v1/sources/<id>` also takes `listNow: true`: the source's listing is due now, ahead of everything (priority 500, as `sources refresh <id>`); the next node that lists takes it and the service folds what it saw into the member rows. A halted source is refused. The Android page 0.1.9.1 has the button; after asking, it starts the phone's own run, which lists through Medusa unless a downloader took the listing first.
+
 ## 0.13.124
 
 - **Sources from the phone** (owner 2026-12-01: "the ability for me to manage sources"; "mark the channel as trusted and restart downloading on that"). Two routes of the download service, the serve token only: `GET /v1/sources` (every source: kind, name, link, priority, schedule, trusted, halted and why, listed count, last listing, and what waits for it: uploads waiting for a sample, ready to download, held as AI, not classified yet) and `POST /v1/sources/<id>` with any of `priority`, `trusted`, `halted` (+ `reason`, `by`), which answers one line per change and the source's new row.

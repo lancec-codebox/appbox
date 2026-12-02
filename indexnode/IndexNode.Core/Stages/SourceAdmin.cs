@@ -94,6 +94,16 @@ public static class SourceAdmin
         return lines.Count;
     }
 
+    /// <summary>0.13.125 "Update members" (owner, 2026-12-01): the source's listing is due now, ahead of everything (<see cref="Protocol.RefreshNowPriority"/>); the next node that lists takes it
+    /// (the phone's own run through Medusa, or a downloader), and the service folds what it saw into the member rows. False: a node is listing it right now. A halted source is refused.</summary>
+    public static async Task<bool> ListNowAsync(JobQueue full, string sourceId, CancellationToken ct)
+    {
+        await full.PollAsync(ct);
+        var e = full.Read(st => st.Entry(sourceId, "refresh")) ?? throw new ArgumentException($"no source {sourceId}");
+        if (e.State == "failed" && (e.LastError?.StartsWith("source halted: ", StringComparison.Ordinal) ?? false)) throw new ArgumentException("the source is halted: resume it first");
+        return await Sources.TriggerAsync(full, sourceId, "refresh", ct);
+    }
+
     /// <summary>The source's priority, and the same on everything of it that is still waiting (sample, check and download entries alike). Returns how many uploads were re-tagged.</summary>
     public static async Task<int> SetPriorityAsync(JobQueue full, string sourceId, int priority, IReadOnlyCollection<string>? members, bool dry, CancellationToken ct)
     {

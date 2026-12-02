@@ -424,7 +424,7 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
     public async Task<List<SourceAdmin.Row>> SourcesAsync(CancellationToken ct) { await full.PollAsync(ct); return SourceAdmin.List(full); }
 
     /// <summary>One change request: any of priority, trusted, halted (true with an optional reason, false = resume). Returns one line per change made, for the page to show.</summary>
-    public async Task<List<string>> SetSourceAsync(string id, int? priority, bool? trusted, bool? halted, string? reason, string by, CancellationToken ct)
+    public async Task<List<string>> SetSourceAsync(string id, int? priority, bool? trusted, bool? halted, string? reason, string by, CancellationToken ct, bool listNow = false)
     {
         await full.PollAsync(ct);
         if (full.Read(st => st.Entry(id, "refresh")) == null) throw new ArgumentException($"no source {id}");
@@ -449,6 +449,7 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
             int n = await SourceAdmin.SetPriorityAsync(full, id, p, mem, false, ct);
             said.Add($"priority {p}: {n} waiting upload(s) re-tagged");
         }
+        if (listNow) said.Add(await SourceAdmin.ListNowAsync(full, id, ct) ? "listing due now: the next node that lists takes it, and its members are updated from what it sees" : "a node is listing it right now");
         Log.Info($"sources: {id} by {by}: {string.Join("; ", said)}");
         return said;
     }

@@ -2,7 +2,7 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <!-- The page has its own version: CI publishes it on the rolling release when this number is new, and the app loads the newest page that is newer than the one inside it.
      Raise ui-version with every change to this file; ui-min-host is the oldest app whose bridge this page needs. -->
-<meta name="ui-version" content="0.1.9.0"><meta name="ui-min-host" content="0.1.8">
+<meta name="ui-version" content="0.1.9.1"><meta name="ui-min-host" content="0.1.8">
 <title>IndexNode</title>
 <style>
  :root{--bg:#f4f5f7;--card:#fff;--ink:#16181d;--mute:#5d6470;--line:#dfe2e8;--accent:#1f5fbf;--accent-ink:#fff;--ok:#1a7f43;--bad:#b3261e;--warn:#9a5b00;--chip:#e7eaf0;--log-bg:#11141a;--log-ink:#d5d9e0}
@@ -299,7 +299,7 @@ const srList=()=>{const q=$('srq').value.trim().toLowerCase();let l=(SR||[]).fil
 const srCard=x=>'<div class="card res src" id="sr_'+esc(x.id)+'" data-id="'+esc(x.id)+'"><div class="head">'+(x.halted?'<span class="chip bad">Halted</span>':'')+(x.trusted?'<span class="chip ok">Trusted</span>':'')+'<span class="chip">Priority '+x.priority+'</span><span class="t">'+esc(x.name||x.id)+'</span></div>'
  +'<div class="sub">'+esc([x.kind,x.members!=null?x.members+' listed':'',x.lastListed?'last listed '+x.lastListed.slice(0,10):'never listed',x.schedule?'schedule '+x.schedule:''].filter(Boolean).join(' · '))+'</div>'
  +'<div class="counts">'+esc(x.waiting+' waiting for a sample · '+x.ready+' ready to download · '+x.heldAi+' held as AI · '+x.unclassified+' not classified yet')+'</div>'
- +'<div class="links"><a href="'+esc(x.url)+'">Open on YouTube</a></div>'
+ +'<div class="links"><a href="'+esc(x.url)+'">Open on YouTube</a>'+(x.halted?'':'<button data-a="list">Update members</button>')+'</div>'
  +'<div class="rvb"><button class="b'+(x.trusted?'':' real')+'" data-a="trust">'+(x.trusted?'Remove trust':'Trust')+'</button><input type="number" class="pri" value="'+x.priority+'" min="0" max="999" inputmode="numeric" aria-label="Priority"><button class="b" data-a="pri">Set priority</button><button class="b'+(x.halted?' real':' ai')+'" data-a="halt">'+(x.halted?'Resume':'Halt')+'</button></div>'
  +'<div class="msg">'+(x.haltReason?esc(x.haltReason):'')+'</div></div>';
 function srSum(){if(!SR)return;const w=SR.reduce((a,x)=>a+x.waiting,0),r=SR.reduce((a,x)=>a+x.ready,0);$('srsum').textContent=SR.length+' sources · '+SR.filter(x=>x.trusted).length+' trusted · '+SR.filter(x=>x.halted).length+' halted · '+w+' uploads waiting for a sample · '+r+' ready to download';}
@@ -314,13 +314,16 @@ $('srload').onclick=srLoad; $('srmore').onclick=()=>srDraw(true); $('srq').oninp
 for(const b of document.querySelectorAll('#t-sources .seg button[data-m]'))b.onclick=()=>{srMode=b.dataset.m;for(const o of document.querySelectorAll('#t-sources .seg button[data-m]'))o.classList.toggle('on',o===b);srDraw();};
 $('srlist').onclick=async e=>{const b=e.target.closest('button[data-a]');if(!b||!SR)return;const c=b.closest('.src'),id=c.dataset.id,x=SR.find(y=>y.id===id),m=c.querySelector('.msg');if(!x)return;
  let body;
- if(b.dataset.a==='trust')body={trusted:!x.trusted};
+ if(b.dataset.a==='list')body={listNow:true};   // 0.1.9.1 (needs IndexNode 0.13.125): the listing is made due now; this phone then starts a run, which lists through Medusa unless a downloader got there first
+ else if(b.dataset.a==='trust')body={trusted:!x.trusted};
  else if(b.dataset.a==='pri'){const p=parseInt(c.querySelector('.pri').value,10);if(isNaN(p)||p<0||p>999){m.className='msg bad';m.textContent='Give a priority from 0 to 999.';return;}body={priority:p};}
  else{if(!x.halted&&b.dataset.sure!=='1'){b.dataset.sure='1';b.textContent='Tap again to halt';setTimeout(()=>{if(b.isConnected&&b.dataset.sure==='1'){b.dataset.sure='';b.textContent='Halt';}},4000);return;}body={halted:!x.halted};}
  body.by=(S&&S.nodeName)||'';
  for(const y of c.querySelectorAll('button'))y.disabled=true;m.className='msg';m.textContent='Saving…';
  try{const r=await api('POST','/v1/sources/'+encodeURIComponent(id),{json:body});if(r.source)Object.assign(x,r.source);
-  const said=(r.changes||[]).join('. ');c.outerHTML=srCard(x);const n=$('sr_'+id);if(n){const nm=n.querySelector('.msg');nm.textContent=said?said.charAt(0).toUpperCase()+said.slice(1)+'.':'Saved.';}srSum();}
+  let said=(r.changes||[]).join('. ');
+  if(body.listNow){call('runNow').catch(()=>{});said+='. This phone is starting a run to list it through Medusa (its run conditions apply). Tap Refresh in a minute or two to see the new count';setTimeout(()=>{if(tab==='sources')srLoad();},90000);}
+  c.outerHTML=srCard(x);const n=$('sr_'+id);if(n){const nm=n.querySelector('.msg');nm.textContent=said?said.charAt(0).toUpperCase()+said.slice(1)+'.':'Saved.';}srSum();}
  catch(err){m.className='msg bad';m.textContent=err.message.replace(/^[A-Za-z]+Exception: /,'');for(const y of c.querySelectorAll('button'))y.disabled=false;}};
 
 // ---- review (0.1.7): the uploads held as AI ----

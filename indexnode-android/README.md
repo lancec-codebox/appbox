@@ -21,6 +21,9 @@ Debug signing: `keytool -genkeypair -keystore debug.keystore -storepass android 
 
 ## Release notes
 
+### Page 0.1.9.1 (no APK; needs IndexNode 0.13.125 on the service)
+- **Update members** on each source of the Sources tab (owner, 2026-12-01): the service makes that source's listing due now, and the page starts the phone's run (`runNow`), which lists it through Medusa under the phone's usual run conditions; a downloader that asks first takes it instead, with the same result. The members are written by the service from what the listing saw. A run started this way also takes the phone's usual downloads (a listing-only run needs an app update). Not verified on a phone.
+
 ### Page 0.1.9.0 (no APK; needs IndexNode 0.13.124 on the service; host 0.1.8 or later)
 - **A Sources tab** (owner, 2026-12-01). The list comes from the service (`GET /v1/sources`): each source with its priority, kind, listed count, last listing, schedule, and what waits for it (uploads waiting for a sample, ready to download, held as AI, not classified yet); filters All / Work waiting / Trusted / Halted and by name.
 - Each card has **Trust** (the source's uploads skip the AI classify, the rules still apply; the uploads only the AI turned down are opened again), **Set priority** (0 to 999; it goes to everything of the source that is waiting) and **Halt** (tap twice; everything of the source that is waiting stops) or **Resume**. Each is one `POST /v1/sources/<id>` through the page's general `service` call; the service makes the change and the card shows what it did.

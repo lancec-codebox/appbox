@@ -74,6 +74,19 @@ public class SourceAdminTests
     }
 
     [Fact]
+    public async Task Update_members_makes_the_listing_due_now_ahead_of_everything_and_a_halted_source_is_refused()
+    {
+        var q = await QueueAsync();
+        await q.AppendLinesAsync([new QLine { T = "done", S = "ch-A", Stage = "refresh", State = "done", At = At }], default);   // listed before: nothing due
+        Assert.True(await SourceAdmin.ListNowAsync(q, "ch-A", default));
+        var e = q.Read(st => st.Entry("ch-A", "refresh"))!; Assert.Equal(("pending", Protocol.RefreshNowPriority), (e.State, e.Priority)); Assert.Equal("refresh", e.Job!.Run);
+        await Assert.ThrowsAsync<ArgumentException>(() => SourceAdmin.ListNowAsync(q, "ch-none", default));
+        await q.AppendLinesAsync([new QLine { T = "failed", S = "pl-B", Stage = "refresh", State = "failed", Error = SourceHalt.Error("pl-B"), Permanent = true, At = At }], default);
+        var ex = await Assert.ThrowsAsync<ArgumentException>(() => SourceAdmin.ListNowAsync(q, "pl-B", default)); Assert.Contains("halted", ex.Message);
+        Assert.Equal("failed", q.Read(st => st.Entry("pl-B", "refresh")!.State));
+    }
+
+    [Fact]
     public async Task Priority_goes_to_the_source_and_to_everything_of_it_that_is_waiting()
     {
         var q = await QueueAsync();
