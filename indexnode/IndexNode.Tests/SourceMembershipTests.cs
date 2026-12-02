@@ -93,6 +93,22 @@ public class SourceMembershipTests
     }
 
     [Fact]
+    public async Task A_source_is_added_from_an_address_that_says_what_it_is_or_from_what_the_phone_resolved()
+    {
+        var r = await Rig.Make("ch-UCeeeeeeeeeeeeeeeeeeeeee");
+        var p = await r.Svc.AddSourceAsync("https://www.youtube.com/playlist?list=PLnewlist123", null, null, null, 250, "phone-1", default);
+        Assert.Equal(("pl-PLnewlist123", "playlist", true, 250), (p.Id, p.Kind, p.Added, p.Priority));
+        var e = r.Full.Read(f => f.Entry("pl-PLnewlist123", "refresh"))!; Assert.Equal(("pending", Protocol.RefreshNowPriority, "dynamic", 250), (e.State, e.Priority, e.Job!.Schedule, e.Job.Priority));   // its first listing is due now
+        var c = await r.Svc.AddSourceAsync("https://www.youtube.com/@somehandle", "channel", "UCresolved0000000000000", "Some Channel", 0, "phone-1", default);   // the phone resolved the handle through Medusa
+        Assert.Equal(("ch-UCresolved0000000000000", "Some Channel", true), (c.Id, c.Name, c.Added));
+        var again = await r.Svc.AddSourceAsync("https://www.youtube.com/playlist?list=PLnewlist123", null, null, null, 0, "phone-1", default);
+        Assert.Equal((false, 250), (again.Added, again.Priority));                                        // there already: left as it is
+        var ex = await Assert.ThrowsAsync<ArgumentException>(() => r.Svc.AddSourceAsync("https://www.youtube.com/@somehandle", null, null, null, 0, "x", default)); Assert.Contains("@handle", ex.Message);
+        await r.Svc.TopUpAsync(default);
+        Assert.Equal((250, "playlist", 0), ((int)r.T.Props("source", "pl-PLnewlist123")!["priority"]!, (string)r.T.Props("source", "pl-PLnewlist123")!["kind"]!, (int)r.T.Props("source", "pl-PLnewlist123")!["lookBack"]!));   // its row is in the table after the next pass
+    }
+
+    [Fact]
     public async Task A_miss_is_forgotten_when_the_video_is_listed_again_before_the_second()
     {
         var r = await Rig.Make("pl-PLaaaaaaaaaaaaaaaaaaaaaa", "playlist");

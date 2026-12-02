@@ -577,7 +577,7 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
     // ---------------------------------------------------------------- 0.13.126: the pipeline's counts for the phone (see QueueStats)
     string? statsKey;
     /// <summary>The counts now. Both queues are polled first (ranged reads of their logs' tails).</summary>
-    public async Task<SortedDictionary<string, int>> StatsAsync(CancellationToken ct) { await full.PollAsync(ct); await processing.PollAsync(ct); await work.PollAsync(ct); return QueueStats.Count(full, processing, full.NowUtc(), work); }
+    public async Task<SortedDictionary<string, int>> StatsAsync(CancellationToken ct) { await full.PollAsync(ct); await processing.PollAsync(ct); await work.PollAsync(ct); return QueueStats.ForWalk(QueueStats.Count(full, processing, full.NowUtc(), work), tableWindow?.Steps.Sum(x => x.Open)); }
     /// <summary>Once per quarter hour (and at the first pass after a start): the counts go into the media table for the graph. A failure is logged and tried again at the next pass.</summary>
     public async Task RecordStatsAsync(CancellationToken ct)
     {
@@ -607,6 +607,31 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
         var acc = SourceAccount.ByRecordedSource(full, processing);   // 0.13.132: where every upload that records the source stands
         return rows.Select(r => r with { Account = acc.GetValueOrDefault(r.Id) ?? new(StringComparer.Ordinal) }).ToList();
     }
+    // ---------------------------------------------------------------- 0.13.135: a source added from the phone (owner, 2026-12-02)
+    public sealed record AddedSource(string Id, string Kind, string Name, bool Added, int Priority);
+
+    /// <summary>
+    /// Adds a followed source. <paramref name="kind"/>, <paramref name="ytId"/> and <paramref name="name"/> come from whoever resolved the URL (the phone, through Medusa); without them the URL itself
+    /// must say what it is (a playlist's <c>list=</c>, a <c>/channel/UC...</c> address): the service never asks YouTube, so a @handle is refused with the reason.
+    /// A new source is followed (schedule dynamic), a channel with its newest 100, a playlist whole; its first listing is due now. An existing source is left as it is (its priority too).
+    /// </summary>
+    public async Task<AddedSource> AddSourceAsync(string url, string? kind, string? ytId, string? name, int priority, string by, CancellationToken ct)
+    {
+        Tags.CheckPriority(priority);
+        if (kind is not ("playlist" or "channel") || string.IsNullOrWhiteSpace(ytId))
+        {
+            var known = Sources.Classify(url ?? "") ?? throw new ArgumentException("this address does not say which channel or playlist it is (a @handle needs YouTube to resolve): add it from the app (0.1.11 or newer asks Medusa), or give the /channel/UC... or playlist?list=... address");
+            kind = known.Kind; ytId = known.Id;
+        }
+        var job = JobDescriptor.NewSource(kind, ytId!.Trim(), string.IsNullOrWhiteSpace(name) ? ytId.Trim() : name.Trim(), "dynamic", ["videos"], false, kind == "playlist" ? -1 : 0, 480);
+        job.Priority = priority;
+        await full.PollAsync(ct);
+        bool made = await Sources.AddAsync(full, job, ct);
+        var e = full.Read(st => st.Entry(job.JobId, "refresh"))!;
+        Log.Info($"download service: source {job.JobId} ({job.Name}) {(made ? "added" : "exists already")} by {by}");
+        return new AddedSource(job.JobId, e.Job?.Kind ?? kind, e.Job?.Name ?? job.Name!, made, SourceWalk.PriorityOf(e));
+    }
+
     // ---------------------------------------------------------------- 0.13.133: a listing handed straight to the service (owner, 2026-12-02)
     /// <summary>What a lister needs to list the source itself: its kind, YouTube id and tabs. Null: no such source. A halted source is refused.</summary>
     public async Task<JobDescriptor?> ListingSpecAsync(string id, CancellationToken ct)

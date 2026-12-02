@@ -12,7 +12,7 @@ public static class QueueStats
     /// <summary>The counts, in the order the page shows them. Download side first (an upload is in exactly one of them), then processing, then sources.</summary>
     public static readonly string[] Keys =
     [
-        "unclassified", "sampleWaiting", "sampling", "checkWaiting", "downloadReady", "downloading", "heldAi", "downloaded", "duplicates", "rejected", "halted", "failed",
+        "unclassified", "sampleWaiting", "queueWaiting", "sampling", "checkWaiting", "downloadReady", "downloading", "heldAi", "downloaded", "duplicates", "rejected", "halted", "failed",
         "processWaiting", "processing", "processed", "processHeldAi", "describeWaiting", "actorsWaiting", "processFailed",
         "sources", "sourcesTrusted", "sourcesHalted", "listingsDue",
     ];
@@ -79,6 +79,17 @@ public static class QueueStats
             return 0;
         });
         return c;
+    }
+
+    /// <summary>
+    /// 0.13.135 (owner, 2026-12-02: "the app still shows ~66000 waiting for sample. In theory that should no longer be the case with our changes"): in the walk from the table what waits for a
+    /// sample is what the walk has open (the members of the sources it has read that no stage was started on), not the sample entries left in the queue from before. Those are reported apart,
+    /// as <c>queueWaiting</c>: they are used when the walk reaches their upload in a listing, and are not work by themselves.
+    /// </summary>
+    public static SortedDictionary<string, int> ForWalk(SortedDictionary<string, int> counts, int? walkOpen)
+    {
+        if (walkOpen is { } open) { counts["queueWaiting"] = counts.GetValueOrDefault("sampleWaiting"); counts["sampleWaiting"] = open; }
+        return counts;
     }
 
     /// <summary>Writes the counts as the row of this quarter hour (Insert Or Merge: no read). Null table: nothing.</summary>

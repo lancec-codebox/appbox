@@ -43,6 +43,8 @@ public class QueueStatsTests
         Assert.Equal((2, 1, 2, 1, 1, 1, 1), (c["processWaiting"], c["processing"], c["processed"], c["processHeldAi"], c["describeWaiting"], c["actorsWaiting"], c["processFailed"]));
         Assert.Equal((3, 1, 1, 1), (c["sources"], c["sourcesTrusted"], c["sourcesHalted"], c["listingsDue"]));   // ch-B is not due yet, ch-H is halted
         Assert.Equal(QueueStats.Keys.OrderBy(k => k, StringComparer.Ordinal), c.Keys);   // every key is always there, so the page's table has no holes
+        // 0.13.135: in the walk from the table, what waits is what the walk has open; the queue's own waiting entries are reported apart
+        var w = QueueStats.ForWalk(QueueStats.Count(full, proc, Later, work), 7); Assert.Equal((7, 2), (w["sampleWaiting"], w["queueWaiting"])); Assert.Equal(0, c["queueWaiting"]);
     }
 
     [Fact]

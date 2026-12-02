@@ -2,7 +2,7 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <!-- The page has its own version: CI publishes it on the rolling release when this number is new, and the app loads the newest page that is newer than the one inside it.
      Raise ui-version with every change to this file; ui-min-host is the oldest app whose bridge this page needs. -->
-<meta name="ui-version" content="0.1.11.0"><meta name="ui-min-host" content="0.1.8">
+<meta name="ui-version" content="0.1.11.1"><meta name="ui-min-host" content="0.1.8">
 <title>IndexNode</title>
 <style>
  :root{--bg:#f4f5f7;--card:#fff;--ink:#16181d;--mute:#5d6470;--line:#dfe2e8;--accent:#1f5fbf;--accent-ink:#fff;--ok:#1a7f43;--bad:#b3261e;--warn:#9a5b00;--chip:#e7eaf0;--log-bg:#11141a;--log-ink:#d5d9e0}
@@ -65,6 +65,8 @@
  .plrow{cursor:pointer} .plrow.on .k{color:var(--accent);font-weight:700} .plrow .d{color:var(--mute);font-size:12px;margin-left:6px} .plg{font-size:12px;letter-spacing:.05em;text-transform:uppercase;color:var(--mute);padding:10px 12px 2px;border-top:1px solid var(--line)}
  #plchart svg{display:block;width:100%;height:auto;touch-action:pan-y} #plchart .ax{fill:var(--mute);font-size:10px} #plchart .gl{stroke:var(--line);stroke-width:1} #plchart .ln{fill:none;stroke:var(--accent);stroke-width:2;stroke-linejoin:round;stroke-linecap:round} #plchart .dot{fill:var(--accent);stroke:var(--card);stroke-width:2}
  /* sources (page 0.1.9) */
+ .src .trow{display:flex;gap:10px;align-items:center;padding:10px 12px 2px} .src .trow img{flex:0 0 auto;width:96px;height:54px;border-radius:6px;object-fit:cover;background:var(--chip)} .src .trow .t{flex:1;min-width:0;font-weight:600;font-size:15px;overflow-wrap:anywhere}
+ .src>.head{flex-wrap:wrap;padding-top:4px}
  .src .rvb{flex-wrap:wrap} .src .rvb input.pri{flex:0 0 76px;min-height:44px;text-align:center} .src .rvb button.b{flex:1 1 auto} .src .msg{padding:0 12px 8px;margin:0} .src .counts{padding:0 12px 6px;font-size:13px}
 </style></head><body>
 <header><b>IndexNode</b><span class="v" id="ver"></span><span class="sp"></span><span class="chip" id="chip">…</span><button id="reload" aria-label="Reload the page" title="Reload the page">↻</button></header>
@@ -125,6 +127,10 @@
   <div class="seg" style="margin-top:8px"><button class="b on" data-m="all">All</button><button class="b" data-m="work">Work waiting</button><button class="b" data-m="trusted">Trusted</button><button class="b" data-m="halted">Halted</button><button class="b" id="srload">Refresh</button></div>
   <input type="search" id="srq" placeholder="Filter by name" style="margin-top:8px">
   <div class="msg" id="srmsg"></div></div></div>
+ <div class="card"><h2>Add a source</h2><div class="pad">
+  <input type="url" id="sraurl" placeholder="YouTube channel or playlist address" autocomplete="off" autocapitalize="off" spellcheck="false">
+  <div class="rvb" style="margin-top:8px"><input type="number" class="pri" id="srapri" value="0" min="0" max="999" inputmode="numeric" aria-label="Priority"><button class="b real" id="sradd">Add</button></div>
+  <div class="msg" id="sramsg"></div></div></div>
  <div id="srlist"></div>
  <div class="pad"><button class="b" id="srmore" style="display:none;width:100%">Show more</button></div>
 </div>
@@ -304,9 +310,9 @@ $('findactors').onclick=()=>work('findactors','Looking at the faces…',async li
 // ---- pipeline (page 0.1.10; needs IndexNode 0.13.126 on the service): the counts of every stage, and one of them over time ----
 // GET /v1/stats?hours=N: the counts now and one stored row per quarter hour. Tap a row of the table to draw that count.
 let PL=null, plHours=24, plKey='downloaded', plLoading=false, plAt=0;
-const PLN={unclassified:'Not classified yet',sampleWaiting:'Waiting for a sample',sampling:'Being sampled',checkWaiting:'Waiting for the check',downloadReady:'Ready to download',downloading:'Downloading',heldAi:'Held as AI',downloaded:'Downloaded',duplicates:'Duplicates',rejected:'Turned down by classify',halted:'Halted with their source',failed:'Failed',
+const PLN={unclassified:'Not classified yet',sampleWaiting:'Waiting for a sample',queueWaiting:'Left in the queue from before the walk',sampling:'Being sampled',checkWaiting:'Waiting for the check',downloadReady:'Ready to download',downloading:'Downloading',heldAi:'Held as AI',downloaded:'Downloaded',duplicates:'Duplicates',rejected:'Turned down by classify',halted:'Halted with their source',failed:'Failed',
  processWaiting:'Waiting for processing',processing:'Being processed',processed:'Processed',processHeldAi:'Held as AI at processing',describeWaiting:'Waiting for the describe step',actorsWaiting:'Waiting for the actors step',processFailed:'Processing failed',sources:'Sources',sourcesTrusted:'Trusted',sourcesHalted:'Halted',listingsDue:'Listings due'};
-const PLG=[['Downloads',['unclassified','sampleWaiting','sampling','checkWaiting','downloadReady','downloading','heldAi','downloaded','duplicates','rejected','halted','failed']],['Processing',['processWaiting','processing','processed','processHeldAi','describeWaiting','actorsWaiting','processFailed']],['Sources',['sources','sourcesTrusted','sourcesHalted','listingsDue']]];
+const PLG=[['Downloads',['unclassified','sampleWaiting','sampling','checkWaiting','downloadReady','downloading','heldAi','downloaded','duplicates','rejected','halted','failed','queueWaiting']],['Processing',['processWaiting','processing','processed','processHeldAi','describeWaiting','actorsWaiting','processFailed']],['Sources',['sources','sourcesTrusted','sourcesHalted','listingsDue']]];
 const plNum=n=>n==null?'–':Number(n).toLocaleString();
 const plWhen=t=>new Date(t).toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
 const plSeries=k=>((PL&&PL.history)||[]).filter(r=>r[k]!=null).map(r=>[Date.parse(r.t),r[k]]).concat(PL&&PL.counts&&PL.counts[k]!=null?[[Date.parse(PL.at),PL.counts[k]]]:[]);
@@ -353,7 +359,9 @@ async function srAccounts(){if(srAcctBusy||!SR)return;srAcctBusy=true;
  finally{srAcctBusy=false;}}
 const srVer=(a,b)=>{const x=String(a||'0').split('.').map(Number),y=b.split('.').map(Number);for(let i=0;i<3;i++){if((x[i]||0)!==(y[i]||0))return(x[i]||0)>(y[i]||0);}return true;};
 const srDirect=()=>!!S&&srVer(S.hostVersion,'0.1.11')&&srVer(S.pluginVersion,'0.1.6');
-const srCard=x=>'<div class="card res src" id="sr_'+esc(x.id)+'" data-id="'+esc(x.id)+'"><div class="head">'+(x.halted?'<span class="chip bad">Halted</span>':'')+(x.trusted?'<span class="chip ok">Trusted</span>':'')+(x.listingQueued?'<span class="chip warn">Listing queued</span>':'')+'<span class="chip">Priority '+x.priority+'</span>'+(x.walk?'<span class="chip">Walk #'+x.walk+'</span>':'')+'<span class="t">'+esc(x.name||x.id)+'</span></div>'
+const srCard=x=>'<div class="card res src" id="sr_'+esc(x.id)+'" data-id="'+esc(x.id)+'">'
+ +'<div class="trow">'+(x.thumb?'<img loading="lazy" alt="" src="https://i.ytimg.com/vi/'+encodeURIComponent(x.thumb)+'/mqdefault.jpg">':'')+'<div class="t">'+esc(x.name||x.id)+'</div></div>'
+ +'<div class="head">'+(x.halted?'<span class="chip bad">Halted</span>':'')+(x.trusted?'<span class="chip ok">Trusted</span>':'')+(x.listingQueued?'<span class="chip warn">Listing queued</span>':'')+'<span class="chip">Priority '+x.priority+'</span>'+(x.walk?'<span class="chip">Walk #'+x.walk+'</span>':'')+'</div>'
  +'<div class="sub">'+esc([x.kind,x.subscribers?x.subscribers.toLocaleString()+' subscribers':'',x.members!=null?x.members+' listed':'',x.lastListed?'last listed '+plWhen(x.lastListed):'never listed',x.schedule?'schedule '+x.schedule:''].filter(Boolean).join(' · '))+'</div>'
  +(x.lastResult?'<div class="sub">'+esc('Last listing: '+x.lastResult)+'</div>':'')
  +'<div class="counts">'+esc(srAcct(x))+'</div>'
@@ -361,7 +369,7 @@ const srCard=x=>'<div class="card res src" id="sr_'+esc(x.id)+'" data-id="'+esc(
  +(x.halted?'':'<div class="rvb"><button class="b" data-a="list">Queue a listing</button><button class="b" data-a="listhere">List on this phone</button></div>')
  +'<div class="rvb"><button class="b'+(x.trusted?'':' real')+'" data-a="trust">'+(x.trusted?'Remove trust':'Trust')+'</button><input type="number" class="pri" value="'+x.priority+'" min="0" max="999" inputmode="numeric" aria-label="Priority"><button class="b" data-a="pri">Set priority</button><button class="b'+(x.halted?' real':' ai')+'" data-a="halt">'+(x.halted?'Resume':'Halt')+'</button></div>'
  +'<div class="msg">'+(x.haltReason?esc(x.haltReason):'')+'</div></div>';
-function srSum(){if(!SR)return;const w=SR.reduce((a,x)=>a+x.waiting,0),r=SR.reduce((a,x)=>a+x.ready,0);$('srsum').textContent=SR.length+' sources · '+SR.filter(x=>x.trusted).length+' trusted · '+SR.filter(x=>x.halted).length+' halted · '+w+' uploads waiting for a sample · '+r+' ready to download'+(SRWALK==null?'':SRWALK?' · work is handed out in this order (the walk is on)':' · the walk is off: work goes by the priority on each upload');}
+function srSum(){if(!SR)return;const w=SR.reduce((a,x)=>a+x.waiting,0),r=SR.reduce((a,x)=>a+x.ready,0);$('srsum').textContent=SR.length+' sources · '+SR.filter(x=>x.trusted).length+' trusted · '+SR.filter(x=>x.halted).length+' halted · '+w+(SRWALK?' uploads left in the queue from before the walk · ':' uploads waiting for a sample · ')+r+' ready to download'+(SRWALK==null?'':SRWALK?' · work is handed out in this order (the walk is on)':' · the walk is off: work goes by the priority on each upload');}
 function srDraw(more){const l=srList();if(!more){srShown=0;$('srlist').innerHTML='';}
  const next=l.slice(srShown,srShown+SRPAGE);srShown+=next.length;$('srlist').insertAdjacentHTML('beforeend',next.map(srCard).join(''));
  if(!l.length)$('srlist').innerHTML='<div class="card"><div class="empty">'+(SR&&SR.length?'Nothing matches.':'No sources.')+'</div></div>';
@@ -372,6 +380,19 @@ async function srLoad(){if(srLoading)return;srLoading=true;$('srmsg').className=
   if(SR.some(x=>x.walk))SR.sort((a,b)=>(a.walk||1e9)-(b.walk||1e9));
   $('srmsg').textContent='';srDraw();}catch(e){$('srmsg').className='msg bad';$('srmsg').textContent=e.message.replace(/^[A-Za-z]+Exception: /,'');}srLoading=false;}
 function srOpen(){if(!SR)srLoad();else srDraw();}
+// 0.1.11.1 (IndexNode 0.13.135, plugin 0.1.7; owner 2026-12-02: "the ability to add a source in the mobile app"). With app 0.1.11 the phone asks Medusa what the address is (so a @handle works)
+// and lists the new source at once; an older app sends the address to the service, which takes a /channel/UC... or playlist?list=... address and leaves the first listing to a node.
+const srCanAdd=()=>!!S&&srVer(S.hostVersion,'0.1.11')&&srVer(S.pluginVersion,'0.1.7');
+$('sradd').onclick=async()=>{const u=$('sraurl').value.trim(),m=$('sramsg'),p=parseInt($('srapri').value,10)||0;
+ if(!/^https?:\/\/\S+$/i.test(u)){m.className='msg bad';m.textContent='Paste the address of a YouTube channel or playlist.';return;}
+ if(p<0||p>999){m.className='msg bad';m.textContent='Give a priority from 0 to 999.';return;}
+ $('sradd').disabled=true;m.className='msg';m.textContent=srCanAdd()?'Asking Medusa what this is, then listing it…':'Sending it to the service…';
+ try{const r=srCanAdd()?await call('plugin',{op:'addSource',url:u,priority:p}):await api('POST','/v1/sources',{json:{url:u,priority:p,by:(S&&S.nodeName)||''}});
+  m.className='msg ok';m.textContent=(r.added?'Added ':'Already a source: ')+(r.name||r.id)+(r.added?' at priority '+r.priority:'')+'. '
+   +(r.listed!=null?r.listed+' listed through Medusa'+(r.result?' ('+r.result+')':'')+'.':r.listError?'Not listed yet: '+r.listError:r.added?'Its first listing is queued for a node.':'');
+  $('sraurl').value='';await srLoad();}
+ catch(e){m.className='msg bad';m.textContent='Not added: '+String(e&&e.message||e).replace(/^[A-Za-z]+Exception: /,'');}
+ $('sradd').disabled=false;};
 $('srload').onclick=srLoad; $('srmore').onclick=()=>srDraw(true); $('srq').oninput=()=>srDraw();
 for(const b of document.querySelectorAll('#t-sources .seg button[data-m]'))b.onclick=()=>{srMode=b.dataset.m;for(const o of document.querySelectorAll('#t-sources .seg button[data-m]'))o.classList.toggle('on',o===b);srDraw();};
 // 0.1.10.1: what happens after "Queue a listing" / "List on this phone" (owner, 2026-12-02: "it says that it's going to do it but then you don't really see anything else").

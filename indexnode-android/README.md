@@ -21,6 +21,10 @@ Debug signing: `keytool -genkeypair -keystore debug.keystore -storepass android 
 
 ## Release notes
 
+### Plugin 0.1.7 and page 0.1.11.1 (no APK; need app 0.1.11 and IndexNode 0.13.135 on the service)
+- **Add a source** on the Sources tab (owner 2026-12-02): paste a YouTube channel or playlist address, give a priority, Add. The phone asks Medusa what the address is (a @handle works), the service adds it, and it is listed at once; the card says how many were listed. With an older app the address goes to the service, which takes a /channel/UC... or playlist?list=... address and leaves the first listing to a node.
+- A source's card has its name on a row of its own, with a picture (its newest upload's thumbnail) when the service knows one; the chips are on the row below.
+
 ### App 0.1.11, plugin 0.1.6, page 0.1.11.0 (the app is an APK update; needs IndexNode 0.13.133 on the service)
 - **"List on this phone" is direct** (owner 2026-12-02): the phone asks Medusa for the source's full listing and hands it to the service, which writes the table. No queue item and no node run; the card says "Listed N through Medusa" with the listing's result, or why not.
 - App 0.1.11: one general bridge call, `plugin` (the plugin's `RunAsync` with `{"op": ...}`): new plugin operations need no new app. Plugin 0.1.6: the operation `listSource`.

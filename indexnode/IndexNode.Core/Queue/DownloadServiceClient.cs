@@ -33,6 +33,21 @@ public static class DownloadServiceClient
         return (new NextClaim(s, (string?)j["stage"] ?? "download", (int)(j["epoch"] ?? 0), (string?)j["lease"] ?? ""), outcome);
     }
 
+    /// <summary>0.13.135: resolve a channel or playlist address with <paramref name="tools"/> (one small yt-dlp call: its kind, id and name), add it as a source at the service (POST /v1/sources),
+    /// then list it and hand the listing over (<see cref="ListDirectAsync"/>), so its videos are in the table at once. Returns { id, kind, name, added, priority, listed, result }.</summary>
+    public static async Task<JsonObject> AddSourceAsync(ITools tools, HttpClient http, string url, string? token, string node, string address, int priority, Func<DateTimeOffset> now, CancellationToken ct)
+    {
+        var job = await Sources.ResolveAsync(tools, address, "dynamic", ["videos"], false, -1, 480, ct);
+        using var req = new HttpRequestMessage(HttpMethod.Post, url.TrimEnd('/') + "/v1/sources") { Content = new StringContent(new JsonObject { ["url"] = address, ["kind"] = job.Kind, ["ytId"] = job.Id, ["name"] = job.Name, ["priority"] = priority, ["by"] = node }.ToJsonString(), Encoding.UTF8, "application/json") };
+        if (!string.IsNullOrEmpty(token)) req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        using var res = await http.SendAsync(req, ct); var text = await res.Content.ReadAsStringAsync(ct); var j = (text.Length > 0 ? JsonNode.Parse(text) : null) as JsonObject ?? new JsonObject();
+        if (!res.IsSuccessStatusCode) throw new HttpRequestException((string?)j["error"] ?? $"the service answered {(int)res.StatusCode}", null, res.StatusCode);
+        var id = (string?)j["id"] ?? job.JobId;
+        try { var l = await ListDirectAsync(tools, http, url, token, node, id, now, ct); j["listed"] = (int?)l["listed"]; j["result"] = (string?)l["result"]; }
+        catch (Exception e) when (e is not OperationCanceledException) { j["listError"] = e.Message.Length > 200 ? e.Message[..200] : e.Message; }   // added all the same: its first listing stays due
+        return j;
+    }
+
     /// <summary>0.13.133 the direct listing: ask the service what to list (GET /v1/sources/&lt;id&gt;/listing), list it with <paramref name="tools"/>, hand the whole listing back (POST, same route).
     /// Returns { id, listed, subscribers, result }. Nothing is queued and no store is touched by the caller.</summary>
     public static async Task<JsonObject> ListDirectAsync(ITools tools, HttpClient http, string url, string? token, string node, string id, Func<DateTimeOffset> now, CancellationToken ct)

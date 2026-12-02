@@ -19,7 +19,7 @@ internal sealed class HostLogWriter(IHost host) : TextWriter
 /// </summary>
 public sealed class NodePlugin : IPlugin
 {
-    public const string Version = "0.1.6";
+    public const string Version = "0.1.7";
 
     public Task<string> SmokeAsync(IHost host)
     {
@@ -74,13 +74,23 @@ public sealed class NodePlugin : IPlugin
     public static async Task<string> OpAsync(IHost host, string op, JsonObject a, CancellationToken ct, HttpClient? http = null)
     {
         Log.Out = new HostLogWriter(host);
-        if (op != "listSource") throw new ArgumentException("unknown plugin operation " + op);
-        var id = (string?)a["id"] is { Length: > 0 } sid ? sid : throw new ArgumentException("listSource needs id");
+        if (op is not ("listSource" or "addSource")) throw new ArgumentException("unknown plugin operation " + op);
         var url = host.GetSetting("checkUrl"); if (string.IsNullOrWhiteSpace(url)) throw new InvalidOperationException("no check server in this phone's setup");
         var token = host.GetSetting("checkToken"); Redact.Register(token);
         http ??= new HttpClient(new HostHttpHandler(host)) { Timeout = TimeSpan.FromMinutes(5) };
+        string who = string.IsNullOrEmpty(host.NodeName) ? host.NodeId : host.NodeName;
+        if (op == "addSource")
+        {   // 0.1.7 (owner, 2026-12-02: "the ability to add a source in the mobile app"): Medusa says what the address is (kind, id, name), the service adds it, then it is listed at once
+            var address = (string?)a["url"] is { Length: > 0 } au ? au.Trim() : throw new ArgumentException("addSource needs url");
+            int pri = a["priority"] is JsonValue pv && pv.TryGetValue<int>(out var pn) ? pn : 0;
+            host.Log("add source: asking Medusa what " + address + " is");
+            var ar = await DownloadServiceClient.AddSourceAsync(host.Tools, http, url!, token, who, address, pri, () => DateTimeOffset.UtcNow, ct);
+            host.Log($"add source: {ar["id"]} ({ar["name"]}) {((bool?)ar["added"] == true ? "added" : "was there already")}; {(ar["listError"] is { } le ? "not listed: " + le : ar["listed"] + " listed")}");
+            ar["version"] = Version; return ar.ToJsonString();
+        }
+        var id = (string?)a["id"] is { Length: > 0 } sid ? sid : throw new ArgumentException("listSource needs id");
         host.Log($"list {id}: asking Medusa for the full listing");
-        var r = await DownloadServiceClient.ListDirectAsync(host.Tools, http, url!, token, string.IsNullOrEmpty(host.NodeName) ? host.NodeId : host.NodeName, id, () => DateTimeOffset.UtcNow, ct);
+        var r = await DownloadServiceClient.ListDirectAsync(host.Tools, http, url!, token, who, id, () => DateTimeOffset.UtcNow, ct);
         host.Log($"list {id}: {r["listed"]} listed; the service says: {r["result"]}");
         r["version"] = Version; return r.ToJsonString();
     }

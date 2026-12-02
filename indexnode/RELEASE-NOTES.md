@@ -1,3 +1,9 @@
+## 0.13.135
+
+- **Add a source from the phone** (owner 2026-12-02). `POST /v1/sources` `{ url, kind?, ytId?, name?, priority?, by? }` adds a followed source (schedule dynamic; a channel with its newest 100, a playlist whole) whose first listing is due now; an existing source is left as it is. The service never asks YouTube: without `kind` and `ytId` the address itself must say what it is (`playlist?list=...`, `/channel/UC...`), and a @handle is refused with the reason. The phone's plugin (0.1.7, operation `addSource`) resolves any address through Medusa, adds it, and lists it at once.
+- **The pipeline counts follow the walk** (owner 2026-12-02: "the app still shows ~66000 waiting for sample"): in the walk from the table `sampleWaiting` is what the walk has open (members of the sources it has read that no stage was started on); the sample entries left in the queue from before are a new count, `queueWaiting`. With the walk off both are as before (`queueWaiting` 0).
+- `GET /v1/sources`: each source carries `thumb`, the id of the newest upload the queue records for it (a picture for its card).
+
 ## 0.13.134
 
 - **The walk from the table** (owner 2026-12-02: "all of this information comes from Azure Table. The queue is tracking activity, not things in the pending state"; `TableWalk`). With control `download-source walk` and a media table attached:

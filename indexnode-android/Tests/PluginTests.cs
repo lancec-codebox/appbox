@@ -184,4 +184,21 @@ public class PluginTests
         Assert.Contains(tools.Listings, a => a.Contains("--flat-playlist") && a.Contains("https://www.youtube.com/channel/UCchan/videos"));
         await Assert.ThrowsAsync<ArgumentException>(() => new NodePlugin().RunAsync(host, """{"op":"nope"}""", default));
     }
+
+    [Fact]
+    public async Task The_addSource_operation_resolves_the_address_through_the_tools_adds_it_at_the_service_and_lists_it()
+    {
+        // 0.1.7 (owner, 2026-12-02): a @handle says nothing by itself; Medusa's yt-dlp gives the channel id and name, the service adds the source, the listing follows at once
+        var tools = new FakeTools(); var host = Host(tools); host.Settings["checkUrl"] = "https://check.example"; host.Settings["checkToken"] = "tok";
+        tools.ListingOutput = "aaaaaaaaaaa\tUCchan\tUCchan\tChan\t4000\tNA\t1764000000\tOne\n";
+        host.Http = (m, url) => new HostResponse { Status = 200, Body = Encoding.UTF8.GetBytes(
+            url.EndsWith("/v1/sources") ? """{"id":"ch-UCchan","kind":"channel","name":"Chan","added":true,"priority":50}"""
+            : m == "GET" ? """{"id":"ch-UCchan","kind":"channel","ytId":"UCchan","name":"Chan","tabs":["videos"]}""" : """{"id":"ch-UCchan","listed":1,"result":"1 listed: 1 new, 0 missed, 0 gone, 0 back"}""") };
+        var r = JsonNode.Parse(await new NodePlugin().RunAsync(host, """{"op":"addSource","url":"https://www.youtube.com/@chan","priority":50}""", default))!;
+        Assert.Equal(("ch-UCchan", true, 50, 1), ((string)r["id"]!, (bool)r["added"]!, (int)r["priority"]!, (int)r["listed"]!));
+        var add = host.HttpCalls.Single(c => c.Url.EndsWith("/v1/sources")); var sent = JsonNode.Parse(add.Body)!;
+        Assert.Equal(("POST", "channel", "UCchan", "Chan", 50), (add.Method, (string)sent["kind"]!, (string)sent["ytId"]!, (string)sent["name"]!, (int)sent["priority"]!));
+        Assert.Equal(["POST https://check.example/v1/sources", "GET https://check.example/v1/sources/ch-UCchan/listing", "POST https://check.example/v1/sources/ch-UCchan/listing"], host.HttpCalls.Select(c => c.Method + " " + c.Url));
+        await Assert.ThrowsAsync<ArgumentException>(() => new NodePlugin().RunAsync(host, """{"op":"addSource"}""", default));
+    }
 }
