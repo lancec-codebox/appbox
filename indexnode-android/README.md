@@ -21,6 +21,9 @@ Debug signing: `keytool -genkeypair -keystore debug.keystore -storepass android 
 
 ## Release notes
 
+### Page 0.1.9.2 (no APK; needs IndexNode 0.13.125 on the service)
+- The one button of 0.1.9.1 is two (owner, 2026-12-01: "queue a list job even if it doesn't go to the phone"): **Queue a listing** only makes the source's listing due now, for whichever node lists next (a downloader on a runner, or this phone at its next run); **List on this phone** also starts this phone's run, which lists through Medusa. Not verified on a phone.
+
 ### Page 0.1.9.1 (no APK; needs IndexNode 0.13.125 on the service)
 - **Update members** on each source of the Sources tab (owner, 2026-12-01): the service makes that source's listing due now, and the page starts the phone's run (`runNow`), which lists it through Medusa under the phone's usual run conditions; a downloader that asks first takes it instead, with the same result. The members are written by the service from what the listing saw. A run started this way also takes the phone's usual downloads (a listing-only run needs an app update). Not verified on a phone.
 
