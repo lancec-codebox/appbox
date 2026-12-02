@@ -193,6 +193,8 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
         }
         if (res.Follow is { Count: > 0 } follow) await Sources.AddBatchAsync(full, follow, ct);
         var body = Sources.Clone(job); body.Result = null; if (res.Modified != null) body.LastModified = res.Modified;
+        if (res.Subscribers is { } subs) body.Subscribers = subs;   // 0.13.128: the walk takes channels with more subscribers first
+        if (fullListing) body.ListedFull = at;
         body.Found = (body.Found ?? 0) + added;
         if (plan != null && known is { Count: > 0 } && plan.New.Count > 0) body.LastModified = at;   // a later new upload moves the source's modified time (the first look keeps the downloader's)
         bool ended = e.State is "done";
@@ -353,6 +355,7 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
     {
         await SampleFirstAsync(ct);   // 0.13.52: before anything can be handed out
         var now = work.NowUtc(); int addedRuns = await TopUpRunsAsync(now, ct);   // due refresh and classify go first (they are few and need no room)
+        if (walk) return addedRuns + await TopUpWalkAsync(now, ct);
         int live = work.Read(w => w.Subjects.Values.Count(s => s.Entries.Values.Any(e => !e.Final && !IsRun(e.Stage))));   // the few due runs do not count against the max
         if (live >= WorkMax / 2) return addedRuns + await JumpAsync(now, ct);
         int room = WorkMax - live;
@@ -395,6 +398,65 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
         if (ids.Count > 0) Log.Info($"download service: {ids.Count} pending download(s) of uploads never sampled became sample entries (sample first)");
         return ids.Count;
     }
+
+    // ---------------------------------------------------------------- 0.13.128: the source walk (see SourceWalk)
+    /// <summary>Tests: walk mode without a control file. Null: what control says (downloads.source).</summary>
+    public bool? WalkOverride { get; set; }
+    bool walk; DateTimeOffset walkLooked; (SourceWalk.Key Reach, bool All)? walkReach;
+    /// <summary>The work queue's window is compared with the head of the walk at most this often while it is at least half full.</summary>
+    public static readonly TimeSpan WalkLook = TimeSpan.FromSeconds(60);
+    static readonly Comparer<(SourceWalk.Key Key, string? Pub, string Id)> WalkOrder = Comparer<(SourceWalk.Key Key, string? Pub, string Id)>.Create(SourceWalk.Compare);
+    static bool IsUpload(QSubject s) => s.Id != null && !s.Id.StartsWith("ch-") && !s.Id.StartsWith("pl-");
+
+    /// <summary>
+    /// Walk mode's top-up: the first <see cref="SourceWalk.Window"/> ready samples in walk order are on the work queue, whatever else is there (a source moved up, an upload added by hand: no separate jump).
+    /// Looked at when the window is under half full, and otherwise once a <see cref="WalkLook"/>. It also notes how far the walk reaches (the place of the window's last upload) for the listings.
+    /// </summary>
+    async Task<int> TopUpWalkAsync(string now, CancellationToken ct)
+    {
+        int live = work.Read(w => w.Subjects.Values.Count(s => s.Entries.Values.Any(e => !e.Final && !IsRun(e.Stage))));
+        if (live >= SourceWalk.Window / 2 && Clock() - walkLooked < WalkLook) return 0;
+        walkLooked = Clock();
+        var head = full.Read(st =>
+        {
+            var src = SourceWalk.Sources(st, now);
+            return st.Subjects.Values.Where(s => s.ClaimBy == null && IsUpload(s)).Select(s => (S: s, E: s.Entries.GetValueOrDefault("sample"))).Where(x => x.E != null && Ready(x.E, now))
+                .Select(x => (x.S.Id, E: x.E!, Pub: x.S.Pub ?? x.E!.Job?.Pub, Key: SourceWalk.KeyOf(x.S, src))).OrderBy(x => (x.Key, x.Pub, x.Id), WalkOrder).Take(SourceWalk.Window).ToList();
+        });
+        walkReach = head.Count < SourceWalk.Window ? (default, true) : (head[^1].Key, false);   // fewer waiting than the window holds: the walk reaches every source
+        var have = work.Read(w => w.Subjects.Values.SelectMany(s => s.Entries.Keys.Select(k => s.Id + "/" + k)).ToHashSet(StringComparer.Ordinal));
+        var take = head.Where(x => !have.Contains(x.Id + "/sample")).Take(Math.Max(0, WorkMax + JumpMax - live)).ToList(); int added = 0;
+        foreach (var chunk in JobQueue.Chunks(take, _ => 700))
+            await work.AppendLinesAsync(st => { var at = work.NowUtc(); var l = chunk.Where(x => st.Entry(x.Id, "sample") == null).Select(x => { var j = x.E.Job ?? new JobDescriptor { Stage = "sample", JobId = x.Id }; j.Pub ??= x.Pub; return QLine.Add(x.Id, "sample", j, at, x.E.Priority, x.E.Due.Length > 0 ? x.E.Due : at); }).ToList(); added += l.Count; return l; }, ct);
+        return added;
+    }
+
+    /// <summary>Walk mode: the due listings of the sources the walk has reached, in walk order, that the usual rule would not seed (a dynamic schedule while dynamic refresh is off); at most <paramref name="room"/>.</summary>
+    List<(string Id, QEntry E)> WalkListings(string now, HashSet<string> have, int room)
+    {
+        if (room <= 0 || walkReach is not { } reach) return [];
+        return full.Read(st =>
+        {
+            var src = SourceWalk.Sources(st, now);
+            return src.Values.Where(x => x.ListingDue && (reach.All || x.Key.CompareTo(reach.Reach) <= 0) && !have.Contains(x.Id + "/refresh")).OrderBy(x => x.Key).Take(room).Select(x => (x.Id, st.Entry(x.Id, "refresh")!)).ToList();
+        });
+    }
+
+    /// <summary>Walk mode's hand-out order: classify, the availability sweep and a listing asked for by hand first; then by the place of the source: its listing, its ready downloads, its samples, newest first.</summary>
+    List<(bool Download, int I)> WalkSequence(List<(QSubject Subject, List<QEntry> Runnable)> cands, List<(string Id, int Priority)> downloads, string now) => full.Read(st =>
+    {
+        var src = SourceWalk.Sources(st, now); var items = new List<(int Tier, (SourceWalk.Key Key, string? Pub, string Id) At, int Sub, bool Download, int I)>();
+        for (int i = 0; i < cands.Count; i++)
+        {
+            var (s, run) = cands[i]; var e = run[0];
+            if (e.Stage == "refresh") items.Add((e.Priority >= Protocol.RefreshNowPriority ? 0 : 1, (src.TryGetValue(s.Id, out var x) ? x.Key : SourceWalk.Key.Last, null, s.Id), 0, false, i));
+            else if (e.Stage == "sample") items.Add((1, (SourceWalk.KeyOf(st.Get(s.Id) ?? s, src), s.Pub ?? e.Job?.Pub, s.Id), 2, false, i));
+            else items.Add((0, (default, null, s.Id), 0, false, i));
+        }
+        for (int i = 0; i < downloads.Count; i++)
+            if (st.Get(downloads[i].Id) is { } s) items.Add((1, (SourceWalk.KeyOf(s, src), s.Pub ?? s.Entries.GetValueOrDefault("download")?.Job?.Pub, s.Id), 1, true, i));
+        return items.OrderBy(x => x.Tier).ThenBy(x => x.Tier == 0 ? default : x.At.Key).ThenBy(x => x.Sub).ThenBy(x => x.At, WalkOrder).Select(x => (x.Download, x.I)).ToList();
+    });
 
     /// <summary>0.13.39: the ready items of the full queue with a priority above the work queue's highest live priority join the work queue (see <see cref="TopUpAsync"/>).</summary>
     async Task<int> JumpAsync(string now, CancellationToken ct)
@@ -476,8 +538,26 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
         await SourceAdmin.DecideTrustedAsync(full, ct);   // 0.13.124: a trusted source's new uploads are decided by the rules here, before a classify batch is made
         var have = work.Read(w => w.Subjects.Values.SelectMany(s => s.Entries.Keys.Select(k => s.Id + "/" + k)).ToHashSet(StringComparer.Ordinal));
         var ctl = store != null ? ControlFile.Parse((await store.GetAsync(work.Paths.Control, ct))?.Data) : new ControlFile(); bool dyn = ctl.DynamicRefreshOn, cls = ctl.ClassifyOn;
+        bool was = walk; walk = WalkOverride ?? ctl.WalkOn; if (walk != was) { walkLooked = default; walkReach = null; Log.Info($"download service: work is handed out {(walk ? "in the order of the source walk" : "by the priority on each upload (the queue)")}"); }
         var due = full.Read(st => st.Subjects.Values.Where(s => s.ClaimBy == null).SelectMany(s => s.Entries.Values.Where(e => IsRun(e.Stage) && Ready(e, now) && QueueSplit.RefreshSeedable(e, dyn, cls)).Select(e => (s.Id, E: e))).ToList())
             .Where(x => !have.Contains(x.Id + "/" + x.E.Stage)).OrderByDescending(x => x.E.Priority).ThenBy(x => x.E.Due, StringComparer.Ordinal).ThenBy(x => x.Id, StringComparer.Ordinal).ToList();
+        if (walk)
+        {
+            // 0.13.128 (owner: "if a source hasn't been listed, the first task that a downloader should get is doing the listing"): the sources never listed in full are listed first, in walk order,
+            // a few at a time: each is made due now the way a listing asked for by hand is, so it goes ahead of every upload. Their listings also bring the subscriber counts the order of channels needs.
+            int asked = full.Read(st => st.Subjects.Values.Count(s => s.Entries.GetValueOrDefault("refresh") is { State: "pending" } r && r.Priority >= Protocol.RefreshNowPriority));
+            if (asked < SourceWalk.ListingsAhead)
+            {
+                var first = full.Read(st => SourceWalk.FirstListings(st, now, Protocol.Utc(Clock() - SourceWalk.ListAgain)).Take(SourceWalk.ListingsAhead - asked).ToList()); bool any = false;
+                foreach (var id in first) any |= await Sources.TriggerAsync(full, id, "refresh", ct, Clock);
+                if (any) due = full.Read(st => st.Subjects.Values.Where(s => s.ClaimBy == null).SelectMany(s => s.Entries.Values.Where(e => IsRun(e.Stage) && Ready(e, now) && QueueSplit.RefreshSeedable(e, dyn, cls)).Select(e => (s.Id, E: e))).ToList())
+                    .Where(x => !have.Contains(x.Id + "/" + x.E.Stage)).OrderByDescending(x => x.E.Priority).ThenBy(x => x.E.Due, StringComparer.Ordinal).ThenBy(x => x.Id, StringComparer.Ordinal).ToList();
+            }
+            // a source the walk has reached is listed when its listing is due, whatever its schedule's kind; a few at a time
+            int waiting = work.Read(w => w.Subjects.Values.Count(s => s.Entries.GetValueOrDefault("refresh") is { Final: false })) + due.Count(x => x.E.Stage == "refresh");
+            var seeded = due.Select(x => x.Id + "/" + x.E.Stage).ToHashSet(StringComparer.Ordinal); seeded.UnionWith(have);
+            due.AddRange(WalkListings(now, seeded, SourceWalk.ListingsAhead - waiting));
+        }
         if (due.Count == 0) return 0;
         var unclassified = due.Any(x => x.E.Stage == "classify") ? ClassifyJobs.ListUnclassified(full).Take(ClassifyBatch).Select(x => new ClassifyEntry { Id = x.Id, Title = x.Entry.Job?.Title, Duration = x.Entry.Job?.Duration, ChannelName = x.Entry.Job?.ChannelName, Availability = x.Entry.Job?.Availability, Misses = x.Entry.Job?.ClassifyMisses }).ToList() : [];
         string? classifyBlob = null;   // 0.13.108: the batch goes over in a blob (a queue line held only about 60 uploads); the line carries the blob's name
@@ -531,28 +611,34 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
         await work.PollAsync(ct); await full.PollAsync(ct); await TopUpAsync(ct);
         var now = work.NowUtc(); var ok = stages.Length == 0 ? (Func<string, bool>)(_ => true) : st => Array.IndexOf(stages, st) >= 0;
         var look = await work.LookAsync(st => st is "sample" or "refresh" or "classify" && ok(st), null, ct);
-        var cands = look.Candidates; var downloads = ok("download") ? ReadyDownloads(now) : []; int ci = 0, di = 0, checkedNow = 0; var started = Clock();
-        while (ci < cands.Count || di < downloads.Count)
+        var cands = look.Candidates; var downloads = ok("download") ? ReadyDownloads(now) : []; int checkedNow = 0; var started = Clock(); bool noMoreDownloads = false;
+        List<(bool Download, int I)> seq;
+        if (walk) seq = WalkSequence(cands, downloads, now);
+        else
+        {   // the higher priority goes first; on a tie the download (its upload is one step further)
+            seq = []; int ci = 0, di = 0;
+            while (ci < cands.Count || di < downloads.Count) seq.Add(di < downloads.Count && (ci >= cands.Count || downloads[di].Priority >= cands[ci].Runnable.Max(e => e.Priority)) ? (true, di++) : (false, ci++));
+        }
+        foreach (var (download, i) in seq)
         {
-            // the higher priority goes first; on a tie the download (its upload is one step further)
-            bool download = di < downloads.Count && (ci >= cands.Count || downloads[di].Priority >= cands[ci].Runnable.Max(e => e.Priority));
             if (download)
             {
-                var (id, _) = downloads[di++];
+                if (noMoreDownloads) continue;
+                var (id, _) = downloads[i];
                 if (!handing.TryAdd(id, 0)) continue;   // another caller is on it right now (its check, its hand-out): this caller takes the next one, so nodes that ask at the same moment do not queue behind one check
                 try
                 {
                     bool stale = await IsStaleAsync(id, ct);
                     // enough checks for one call (each takes about 12 s and the node waits): the rest of this call is samples
-                    if (stale && (checkedNow >= MaxChecksPerCall || Clock() - started > CheckTime)) { di = downloads.Count; continue; }
+                    if (stale && (checkedNow >= MaxChecksPerCall || Clock() - started > CheckTime)) { noMoreDownloads = true; continue; }
                     if (stale) checkedNow++;
                     if (await HandOutDownloadAsync(node, id, now, ct, verify: true) is { } c) return c;
-                    if (stale && verifyFailed.ContainsKey(id)) di = downloads.Count;   // the check cannot run right now (a store limit, the index): no more of them in this call, or each would wait out its 30 min
+                    if (stale && verifyFailed.ContainsKey(id)) noMoreDownloads = true;   // the check cannot run right now (a store limit, the index): no more of them in this call, or each would wait out its 30 min
                 }
                 finally { handing.TryRemove(id, out _); }
                 continue;
             }
-            var (s, runnable) = cands[ci++];
+            var (s, runnable) = cands[i];
             var h = await work.TryClaimForAsync(s.Id, node, (_, sub) => sub.ClaimBy == null ? sub.Entries.Values.Where(e => e.Runnable(now) && ok(e.Stage) && e.Stage != "download").Select(e => e.Stage).Take(1).ToArray() : null, ct);
             if (h != null) return new Claimed(s.Id, runnable[0].Stage, h.Epoch, h.Lease, work.Paths.Active(s.Id));
         }
@@ -580,6 +666,12 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
     List<(string Id, int Priority)> ReadyDownloads(string now)
     {
         var busy = work.Read(w => w.Subjects.Values.Where(s => s.Entries.ContainsKey("download")).Select(s => s.Id).ToHashSet(StringComparer.Ordinal));
+        if (walk) return full.Read(st =>
+        {
+            var src = SourceWalk.Sources(st, now);
+            return st.Subjects.Values.Where(s => s.ClaimBy == null && s.Entries.GetValueOrDefault("download") is { } e && Ready(e, now) && (s.Entries.ContainsKey("sample") || s.Entries.ContainsKey("check")) && !busy.Contains(s.Id))
+                .Select(s => (S: s, E: s.Entries["download"])).OrderBy(x => (SourceWalk.KeyOf(x.S, src), x.S.Pub ?? x.E.Job?.Pub, x.S.Id), WalkOrder).Take(64).Select(x => (x.S.Id, x.E.Priority)).ToList();
+        });
         return full.Read(st => st.Subjects.Values.Where(s => s.ClaimBy == null && s.Entries.GetValueOrDefault("download") is { } e && Ready(e, now) && (s.Entries.ContainsKey("sample") || s.Entries.ContainsKey("check")) && !busy.Contains(s.Id))
             .Select(s => (S: s, E: s.Entries["download"])).OrderByDescending(x => x.E.Priority).ThenByDescending(x => x.S.Pub ?? x.E.Job?.Pub ?? "", StringComparer.Ordinal).ThenBy(x => x.S.Id, StringComparer.Ordinal)
             .Take(64).Select(x => (x.S.Id, x.E.Priority)).ToList());

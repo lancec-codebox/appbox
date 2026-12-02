@@ -582,6 +582,13 @@ public static class Commands
                         foreach (var k in QueueStats.Keys) Console.WriteLine($"{cs[k],8}  {k}");
                         return 0;
                     }
+                    if (a.Has("walk"))   // 0.13.128: `sources rows --walk [--top N]`: the source walk as it stands, from the queue as it is now (read-only): the order the download service hands work out in when control download-source is walk
+                    {
+                        var now = queue.NowUtc(); var plan = queue.Read(st => SourceWalk.Plan(st, now)); int top = int.TryParse(a.Get("top"), out var tn) ? tn : 40, n = 0;
+                        foreach (var p in plan.Take(top)) Console.WriteLine($"{++n,4}  priority {p.Source.Key.Priority,4}  {p.Source.Kind ?? "-",-8}  {(p.Source.Key.Subscribers > 0 ? p.Source.Key.Subscribers + " subs" : ""),-14}  to sample {p.Waiting,6}  ready {p.Ready,4}  {(p.Source.ListingDue ? "listing due  " : "")}{(p.Newest is { Length: >= 10 } nw ? "newest " + nw[..10] + "  " : "")}{p.Source.Id}  {p.Source.Name}");
+                        Console.WriteLine($"{plan.Count} step(s): {plan.Sum(p => p.Waiting)} upload(s) to sample, {plan.Sum(p => p.Ready)} ready to download, {plan.Count(p => p.Source.ListingDue)} listing(s) due, {queue.Read(st => SourceWalk.Sources(st, now).Values.Count(x => x.NeverListed))} source(s) never listed in full (listed first in walk mode, {SourceWalk.ListingsAhead} at a time); control download-source = {(ControlFile.Parse((await store.GetAsync(paths.Control, default))?.Data).WalkOn ? "walk" : "queue")}");
+                        return 0;
+                    }
                     var rows = await SourceAdmin.WithListingsAsync(SourceAdmin.List(queue), MediaTables.For(store), default); var only = a.Positional.ElementAtOrDefault(1);
                     foreach (var r in rows.Where(r => only == null || r.Id == only)) Console.WriteLine($"{r.Id}  priority {r.Priority}  {(r.Trusted ? "trusted  " : "")}{(r.Halted ? "halted  " : "")}{r.Kind}  listed {r.Members?.ToString() ?? "?"}  waiting {r.Waiting}  ready {r.Ready}  held-ai {r.HeldAi}  unclassified {r.Unclassified}  {(r.ListingQueued ? "listing queued  " : "")}last listed {r.LastListed ?? "never"}{(r.LastResult != null ? " (" + r.LastResult + ")" : "")}  {r.Name}");
                     Console.WriteLine($"{rows.Count} source(s): {rows.Count(r => r.Trusted)} trusted, {rows.Count(r => r.Halted)} halted; {rows.Sum(r => r.Waiting)} upload(s) waiting for a sample, {rows.Sum(r => r.Ready)} ready to download");
@@ -916,6 +923,13 @@ public static class Commands
             Console.WriteLine($"control: media-table-read = {(mc.MediaTableReadOn ? "on (readers use the media table)" : "off (readers use video.json and the aggregate, as in 0.13.36)")}");
             return 0;
         }
+        if (level == "download-source")
+        {
+            var v = a.Positional.ElementAtOrDefault(1) ?? throw new ArgumentException("control download-source walk|queue");
+            var wc = await ControlWatcher.SetDownloadSourceAsync(store, paths, v, cfg.NodeName ?? Environment.UserName, default);
+            Console.WriteLine($"control: download-source = {(wc.WalkOn ? "walk (the download service hands work out in the order of the source walk: `sources rows --walk` shows it)" : "queue (by the priority on each upload, as before 0.13.128)")}");
+            return 0;
+        }
         if (level == "dynamic-refresh")
         {
             var v = a.Positional.ElementAtOrDefault(1) ?? throw new ArgumentException("control dynamic-refresh on|off");
@@ -1009,6 +1023,7 @@ public static class Commands
         Console.WriteLine($"\nAI dramas: {(ctl.AiDramasOn ? "on" : "off")}  held (pre-check flagged AI): {queue.Read(st => st.Subjects.Values.Count(s => s.Entries.Values.Any(e => e.Hold == "ai" && !e.Final)))}");
         Console.WriteLine($"Classify: {(ctl.ClassifyOn ? "on" : "off (paused)")}");
         Console.WriteLine($"Dynamic refresh: {(ctl.DynamicRefreshOn ? "on" : "off (dynamic-schedule sources are not refreshed)")}");
+        Console.WriteLine($"Download source: {(ctl.WalkOn ? "walk (by source)" : "queue (by the priority on each upload)")}");
         Console.WriteLine($"\nControl: mode={ctl.Mode} download={ctl.Effective("download")} process={ctl.Effective("process")}  changed {ctl.ChangedAt} by {ctl.ChangedBy}{(ctl.Message != null ? "  \"" + ctl.Message + "\"" : "")}");
         return 0;
     }

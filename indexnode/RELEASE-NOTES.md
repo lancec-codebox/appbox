@@ -1,3 +1,16 @@
+## 0.13.128
+
+- **The source walk** (owner 2026-12-01: "we go through the list of sources in priority order and grab the remaining uploads from that source"; `SourceWalk`). A control switch, off until it is set: `indexnode control download-source walk|queue` (control.json `downloads.source`). In walk mode the download service hands work out by the place of an upload's SOURCE, not by the priority stamped on the upload:
+  - the order of sources: higher priority first; at equal priority a single video, then a playlist, then a channel; among channels more subscribers first; halted sources are out;
+  - within a source newest first, a ready download before the next sample;
+  - an upload added by hand (its own priority, or `priority set`) is a source of one video with that priority and leaves the walk when it is finished; an upload that records no source keeps its stamped priority and comes after the channels of that priority; one whose sources are all halted comes last;
+  - **listing first** (owner: "if a source hasn't been listed, the first task that a downloader should get is doing the listing"): a source never listed in full is listed before anything is downloaded, in walk order, five at a time (made due now, as a listing asked for by hand is). A source the walk has reached is listed whenever its listing is due, whatever the kind of its schedule (dynamic refresh off no longer keeps it waiting);
+  - the work queue holds the first 200 samples of the walk (not 1,000), compared with the head of the walk at least once a minute, so a source moved up or an upload added by hand is next without a separate jump.
+  In queue mode nothing changes.
+- **Subscriber counts**: a channel's listing reports its subscriber count (one more yt-dlp print line per listed tab, `channel_follower_count`); the download service keeps it on the source (`subscribers`) with the time of its last full listing (`listedFull`).
+- `indexnode sources rows --walk [--top N]`: the walk as it stands, from the queue (read-only): each source with uploads waiting or a listing due, in order, with the counts. `indexnode status` shows the download source.
+- Fix: `control --youtube-gap off` and `--max-per-ip off` removed the whole downloads block when the other number was unset, taking `videoCodec` with it.
+
 ## 0.13.127
 
 - **Fix: the phone's source list said "never listed" for a source that had just been listed** (owner 2026-12-02, pl-PLGLAUWiHi0zo: queued 07:37Z, listed 07:43Z, 25 members written, still shown as not listed). Since 0.13.117 a listing's outcome goes to the source's row in the media table, not to the queue job the list read. `GET /v1/sources` now takes the last listing's time, the member count and its one-line result from the table (one query of the `source` partition), and says `listingQueued` while a listing asked for by hand waits for a node; its priority of 500 is no longer shown as the source's priority.

@@ -50,18 +50,25 @@ public sealed partial class RefreshStage(ITools tools, IStore store, Func<DateTi
         return new Entry(id, Field(1), Field(2), dur, p.Length > 7 && string.Join(' ', p[7..]).Trim() is { Length: > 0 } title && title != "NA" ? title : null, Field(4), Field(5), Field(6) is { } ts && long.TryParse(ts, out var tv) ? tv : null);
     }
 
+    /// <summary>0.13.128: one more line, printed once per listed tab after its videos: the channel's subscriber count (yt-dlp's channel_follower_count of the listing itself).</summary>
+    public const string SubsMark = "##subs", SubsPrint = "playlist:" + SubsMark + "\t%(channel_follower_count)s";
+    /// <summary>The subscriber count the last <see cref="ListAsync"/> saw; null when the listing gave none (a playlist, an older yt-dlp).</summary>
+    public long? LastSubscribers { get; private set; }
+    public static long? ParseSubs(string line) { var p = line.TrimEnd('\r').Split('\t'); return p.Length > 1 && p[0] == SubsMark && long.TryParse(p[1].Trim(), out var n) && n >= 0 ? n : null; }
+
     public async Task<List<Entry>> ListAsync(JobDescriptor j, int end, CancellationToken ct)
     {
-        var all = new List<Entry>();
+        var all = new List<Entry>(); LastSubscribers = null;
         string? lastError = null; int failed = 0;
         var urls = ListingUrls(j);
         foreach (var url in urls)
         {
-            var r = await tools.RunYtDlpAsync(end > 0 ? ["--flat-playlist", "--no-warnings", "--playlist-end", end.ToString(), "--print", ListPrint, url] : ["--flat-playlist", "--no-warnings", "--print", ListPrint, url], ct);
+            var r = await tools.RunYtDlpAsync(end > 0 ? ["--flat-playlist", "--no-warnings", "--playlist-end", end.ToString(), "--print", ListPrint, "--print", SubsPrint, url] : ["--flat-playlist", "--no-warnings", "--print", ListPrint, "--print", SubsPrint, url], ct);
             if (r.ExitCode != 0 && (r.Stderr ?? "").Contains("does not have a", StringComparison.OrdinalIgnoreCase) && r.Stderr!.Contains(" tab", StringComparison.OrdinalIgnoreCase)) continue;   // 0.13.2: a missing tab (a channel with no Shorts tab) is an empty listing, not a failure
             if (r.ExitCode != 0) { failed++; lastError = r.Stderr; continue; }
             foreach (var line in r.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries))
-                if (ParseLine(line) is { } e && all.All(x => x.Id != e.Id)) all.Add(e);
+                if (ParseSubs(line) is { } subs) LastSubscribers = Math.Max(LastSubscribers ?? 0, subs);
+                else if (ParseLine(line) is { } e && all.All(x => x.Id != e.Id)) all.Add(e);
         }
         if (failed > 0 && failed == urls.Length) YtDlp.Throw(lastError ?? "");
         return all;
@@ -128,7 +135,7 @@ public sealed partial class RefreshStage(ITools tools, IStore store, Func<DateTi
         var pubs = PubsOf(listed, now());
         var result = new RunResult
         {
-            Full = true,
+            Full = true, Subscribers = job.Kind == "channel" ? LastSubscribers : null,
             Listed = listed.Select(e => new ListedEntry { Id = e.Id, Title = e.Title, Duration = e.Duration, ChannelId = e.ChannelId, ChannelName = e.ChannelName, Availability = e.Availability, Pub = pubs[e.Id].Pub, PubSource = pubs[e.Id].Source }).ToList(),
         };
 

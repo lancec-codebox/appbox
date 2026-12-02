@@ -299,6 +299,10 @@ public sealed class JobDescriptor
     public bool? Trusted { get; set; }
     /// <summary>On a download job: the watch job that found the video.</summary>
     public string? Source { get; set; }
+    /// <summary>0.13.128, on a channel source: its subscriber count as its last listing reported it (the walk takes channels with more subscribers first). Null: not known.</summary>
+    public long? Subscribers { get; set; }
+    /// <summary>0.13.128, on a source: when the download service last folded a FULL listing of it (every video, with the subscriber count). Null: never; in walk mode such a source is listed before anything is downloaded.</summary>
+    public string? ListedFull { get; set; }
     /// <summary>Claim priority (idx_priority): higher first, default 0. Jobs this job creates carry it; a source's priority goes to its downloads.</summary>
     public int Priority { get; set; }
     /// <summary>Every source (watch job id, e.g. "ch-UC..." / "pl-...") this video came from; <see cref="Source"/> is the first. A video in several sources gets the highest of their priorities.</summary>
@@ -374,6 +378,8 @@ public sealed class RunResult
     public List<ListedEntry>? Listed { get; set; }
     /// <summary>0.13.117: true when <see cref="Listed"/> is every video of the source (flat, every page). Only a full listing can mark a member missing.</summary>
     public bool? Full { get; set; }
+    /// <summary>0.13.128: the channel's subscriber count, when the listing gave one.</summary>
+    public long? Subscribers { get; set; }
     public const int InlineMax = 8_000;   // 0.13.117: a full listing is big; the done line (body + result) must stay under JobQueue.MaxLineBytes (16 KiB)
 }
 
@@ -448,6 +454,7 @@ public sealed class ControlFile
     /// <summary>0.13.37: control media-table-read on|off (default off): whether readers may use the media table.</summary>
     public string? MediaTableRead { get; set; }
     [System.Text.Json.Serialization.JsonIgnore] public bool MediaTableReadOn => string.Equals(MediaTableRead, "on", StringComparison.OrdinalIgnoreCase);
+    [System.Text.Json.Serialization.JsonIgnore] public bool WalkOn => string.Equals(Downloads?.Source, SourceWalk.Mode, StringComparison.OrdinalIgnoreCase);
     [System.Text.Json.Serialization.JsonIgnore] public bool ClassifyOn => string.Equals(Classify, "on", StringComparison.OrdinalIgnoreCase);
     [System.Text.Json.Serialization.JsonIgnore] public bool DynamicRefreshOn => string.Equals(DynamicRefresh, "on", StringComparison.OrdinalIgnoreCase);
     /// <summary>0.13.17: the store's Azure region (e.g. "westus2"). Nodes with a region-only stage (RegionGate.OnlyStages) must run in it. Absent: no rule. Older nodes ignore the field.</summary>
@@ -486,6 +493,9 @@ public sealed class DownloadsControl
     public int? YoutubeGapSeconds { get; set; }
     /// <summary>0.13.79 (owner, 2026-11-27: "Can we switch to downloading the H.264 version instead of the AV1 version ... have that in the control file"): the video codec a download prefers among the formats of its chosen resolution: h264, vp9 or av01. Unset = yt-dlp's own order (AV1, VP9, H.264). Resolution still wins. A node's --video-codec wins.</summary>
     public string? VideoCodec { get; set; }
+    /// <summary>0.13.128: "walk" = the download service hands work out in the order of the source walk (see SourceWalk); "queue", unset = by the priority stamped on each upload, as before.</summary>
+    public string? Source { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore] public bool Empty => MaxPerIp == null && YoutubeGapSeconds == null && VideoCodec == null && Source == null;
 }
 
 public sealed class GpuControl

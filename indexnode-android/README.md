@@ -21,6 +21,9 @@ Debug signing: `keytool -genkeypair -keystore debug.keystore -storepass android 
 
 ## Release notes
 
+### Plugin 0.1.5 (no APK; with IndexNode 0.13.128)
+- The same node code, built on IndexNode.Core 0.13.128: a channel listed on the phone reports its subscriber count, which the source walk orders channels by.
+
 ### Plugin 0.1.4 and page 0.1.10.1 (no APK; need IndexNode 0.13.127 on the service)
 - **Plugin 0.1.4: the same node code, built on today's IndexNode.Core.** Plugin 0.1.3 was built on 2026-11-28, before 0.13.117: its listing of a source reported only the new videos, so the service folded it as an "older node" (nothing compared, no listing time). 0.1.4 lists a source in full and reports what it saw, like the desktop nodes, so "List on this phone" writes the members and the listing time.
 - **After "Queue a listing" or "List on this phone" the card follows the listing** (owner, 2026-12-02: "it says that it's going to do it but then you don't really see anything else"): every 8 seconds it says whether the listing is still queued or a node has taken it, how long it has been, and for the phone what its run is doing (its job, or why it is not running); when the listing is in, it shows the time and the result. The two actions are buttons on their own row.
