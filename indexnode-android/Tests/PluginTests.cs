@@ -175,10 +175,7 @@ public class PluginTests
     {
         // 0.1.6 (owner, 2026-12-02): no queue item and no store: ask the service what to list, list it, post every member back
         var tools = new FakeTools(); var host = Host(tools); host.Settings["checkUrl"] = "https://check.example"; host.Settings["checkToken"] = "tok";
-        tools.ListingOutput = "aaaaaaaaaaa	UCchan	Chan	4000	public	NA	1764000000	One
-bbbbbbbbbbb	UCchan	Chan	3700	public	NA	1763000000	Two
-" + RefreshStage.SubsMark + "	30000
-";
+        tools.ListingOutput = "aaaaaaaaaaa\tUCchan\tChan\t4000\tpublic\tNA\t1764000000\tOne\nbbbbbbbbbbb\tUCchan\tChan\t3700\tpublic\tNA\t1763000000\tTwo\n" + RefreshStage.SubsMark + "\t30000\n";
         var seen = new List<string>();
         host.Http = (m, url) => { seen.Add(m + " " + url); return new HostResponse { Status = 200, Body = Encoding.UTF8.GetBytes(m == "GET" ? """{"id":"ch-UCchan","kind":"channel","ytId":"UCchan","name":"Chan","tabs":["videos"]}""" : """{"id":"ch-UCchan","listed":2,"result":"2 listed: 2 new, 0 missed, 0 gone, 0 back"}""") }; };
         var r = JsonNode.Parse(await new NodePlugin().RunAsync(host, """{"op":"listSource","id":"ch-UCchan"}""", default))!;
