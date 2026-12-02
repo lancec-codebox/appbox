@@ -1,3 +1,8 @@
+## 0.13.131
+
+- **The walk goes source by source** (owner 2026-12-02: "the walk should just go source by source. It shouldn't need to walk through all of the sources"). 0.13.128 listed every source never listed in full before anything was downloaded (878 listings up front). Now a source gets its first full listing when the walk reaches it: when its place is at or before the last upload of the work queue's window (the first 200 waiting uploads in walk order), or when nothing waits ahead of it. Sources further down are not listed ahead.
+- `indexnode sources rows --walk --dump <file>`: every waiting upload with the sources it records, one per line (read-only).
+
 ## 0.13.130
 
 - **Fix: the pipeline counts left out downloaded uploads that no node had taken yet.** A downloaded upload enters the processing queue as "full" with no process line (its process stage is ready on its own since 0.13.26); `GET /v1/stats` counted only uploads with a process line, so "waiting for processing" read 3 for hours while the boxes kept finding work (2026-12-02). They are now counted as waiting, or as being processed when a node holds them.

@@ -3,7 +3,8 @@ namespace IndexNode;
 /// <summary>
 /// 0.13.128 the source walk (owner, 2026-12-01; drama-index designs/source-walk.md): "we go through the list of sources in priority order and grab the remaining uploads ... from that source",
 /// so the order is decided by the SOURCE of an upload, not by a priority stamped on each upload. In walk mode (control <c>download-source walk</c>) the download service orders everything it
-/// hands out by the place of the upload's source in the walk, then newest first within the source; a source whose listing is due is listed when the walk reaches it, before its uploads.
+/// hands out by the place of the upload's source in the walk, then newest first within the source; a source is listed when the walk reaches it (its first full listing, or a listing that is due), before its uploads.
+/// The walk goes source by source: nothing is listed ahead for sources further down.
 /// <para>The order of sources: halted ones are out; higher priority first; at equal priority a single video, then a playlist, then a channel; among channels more subscribers first
 /// (once a listing has recorded them); then the id, so the order is stable.</para>
 /// <para>An upload belongs to the sources its queue entries record; one in several sources goes with the best-placed of them. An upload added by hand (its own priority, or a priority set on it)
@@ -15,7 +16,7 @@ public static class SourceWalk
     public const string Mode = "walk", Queue = "queue";
     /// <summary>The samples kept on the work queue in walk mode (not its max): a short window keeps what waits there the head of the walk.</summary>
     public const int Window = 200;
-    /// <summary>How many due listings of sources the walk has reached may wait on the work queue at once.</summary>
+    /// <summary>How many listings of sources the walk has reached may wait at once.</summary>
     public const int ListingsAhead = 5;
     const int Video = 0, Playlist = 1, Channel = 2, Unknown = 3;
 
@@ -48,9 +49,11 @@ public static class SourceWalk
         return d;
     }
 
-    /// <summary>The sources still to be listed in full for the first time, in walk order: not halted, not failed for good, not running, not asked for already, and not tried since <paramref name="notSinceUtc"/>.</summary>
-    public static IEnumerable<string> FirstListings(QueueState st, string nowUtc, string notSinceUtc) =>
-        Sources(st, nowUtc).Values.Where(x => x.NeverListed && st.Get(x.Id) is { ClaimBy: null } s && s.Entries["refresh"] is var e && e.State != "failed" && e.Hold == null && !(e.State == "pending" && e.Priority >= Protocol.RefreshNowPriority)
+    /// <summary>The sources still to be listed in full for the first time, in walk order: not halted, not failed for good, not running, not asked for already, and not tried since <paramref name="notSinceUtc"/>.
+    /// 0.13.131 (owner, 2026-12-02: "the walk should just go source by source. It shouldn't need to walk through all of the sources"): only the sources the walk has reached, those at or before
+    /// <paramref name="reach"/> (the place of the last upload in the work queue's window); null: every source (nothing waits ahead of them).</summary>
+    public static IEnumerable<string> FirstListings(QueueState st, string nowUtc, string notSinceUtc, Key? reach = null) =>
+        Sources(st, nowUtc).Values.Where(x => x.NeverListed && (reach == null || x.Key.CompareTo(reach.Value) <= 0) && st.Get(x.Id) is { ClaimBy: null } s && s.Entries["refresh"] is var e && e.State != "failed" && e.Hold == null && !(e.State == "pending" && e.Priority >= Protocol.RefreshNowPriority)
             && string.CompareOrdinal(e.Job?.LastPolled ?? "", notSinceUtc) < 0).OrderBy(x => x.Key).Select(x => x.Id);
 
     /// <summary>The sources an upload came from: what any of its entries' jobs records (the download made after a sample check does not repeat it; the sample entry beside it does).</summary>

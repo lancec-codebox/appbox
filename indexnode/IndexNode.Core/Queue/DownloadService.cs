@@ -355,7 +355,12 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
     {
         await SampleFirstAsync(ct);   // 0.13.52: before anything can be handed out
         var now = work.NowUtc(); int addedRuns = await TopUpRunsAsync(now, ct);   // due refresh and classify go first (they are few and need no room)
-        if (walk) return addedRuns + await TopUpWalkAsync(now, ct);
+        if (walk)
+        {
+            bool first = walkReach == null; int addedWalk = await TopUpWalkAsync(now, ct);
+            if (first && walkReach != null) addedRuns += await TopUpRunsAsync(now, ct);   // the first look: how far the walk reaches is known only now, and the listings of the sources it has reached go out with it
+            return addedRuns + addedWalk;
+        }
         int live = work.Read(w => w.Subjects.Values.Count(s => s.Entries.Values.Any(e => !e.Final && !IsRun(e.Stage))));   // the few due runs do not count against the max
         if (live >= WorkMax / 2) return addedRuns + await JumpAsync(now, ct);
         int room = WorkMax - live;
@@ -545,12 +550,12 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
             .Where(x => !have.Contains(x.Id + "/" + x.E.Stage)).OrderByDescending(x => x.E.Priority).ThenBy(x => x.E.Due, StringComparer.Ordinal).ThenBy(x => x.Id, StringComparer.Ordinal).ToList();
         if (walk)
         {
-            // 0.13.128 (owner: "if a source hasn't been listed, the first task that a downloader should get is doing the listing"): the sources never listed in full are listed first, in walk order,
-            // a few at a time: each is made due now the way a listing asked for by hand is, so it goes ahead of every upload. Their listings also bring the subscriber counts the order of channels needs.
+            // 0.13.128 (owner: "if a source hasn't been listed, the first task that a downloader should get is doing the listing"): a source never listed in full is listed before its uploads:
+            // it is made due now the way a listing asked for by hand is. 0.13.131 (owner: "the walk should just go source by source"): only the sources the walk has reached, not every source up front.
             int asked = full.Read(st => st.Subjects.Values.Count(s => s.Entries.GetValueOrDefault("refresh") is { State: "pending" } r && r.Priority >= Protocol.RefreshNowPriority));
-            if (asked < SourceWalk.ListingsAhead)
+            if (asked < SourceWalk.ListingsAhead && walkReach is { } wr)
             {
-                var first = full.Read(st => SourceWalk.FirstListings(st, now, Protocol.Utc(Clock() - SourceWalk.ListAgain)).Take(SourceWalk.ListingsAhead - asked).ToList()); bool any = false;
+                var first = full.Read(st => SourceWalk.FirstListings(st, now, Protocol.Utc(Clock() - SourceWalk.ListAgain), wr.All ? null : wr.Reach).Take(SourceWalk.ListingsAhead - asked).ToList()); bool any = false;
                 foreach (var id in first) any |= await Sources.TriggerAsync(full, id, "refresh", ct, Clock);
                 if (any) due = full.Read(st => st.Subjects.Values.Where(s => s.ClaimBy == null).SelectMany(s => s.Entries.Values.Where(e => IsRun(e.Stage) && Ready(e, now) && QueueSplit.RefreshSeedable(e, dyn, cls)).Select(e => (s.Id, E: e))).ToList())
                     .Where(x => !have.Contains(x.Id + "/" + x.E.Stage)).OrderByDescending(x => x.E.Priority).ThenBy(x => x.E.Due, StringComparer.Ordinal).ThenBy(x => x.Id, StringComparer.Ordinal).ToList();

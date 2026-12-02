@@ -66,6 +66,19 @@ public class SourceWalkTests
     }
 
     [Fact]
+    public async Task The_walk_lists_source_by_source_and_not_the_sources_further_down()
+    {
+        // ch-A (300) has nothing waiting and was never listed; ch-H (200, listed) has more uploads waiting than the window holds; ch-Z (0) was never listed either, far down the walk
+        var lines = new List<QLine> { Src("ch-A", 300, listed: false), Src("ch-H", 200), Src("ch-Z", listed: false), Up("z1", "ch-Z", "2026-11-01") };
+        for (int i = 0; i < SourceWalk.Window + 20; i++) lines.Add(Up("h" + i.ToString("D4"), "ch-H", "2026-11-" + (1 + i % 28).ToString("D2"), 200));
+        var r = await Rig.Make(true, lines.ToArray());
+        await r.Svc.TopUpAsync(default);
+        Assert.Equal(Protocol.RefreshNowPriority, r.Full.Read(f => f.Entry("ch-A", "refresh"))!.Priority); Assert.NotNull(r.Work.Read(w => w.Entry("ch-A", "refresh")));   // reached: listed first
+        var z = r.Full.Read(f => f.Entry("ch-Z", "refresh"))!; Assert.Equal(("done", 0), (z.State, z.Priority)); Assert.Null(r.Work.Read(w => w.Entry("ch-Z", "refresh")));   // not reached: not listed ahead
+        Assert.Equal(["ch-A/refresh", "h0027/sample"], await r.Take(2, "refresh", "sample"));   // the listing, then ch-H's newest
+    }
+
+    [Fact]
     public async Task A_source_never_listed_in_full_is_listed_first_and_its_listing_records_the_subscribers()
     {
         var r = await Rig.Make(true, Src("ch-L"), Src("ch-N", listed: false), Src("ch-M", 100, listed: false), Src("ch-T", 300, listed: false, polled: Protocol.Utc(T0.AddHours(-2))), Up("l1", "ch-L", "2026-11-01"));
