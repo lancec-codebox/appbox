@@ -594,6 +594,14 @@ public static class Commands
                         Console.WriteLine($"{plan.Count} step(s): {plan.Sum(p => p.Waiting)} upload(s) to sample, {plan.Sum(p => p.Ready)} ready to download, {plan.Count(p => p.Source.ListingDue)} listing(s) due, {queue.Read(st => SourceWalk.Sources(st, now).Values.Count(x => x.NeverListed))} source(s) never listed in full (each is listed when the walk reaches it); control download-source = {(ControlFile.Parse((await store.GetAsync(paths.Control, default))?.Data).WalkOn ? "walk" : "queue")}");
                         return 0;
                     }
+                    if (a.Has("account") && a.Positional.ElementAtOrDefault(1) is { } accId)   // 0.13.132: `sources rows <id> --account`: where every upload of the source stands (read-only)
+                    {
+                        var pq2 = await JobQueue.OpenAsync(store, paths, "cli", false, default);
+                        var rec = SourceAccount.ByRecordedSource(queue, pq2).GetValueOrDefault(accId); var accMem = await SourceAccount.OfMembersAsync(queue, pq2, MediaTables.For(store), accId, default);
+                        Console.WriteLine($"{accId}: uploads that record it: {rec?.Values.Sum() ?? 0}{(rec == null ? "" : " (" + SourceAccount.Text(rec) + ")")}");
+                        Console.WriteLine(accMem == null ? "  no member rows in the table (never listed in full)" : $"  members in the table: {accMem.Listed} ({SourceAccount.Text(accMem.Account)}){(accMem.Gone > 0 ? $"; {accMem.Gone} marked gone" : "")}");
+                        return 0;
+                    }
                     var rows = await SourceAdmin.WithListingsAsync(SourceAdmin.List(queue), MediaTables.For(store), default); var only = a.Positional.ElementAtOrDefault(1);
                     foreach (var r in rows.Where(r => only == null || r.Id == only)) Console.WriteLine($"{r.Id}  priority {r.Priority}  {(r.Trusted ? "trusted  " : "")}{(r.Halted ? "halted  " : "")}{r.Kind}  listed {r.Members?.ToString() ?? "?"}  waiting {r.Waiting}  ready {r.Ready}  held-ai {r.HeldAi}  unclassified {r.Unclassified}  {(r.ListingQueued ? "listing queued  " : "")}last listed {r.LastListed ?? "never"}{(r.LastResult != null ? " (" + r.LastResult + ")" : "")}  {r.Name}");
                     Console.WriteLine($"{rows.Count} source(s): {rows.Count(r => r.Trusted)} trusted, {rows.Count(r => r.Halted)} halted; {rows.Sum(r => r.Waiting)} upload(s) waiting for a sample, {rows.Sum(r => r.Ready)} ready to download");

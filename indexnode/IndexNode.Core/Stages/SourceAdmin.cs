@@ -14,7 +14,7 @@ public static class SourceAdmin
     /// <summary>The kinds of rejection the rules themselves give: a trusted source's upload turned down for one of these stays turned down.</summary>
     static readonly string[] RuleKinds = ["short", "no length", "unavailable"];
 
-    public sealed record Row(string Id, string? Kind, string? Name, string Url, int Priority, string? Schedule, bool Trusted, bool Halted, string? HaltReason, int? Members, string? LastListed, string? NextListing, int Waiting, int Ready, int HeldAi, int Unclassified, string? LastResult = null, bool ListingQueued = false, int? Walk = null, long? Subscribers = null, bool ListedFull = false);
+    public sealed record Row(string Id, string? Kind, string? Name, string Url, int Priority, string? Schedule, bool Trusted, bool Halted, string? HaltReason, int? Members, string? LastListed, string? NextListing, int Waiting, int Ready, int HeldAi, int Unclassified, string? LastResult = null, bool ListingQueued = false, int? Walk = null, long? Subscribers = null, bool ListedFull = false, SortedDictionary<string, int>? Account = null);
 
     /// <summary>0.13.127: since 0.13.117 a listing's outcome is written to the source's row in the media table (lastFullAt, present, lastResult), not to the queue job, so the list takes it from there:
     /// one query of the <c>source</c> partition. Without it a source listed an hour ago still read "never listed" on the phone (2026-12-02, pl-PLGLAUWiHi0zo). Null table: the rows as they are.</summary>

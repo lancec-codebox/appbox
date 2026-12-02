@@ -100,6 +100,39 @@ public class SourceWalkTests
     }
 
     [Fact]
+    public async Task A_listing_only_node_is_always_given_the_next_listing_whether_the_walk_is_on_or_not()
+    {
+        // walk off: nothing is listed for a node that also samples, but a node that asks for listings alone gets the never-listed sources in walk order, one per ask
+        var r = await Rig.Make(false, Src("ch-L"), Src("ch-N", listed: false), Src("ch-M", 100, listed: false), Up("l1", "ch-L", "2026-11-01"));
+        Assert.Equal(["l1/sample"], await r.Take(2, "refresh", "sample"));
+        Assert.Equal(["ch-M/refresh", "ch-N/refresh"], await r.Take(3, "refresh"));   // then nothing: ch-L is listed and not due
+        Assert.Equal(Protocol.RefreshNowPriority, r.Full.Read(f => f.Entry("ch-M", "refresh"))!.Priority);
+    }
+
+    [Fact]
+    public async Task Every_upload_of_a_source_is_in_exactly_one_place()
+    {
+        var r = await Rig.Make(false, Lines());
+        await r.Full.AppendLinesAsync([Up("a2", "ch-A", "2026-10-01", stage: "download", state: "unclassified"), Up("a3", "ch-A", "2026-10-02", stage: "download"),
+            new QLine { T = "cls", S = "a3", Stage = "download", State = "failed", Error = "classify: clip", At = At }, Up("a4", "ch-A", "2026-10-03"), Up("a4", "ch-A", "2026-10-03", stage: "check"),
+            new QLine { T = "done", S = "a4", Stage = "sample", State = "done", At = At, Fin = true }, new QLine { T = "done", S = "a4", Stage = "check", State = "duplicate", At = At, Fin = true }], default);
+        // a5 was downloaded and processed, a6 was handed over and waits for a box, a7 is held as AI at processing: the processing queue says where they are
+        await r.Proc.AppendLinesAsync([new QLine { T = "enter", S = "a5", Data = "full", At = At, Job = new JobDescriptor { Stage = "download", JobId = "a5", Source = "ch-A" } }, new QLine { T = "enter", S = "a6", Data = "full", At = At, Job = new JobDescriptor { Stage = "download", JobId = "a6", Source = "ch-A" } },
+            QLine.Add("a5", "process", new JobDescriptor { Stage = "process", JobId = "a5" }, At, 0, At), new QLine { T = "done", S = "a5", Stage = "process", State = "done", At = At, Fin = true },
+            new QLine { T = "enter", S = "a7", Data = "full", At = At, Job = new JobDescriptor { Stage = "download", JobId = "a7", Source = "ch-A" } }, new QLine { T = "add", S = "a7", Stage = "process", Job = new JobDescriptor { Stage = "process", JobId = "a7" }, At = At, Due = At, Hold = "ai" }], default);
+        var by = SourceAccount.ByRecordedSource(r.Full, r.Proc);
+        Assert.Equal("1 unclassified, 1 turnedDown, 1 waiting", SourceAccount.Text(by["ch-A"].Where(k => k.Key is "unclassified" or "turnedDown" or "waiting").ToDictionary(k => k.Key, k => k.Value)));
+        Assert.Equal((1, 2, 1, 1), (by["ch-A"]["duplicate"], by["ch-B"]["waiting"], by["ch-B"]["ready"], by["ch-H"]["waiting"]));
+        // by members: the table's rows for a playlist whose videos were queued under their channels, one never queued, one marked gone
+        var t = new FakeMediaTable();
+        foreach (var id in new[] { "a1", "a3", "a4", "a5", "a6", "a7", "b1", "bd", "zz" }) await t.InsertOrMergeAsync("member-pl-X", id, new JsonObject { ["firstSeen"] = At, ["goneAt"] = id == "zz" ? At : "" }, default);
+        var m = (await SourceAccount.OfMembersAsync(r.Full, r.Proc, t, "pl-X", default))!;
+        Assert.Equal((9, 1), (m.Listed, m.Gone)); Assert.Equal(9, m.Account.Values.Sum());
+        Assert.Equal("1 notQueued, 1 turnedDown, 2 waiting, 1 ready, 1 heldAi, 1 duplicate, 1 downloaded, 1 processed", SourceAccount.Text(m.Account));
+        Assert.Null(await SourceAccount.OfMembersAsync(r.Full, r.Proc, t, "pl-none", default)); Assert.Null(await SourceAccount.OfMembersAsync(r.Full, r.Proc, null, "pl-X", default));
+    }
+
+    [Fact]
     public async Task The_listing_reports_the_subscriber_count_and_control_switches_the_walk()
     {
         Assert.Equal(12345, RefreshStage.ParseSubs(RefreshStage.SubsMark + "\t12345")); Assert.Null(RefreshStage.ParseSubs(RefreshStage.SubsMark + "\tNA")); Assert.Null(RefreshStage.ParseSubs("abcdefghijk\tUCx\tname"));

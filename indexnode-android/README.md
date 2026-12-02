@@ -21,6 +21,9 @@ Debug signing: `keytool -genkeypair -keystore debug.keystore -storepass android 
 
 ## Release notes
 
+### Page 0.1.10.3 (no APK; needs IndexNode 0.13.132 on the service)
+- Sources tab: a source's card accounts for every upload: "25 listed: 1 held as AI · 12 duplicates · 11 processed · 1 failed" from its members in the table when it has been listed in full, otherwise the uploads queued for it, each in one place.
+
 ### Page 0.1.10.2 (no APK; needs IndexNode 0.13.129 on the service)
 - Sources tab: the list is in the order of the source walk; each source shows "Walk #n" and its subscriber count once a listing has reported it; the summary says whether the walk is on.
 

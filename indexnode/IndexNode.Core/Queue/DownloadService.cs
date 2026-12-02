@@ -506,7 +506,15 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
 
     /// <summary>0.13.129: is work handed out in the order of the source walk (control download-source)?</summary>
     public bool WalkOn => walk;
-    public async Task<List<SourceAdmin.Row>> SourcesAsync(CancellationToken ct) { await full.PollAsync(ct); return await SourceAdmin.WithListingsAsync(SourceAdmin.List(full), store == null ? null : MediaTables.For(store), ct); }
+    public async Task<List<SourceAdmin.Row>> SourcesAsync(CancellationToken ct)
+    {
+        await full.PollAsync(ct); await processing.PollAsync(ct);
+        var rows = await SourceAdmin.WithListingsAsync(SourceAdmin.List(full), store == null ? null : MediaTables.For(store), ct);
+        var acc = SourceAccount.ByRecordedSource(full, processing);   // 0.13.132: where every upload that records the source stands
+        return rows.Select(r => r with { Account = acc.GetValueOrDefault(r.Id) ?? new(StringComparer.Ordinal) }).ToList();
+    }
+    /// <summary>0.13.132: one source by its member rows (see SourceAccount.OfMembersAsync). Null: it has none.</summary>
+    public async Task<SourceAccount.Members?> SourceAccountAsync(string id, CancellationToken ct) { await full.PollAsync(ct); await processing.PollAsync(ct); return await SourceAccount.OfMembersAsync(full, processing, store == null ? null : MediaTables.For(store), id, ct); }
 
     /// <summary>One change request: any of priority, trusted, halted (true with an optional reason, false = resume). Returns one line per change made, for the page to show.</summary>
     public async Task<List<string>> SetSourceAsync(string id, int? priority, bool? trusted, bool? halted, string? reason, string by, CancellationToken ct, bool listNow = false)
@@ -556,7 +564,8 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
             if (asked < SourceWalk.ListingsAhead && walkReach is { } wr)
             {
                 var first = full.Read(st => SourceWalk.FirstListings(st, now, Protocol.Utc(Clock() - SourceWalk.ListAgain), wr.All ? null : wr.Reach).Take(SourceWalk.ListingsAhead - asked).ToList()); bool any = false;
-                foreach (var id in first) any |= await Sources.TriggerAsync(full, id, "refresh", ct, Clock);
+                var passAt = DateTimeOffset.Parse(now, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal);
+                foreach (var id in first) any |= await Sources.TriggerAsync(full, id, "refresh", ct, () => passAt);   // due at this pass's own time, so this pass seeds them
                 if (any) due = full.Read(st => st.Subjects.Values.Where(s => s.ClaimBy == null).SelectMany(s => s.Entries.Values.Where(e => IsRun(e.Stage) && Ready(e, now) && QueueSplit.RefreshSeedable(e, dyn, cls)).Select(e => (s.Id, E: e))).ToList())
                     .Where(x => !have.Contains(x.Id + "/" + x.E.Stage)).OrderByDescending(x => x.E.Priority).ThenBy(x => x.E.Due, StringComparer.Ordinal).ThenBy(x => x.Id, StringComparer.Ordinal).ToList();
             }
@@ -649,7 +658,27 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
             var h = await work.TryClaimForAsync(s.Id, node, (_, sub) => sub.ClaimBy == null ? sub.Entries.Values.Where(e => e.Runnable(now) && ok(e.Stage) && e.Stage != "download").Select(e => e.Stage).Take(1).ToArray() : null, ct);
             if (h != null) return new Claimed(s.Id, runnable[0].Stage, h.Epoch, h.Lease, work.Paths.Active(s.Id));
         }
+        // 0.13.132 (owner, 2026-12-02: "a downloader node that only runs the listing stage and then its next job would always be a listing job"): a node that asks for listings alone is never sent away
+        // while a source still needs one. It is given the next source never listed in full, in walk order, then the next whose listing is due (whatever the kind of its schedule), walk mode or not.
+        if (stages.Length == 1 && stages[0] == "refresh" && await NextListingAsync(now, ct) is { } lid)
+        {
+            var h = await work.TryClaimForAsync(lid, node, (_, sub) => sub.ClaimBy == null && sub.Entries.GetValueOrDefault("refresh") is { } e && e.Runnable(now) ? ["refresh"] : null, ct);
+            if (h != null) return new Claimed(lid, "refresh", h.Epoch, h.Lease, work.Paths.Active(lid));
+        }
         return null;
+    }
+
+    /// <summary>For a listing-only node: makes the next source that needs a listing due now and puts it on the work queue. Null: no source needs one.</summary>
+    async Task<string?> NextListingAsync(string now, CancellationToken ct)
+    {
+        var onWork = work.Read(w => w.Subjects.Values.Where(s => s.Entries.ContainsKey("refresh")).Select(s => s.Id).ToHashSet(StringComparer.Ordinal));
+        var id = full.Read(st => SourceWalk.FirstListings(st, now, Protocol.Utc(Clock() - SourceWalk.ListAgain)).FirstOrDefault(x => !onWork.Contains(x))
+            ?? SourceWalk.Sources(st, now).Values.Where(x => x.ListingDue && !onWork.Contains(x.Id)).OrderBy(x => x.Key).Select(x => x.Id).FirstOrDefault());
+        if (id == null) return null;
+        var at = DateTimeOffset.Parse(now, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal);
+        if (!await Sources.TriggerAsync(full, id, "refresh", ct, () => at)) return null;   // due at this call's own time, so the top-up below takes it
+        await TopUpRunsAsync(now, ct);
+        return work.Read(w => w.Entry(id, "refresh")) != null ? id : null;
     }
 
     /// <summary>How many downloads one <see cref="NextAsync"/> call may check again before it falls back to samples (a check takes several seconds, the caller waits).</summary>
