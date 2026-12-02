@@ -513,6 +513,41 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
         var acc = SourceAccount.ByRecordedSource(full, processing);   // 0.13.132: where every upload that records the source stands
         return rows.Select(r => r with { Account = acc.GetValueOrDefault(r.Id) ?? new(StringComparer.Ordinal) }).ToList();
     }
+    // ---------------------------------------------------------------- 0.13.133: a listing handed straight to the service (owner, 2026-12-02)
+    /// <summary>What a lister needs to list the source itself: its kind, YouTube id and tabs. Null: no such source. A halted source is refused.</summary>
+    public async Task<JobDescriptor?> ListingSpecAsync(string id, CancellationToken ct)
+    {
+        await full.PollAsync(ct); var e = full.Read(st => st.Entry(id, "refresh")); if (e?.Job == null) return null;
+        if (SourceWalk.IsHalted(e)) throw new ArgumentException("the source is halted: resume it first");
+        return new JobDescriptor { Stage = "refresh", JobId = id, Kind = e.Job.Kind, Id = e.Job.Id, Name = e.Job.Name, Tabs = e.Job.Tabs, Url = e.Job.Url };
+    }
+
+    /// <summary>
+    /// "The phone will call Medusa to list the source, get all of its members back, then just send that information to the service. The service will update the table and whatever else" (owner, 2026-12-02):
+    /// a full listing made by whoever asked, folded exactly as a refresh run's is (member rows, what is new, missing or back, the source's row, the subscriber count). No queue item is made or waited for.
+    /// A listing that was waiting for this source (asked for by hand, or due) is satisfied by it: the source is due again at its schedule's next time, or done. Returns the listing's one-line result.
+    /// </summary>
+    public async Task<string> FoldDirectListingAsync(string id, RunResult res, string by, CancellationToken ct)
+    {
+        if (res.Full != true || res.Listed == null) throw new ArgumentException("a full listing is needed (full: true and listed)");
+        await full.PollAsync(ct); await processing.PollAsync(ct); await work.PollAsync(ct);
+        var e = full.Read(st => st.Entry(id, "refresh")) ?? throw new ArgumentException($"no source {id}");
+        if (SourceWalk.IsHalted(e)) throw new ArgumentException("the source is halted: resume it first");
+        if (full.Read(st => st.Get(id)?.ClaimBy) != null || work.Read(w => w.Get(id)?.ClaimBy) != null) throw new InvalidOperationException("a node is listing this source right now");
+        var at = full.NowUtc(); var job = Sources.Clone(e.Job ?? new JobDescriptor { Stage = "refresh", JobId = id });
+        job.LastPolled = at; job.LastRun = "refresh"; job.LastRefresh = at; job.Run = "refresh"; job.Members = res.Listed.Count; job.Seen = []; job.Attempts = 0; job.LastError = null; job.Permanent = null; job.Result = null;
+        var sched = Schedule.Of(job); var now = DateTimeOffset.Parse(at, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal);
+        DateTimeOffset? next = sched.Periodic ? sched.Next(now) ?? now.AddDays(1) : null;
+        if (next != null) job.NextRefresh = Protocol.Utc(next.Value);
+        await work.AppendLinesAsync(w => w.Get(id) is { ClaimBy: null } ws && ws.Entries.ContainsKey("refresh") ? [new QLine { T = "drop", S = id, Stage = "refresh" }] : null, ct);   // a copy waiting for a node: no longer needed
+        await FoldRefreshAsync(id, new QEntry { Stage = "refresh", State = next == null ? "done" : "pending", Due = next == null ? "" : Protocol.Utc(next.Value) }, job, res, at, ct);
+        var table = store == null ? null : MediaTables.For(store);
+        var said = table == null ? null : (await table.GetAsync(SourceTable.SourcePartition, id, ["lastResult"], ct))?.Str("lastResult");
+        said ??= $"{res.Listed.Count} listed";
+        Log.Info($"download service: {id} listed directly by {by}: {said}");
+        return said;
+    }
+
     /// <summary>0.13.132: one source by its member rows (see SourceAccount.OfMembersAsync). Null: it has none.</summary>
     public async Task<SourceAccount.Members?> SourceAccountAsync(string id, CancellationToken ct) { await full.PollAsync(ct); await processing.PollAsync(ct); return await SourceAccount.OfMembersAsync(full, processing, store == null ? null : MediaTables.For(store), id, ct); }
 

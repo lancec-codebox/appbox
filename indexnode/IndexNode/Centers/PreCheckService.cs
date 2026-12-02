@@ -315,6 +315,32 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
             try { var rows = await Downloads.SourcesAsync(c.RequestAborted); return Results.Json(new { count = rows.Count, walk = Downloads.WalkOn, sources = rows }, new System.Text.Json.JsonSerializerOptions { PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase }); }
             catch (Exception e) { Interlocked.Increment(ref failures); Log.Info("serve: sources failed: " + Redact.Sas(e.ToString())); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 500); }
         });
+        // 0.13.133 the direct listing (owner 2026-12-02): GET = what to list, POST = the whole listing, folded at once (member rows, the source's row). No queue item.
+        app.MapGet("/v1/sources/{id}/listing", async (HttpContext c, string id) =>
+        {
+            if (!TokenOk(c)) return Results.Json(new { error = "unauthorized" }, statusCode: 401);
+            if (Downloads == null) return Results.Json(new { error = "this serve does not run the download service" }, statusCode: 404);
+            try { var j = await Downloads.ListingSpecAsync(id, c.RequestAborted); return j == null ? Results.Json(new { error = "no source " + id }, statusCode: 404) : Results.Json(new { id, kind = j.Kind, ytId = j.Id, name = j.Name, tabs = j.Tabs ?? [] }); }
+            catch (ArgumentException e) { return Results.Json(new { error = e.Message }, statusCode: 400); }
+            catch (Exception e) { Interlocked.Increment(ref failures); Log.Info("serve: listing spec failed: " + Redact.Sas(e.ToString())); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 500); }
+        });
+        app.MapPost("/v1/sources/{id}/listing", async (HttpContext c, string id) =>
+        {
+            if (!TokenOk(c)) return Results.Json(new { error = "unauthorized" }, statusCode: 401);
+            if (Downloads == null) return Results.Json(new { error = "this serve does not run the download service" }, statusCode: 404);
+            try
+            {
+                using var ms = new MemoryStream(); await c.Request.Body.CopyToAsync(ms, c.RequestAborted);
+                var body = JsonNode.Parse(ms.ToArray()) as JsonObject ?? throw new ArgumentException("a JSON object is needed");
+                var who = (string?)body["node"] is { Length: > 0 } nd ? nd : "direct"; body.Remove("node");
+                var res = System.Text.Json.JsonSerializer.Deserialize<RunResult>(body.ToJsonString(), Protocol.Json) ?? throw new ArgumentException("no listing");
+                var said = await Downloads.FoldDirectListingAsync(id, res, who, c.RequestAborted);
+                return Results.Json(new { id, listed = res.Listed?.Count ?? 0, result = said });
+            }
+            catch (ArgumentException e) { return Results.Json(new { error = e.Message }, statusCode: 400); }
+            catch (InvalidOperationException e) { return Results.Json(new { error = e.Message }, statusCode: 409); }
+            catch (Exception e) { Interlocked.Increment(ref failures); Log.Info("serve: direct listing failed: " + Redact.Sas(e.ToString())); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 500); }
+        });
         // 0.13.132: every member of one source (its rows in the media table) in its one place, so the places add up to what was listed
         app.MapGet("/v1/sources/{id}/account", async (HttpContext c, string id) =>
         {

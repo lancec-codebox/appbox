@@ -1,3 +1,8 @@
+## 0.13.133
+
+- **A listing handed straight to the service** (owner 2026-12-02: "the phone will call Medusa to list the source, get all of its members back, then just send that information to the service. The service will update the table"). `GET /v1/sources/<id>/listing` says what to list (kind, id, tabs); `POST /v1/sources/<id>/listing` takes the whole listing and folds it at once, exactly as a refresh run's result is folded (member rows, new / missing / back, the source's row, the subscriber count). No queue item is made or waited for; a listing of that source that was waiting (asked for by hand, or due) is satisfied: the source is due again at its schedule's next time, or done.
+- `indexnode sources list-direct <id>`: the same from a desktop node: lists with this node's yt-dlp, posts to the check server of its config. It reads and writes nothing in the store itself.
+
 ## 0.13.132
 
 - **Every upload of a source in exactly one place** (owner 2026-12-02: "it says that there are 25 things listed, it doesn't account for all of those 25"; `SourceAccount`). The places, in pipeline order: not queued, not classified yet, turned down, waiting for a sample, sample being checked, ready to download, held as AI, duplicate, waiting for processing, being processed, processed, failed, halted. `GET /v1/sources` gives each source `account`: the uploads whose queue entries record it. `GET /v1/sources/<id>/account` gives the source's MEMBERS (its rows in the media table), which add up to what was listed; a playlist's videos are often queued under their channels (pl-PLGLAUWiHi0zo: 25 listed = 11 processed, 12 duplicates, 1 held as AI, 1 failed, where the list showed only the 1). `indexnode sources rows <id> --account` prints both.

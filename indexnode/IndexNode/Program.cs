@@ -614,6 +614,16 @@ public static class Commands
                 if (dry) Console.WriteLine("dry run: nothing written");
                 return 0;
             }
+            case "list-direct":
+            {
+                // 0.13.133: `sources list-direct <id>`: list the source here (this node's yt-dlp) and hand the whole listing to the download service, which folds it at once. No queue item, no store access from here.
+                var lid = a.Positional.ElementAtOrDefault(1) ?? throw new ArgumentException("sources list-direct <id>");
+                var lds = cfg.Downloader(); if (string.IsNullOrWhiteSpace(lds.CheckUrl)) throw new ArgumentException("no check server in this node's config (check.url)");
+                using var lhttp = new HttpClient { Timeout = TimeSpan.FromMinutes(5) };
+                var lr = await DownloadServiceClient.ListDirectAsync(new Tools(lhttp, cfg), lhttp, lds.CheckUrl!, lds.CheckToken, cfg.NodeName ?? Environment.MachineName, lid, () => DateTimeOffset.UtcNow, default);
+                Console.WriteLine($"{lid}: {lr["listed"]} listed{(lr["subscribers"] is { } sb ? $", {sb} subscribers" : "")}; the service says: {lr["result"]}");
+                return 0;
+            }
             case "halt":
             case "resume":
             {

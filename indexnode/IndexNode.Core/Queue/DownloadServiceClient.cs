@@ -33,6 +33,29 @@ public static class DownloadServiceClient
         return (new NextClaim(s, (string?)j["stage"] ?? "download", (int)(j["epoch"] ?? 0), (string?)j["lease"] ?? ""), outcome);
     }
 
+    /// <summary>0.13.133 the direct listing: ask the service what to list (GET /v1/sources/&lt;id&gt;/listing), list it with <paramref name="tools"/>, hand the whole listing back (POST, same route).
+    /// Returns { id, listed, subscribers, result }. Nothing is queued and no store is touched by the caller.</summary>
+    public static async Task<JsonObject> ListDirectAsync(ITools tools, HttpClient http, string url, string? token, string node, string id, Func<DateTimeOffset> now, CancellationToken ct)
+    {
+        string route = url.TrimEnd('/') + "/v1/sources/" + Uri.EscapeDataString(id) + "/listing";
+        async Task<JsonObject> Send(HttpMethod m, string? body)
+        {
+            using var req = new HttpRequestMessage(m, route); if (body != null) req.Content = new StringContent(body, Encoding.UTF8, "application/json");
+            if (!string.IsNullOrEmpty(token)) req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            using var res = await http.SendAsync(req, ct); var text = await res.Content.ReadAsStringAsync(ct); var j = (text.Length > 0 ? JsonNode.Parse(text) : null) as JsonObject;
+            if (!res.IsSuccessStatusCode) throw new HttpRequestException((string?)j?["error"] ?? $"the service answered {(int)res.StatusCode}", null, res.StatusCode);
+            return j ?? new JsonObject();
+        }
+        var spec = await Send(HttpMethod.Get, null);
+        var job = new JobDescriptor { Stage = "refresh", JobId = id, Kind = (string?)spec["kind"], Id = (string?)spec["ytId"], Name = (string?)spec["name"], Tabs = (spec["tabs"] as JsonArray)?.Select(x => (string)x!).ToArray() };
+        if (job.Kind is not ("playlist" or "channel") || string.IsNullOrEmpty(job.Id)) throw new InvalidOperationException("the service gave no kind or id for " + id);
+        var (listed, subs) = await RefreshStage.ListWithAsync(tools, job, 0, ct);
+        var result = RefreshStage.FullResult(job, listed, subs, now());
+        var body = System.Text.Json.JsonSerializer.SerializeToNode(result, Protocol.Json)!.AsObject(); body["node"] = node;
+        var said = await Send(HttpMethod.Post, body.ToJsonString());
+        return new JsonObject { ["id"] = id, ["listed"] = listed.Count, ["subscribers"] = result.Subscribers, ["result"] = (string?)said["result"] };
+    }
+
     public static async Task<(string Container, string Path)?> QueueAsync(HttpClient http, string url, string? token, CancellationToken ct)
     {
         using var req = new HttpRequestMessage(HttpMethod.Get, url.TrimEnd('/') + "/v1/download/queue");

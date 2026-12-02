@@ -13,6 +13,7 @@ public sealed class Bridge(Func<string, string, Task<JsonNode?>> handler, Func<s
     [
         "getState", "getLog", "runNow", "stopRun", "saveSettings", "importSetup", "pairMedusa", "pairStatus", "checkPluginUpdate", "setUiUrl", "clearLog", "shareLog", "getDiagnostics", "clearDiagnostics", "checkAppUpdate", "installAppUpdate", "reloadUi",
         "checkUiUpdate",           // 0.1.8: the page itself updates from the rolling release (see UiManager)
+        "plugin",                  // 0.1.11: one operation of the plugin (its RunAsync with an "op"): new operations need no new app
         "service", "takeShared",   // 0.1.6: the Search tab (see ServiceCalls) and a picture another app shared to this one
     ];
 

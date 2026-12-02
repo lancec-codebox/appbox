@@ -2,7 +2,7 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <!-- The page has its own version: CI publishes it on the rolling release when this number is new, and the app loads the newest page that is newer than the one inside it.
      Raise ui-version with every change to this file; ui-min-host is the oldest app whose bridge this page needs. -->
-<meta name="ui-version" content="0.1.10.3"><meta name="ui-min-host" content="0.1.8">
+<meta name="ui-version" content="0.1.11.0"><meta name="ui-min-host" content="0.1.8">
 <title>IndexNode</title>
 <style>
  :root{--bg:#f4f5f7;--card:#fff;--ink:#16181d;--mute:#5d6470;--line:#dfe2e8;--accent:#1f5fbf;--accent-ink:#fff;--ok:#1a7f43;--bad:#b3261e;--warn:#9a5b00;--chip:#e7eaf0;--log-bg:#11141a;--log-ink:#d5d9e0}
@@ -351,6 +351,8 @@ async function srAccounts(){if(srAcctBusy||!SR)return;srAcctBusy=true;
  try{for(const c of Array.from(document.querySelectorAll('#srlist .src'))){const x=SR.find(y=>y.id===c.dataset.id);if(!x||!x.lastResult||x.memberAccount||x.memberAsked)continue;x.memberAsked=true;
   try{const r=await api('GET','/v1/sources/'+encodeURIComponent(x.id)+'/account');if(r&&r.account){x.memberAccount=r;const d=$('sr_'+x.id);const t=d&&d.querySelector('.counts');if(t)t.textContent=srAcct(x);}}catch(e){}}}
  finally{srAcctBusy=false;}}
+const srVer=(a,b)=>{const x=String(a||'0').split('.').map(Number),y=b.split('.').map(Number);for(let i=0;i<3;i++){if((x[i]||0)!==(y[i]||0))return(x[i]||0)>(y[i]||0);}return true;};
+const srDirect=()=>!!S&&srVer(S.hostVersion,'0.1.11')&&srVer(S.pluginVersion,'0.1.6');
 const srCard=x=>'<div class="card res src" id="sr_'+esc(x.id)+'" data-id="'+esc(x.id)+'"><div class="head">'+(x.halted?'<span class="chip bad">Halted</span>':'')+(x.trusted?'<span class="chip ok">Trusted</span>':'')+(x.listingQueued?'<span class="chip warn">Listing queued</span>':'')+'<span class="chip">Priority '+x.priority+'</span>'+(x.walk?'<span class="chip">Walk #'+x.walk+'</span>':'')+'<span class="t">'+esc(x.name||x.id)+'</span></div>'
  +'<div class="sub">'+esc([x.kind,x.subscribers?x.subscribers.toLocaleString()+' subscribers':'',x.members!=null?x.members+' listed':'',x.lastListed?'last listed '+plWhen(x.lastListed):'never listed',x.schedule?'schedule '+x.schedule:''].filter(Boolean).join(' · '))+'</div>'
  +(x.lastResult?'<div class="sub">'+esc('Last listing: '+x.lastResult)+'</div>':'')
@@ -387,7 +389,15 @@ function srFollow(id,here,before){clearInterval(srWatch[id]);const t0=Date.now()
 
 $('srlist').onclick=async e=>{const b=e.target.closest('button[data-a]');if(!b||!SR)return;const c=b.closest('.src'),id=c.dataset.id,x=SR.find(y=>y.id===id),m=c.querySelector('.msg');if(!x)return;
  let body;
- const here=b.dataset.a==='listhere';   // 0.1.9.2: "Queue a listing" only queues it (any node that lists takes it); "List on this phone" also starts this phone's run
+ const here=b.dataset.a==='listhere';
+ // 0.1.11.0 (app 0.1.11 + plugin 0.1.6 + IndexNode 0.13.133; owner 2026-12-02): "List on this phone" is direct: the phone asks Medusa for the source's full listing and hands it to the service,
+ // which writes the table. No queue item, no node run. An older app or plugin falls back to the old way (the listing is queued and this phone's run started).
+ if(here&&srDirect()){for(const y of c.querySelectorAll('button'))y.disabled=true;m.className='msg';m.textContent='Asking Medusa for the full listing…';
+  try{const r=await call('plugin',{op:'listSource',id});let nx=null;try{nx=((await api('GET','/v1/sources')).sources||[]).find(y=>y.id===id);}catch(e2){}
+   if(nx){delete x.memberAccount;delete x.memberAsked;Object.assign(x,nx);}
+   c.outerHTML=srCard(x);const n2=$('sr_'+id);if(n2){const nm=n2.querySelector('.msg');nm.className='msg ok';nm.textContent='Listed '+r.listed+' through Medusa'+(r.result?': '+r.result:'')+'.';}srSum();srAccounts();}
+  catch(e){for(const y of c.querySelectorAll('button'))y.disabled=false;m.className='msg bad';m.textContent='Not listed: '+String(e&&e.message||e).replace(/^[A-Za-z]+Exception: /,'');}
+  return;}   // 0.1.9.2: "Queue a listing" only queues it (any node that lists takes it); "List on this phone" also starts this phone's run
  if(b.dataset.a==='list'||here)body={listNow:true};   // 0.1.9.1 (needs IndexNode 0.13.125): the listing is made due now; this phone then starts a run, which lists through Medusa unless a downloader got there first
  else if(b.dataset.a==='trust')body={trusted:!x.trusted};
  else if(b.dataset.a==='pri'){const p=parseInt(c.querySelector('.pri').value,10);if(isNaN(p)||p<0||p>999){m.className='msg bad';m.textContent='Give a priority from 0 to 999.';return;}body={priority:p};}
@@ -396,7 +406,7 @@ $('srlist').onclick=async e=>{const b=e.target.closest('button[data-a]');if(!b||
  for(const y of c.querySelectorAll('button'))y.disabled=true;m.className='msg';m.textContent='Saving…';
  try{const r=await api('POST','/v1/sources/'+encodeURIComponent(id),{json:body});if(r.source)Object.assign(x,r.source);
   let said=(r.changes||[]).join('. ');
-  if(body.listNow){if(here)call('runNow').catch(()=>{});said=here?'Asked. Starting this phone\'s run':'Asked. Waiting for a node that lists';srFollow(id,here,x.lastListed||'');}
+  if(body.listNow){if(here)call('runNow').catch(()=>{});said=here?'Asked. Starting this phone\'s run (app 0.1.11 with plugin 0.1.6 lists directly instead: update in Settings)':'Asked. Waiting for a node that lists';srFollow(id,here,x.lastListed||'');}
   c.outerHTML=srCard(x);const n=$('sr_'+id);if(n){const nm=n.querySelector('.msg');nm.textContent=said?said.charAt(0).toUpperCase()+said.slice(1)+'.':'Saved.';}srSum();}
  catch(err){m.className='msg bad';m.textContent=err.message.replace(/^[A-Za-z]+Exception: /,'');for(const y of c.querySelectorAll('button'))y.disabled=false;}};
 

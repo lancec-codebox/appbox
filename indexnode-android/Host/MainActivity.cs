@@ -178,6 +178,7 @@ public class MainActivity : Activity
             case "checkPluginUpdate": { var r = await _rt.CheckPluginAsync(); return new JsonObject { ["outcome"] = r.Outcome, ["version"] = r.Version, ["detail"] = r.Detail }; }
             case "checkAppUpdate": return await _rt.Updater.CheckAsync(default);
             case "installAppUpdate": return await _rt.Updater.InstallAsync(default);
+            case "plugin": return await _rt.PluginOpAsync(arg);   // 0.1.11: e.g. {"op":"listSource","id":"pl-..."}: the phone lists a source through Medusa and hands the listing to the service
             case "service": return await _rt.Service.CallAsync(arg, default);   // 0.1.6: the Search tab; only the operations ServiceCalls knows
             case "takeShared": { var sh = _rt.SharedImage; _rt.SharedImage = null; return sh is { } x ? new JsonObject { ["name"] = x.Name, ["image"] = Convert.ToBase64String(x.Data) } : null; }
             case "reloadUi": RunOnUiThread(() => { _web.ClearCache(true); LoadUi(); }); return true;   // 0.1.5: the page's reload button: the page again from its source (the app, or the UI URL), without the WebView's cache

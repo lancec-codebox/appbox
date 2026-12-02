@@ -21,6 +21,11 @@ Debug signing: `keytool -genkeypair -keystore debug.keystore -storepass android 
 
 ## Release notes
 
+### App 0.1.11, plugin 0.1.6, page 0.1.11.0 (the app is an APK update; needs IndexNode 0.13.133 on the service)
+- **"List on this phone" is direct** (owner 2026-12-02): the phone asks Medusa for the source's full listing and hands it to the service, which writes the table. No queue item and no node run; the card says "Listed N through Medusa" with the listing's result, or why not.
+- App 0.1.11: one general bridge call, `plugin` (the plugin's `RunAsync` with `{"op": ...}`): new plugin operations need no new app. Plugin 0.1.6: the operation `listSource`.
+- With an older app or plugin the button works as before (the listing is queued and the phone's run started) and says so.
+
 ### Page 0.1.10.3 (no APK; needs IndexNode 0.13.132 on the service)
 - Sources tab: a source's card accounts for every upload: "25 listed: 1 held as AI · 12 duplicates · 11 processed · 1 failed" from its members in the table when it has been listed in full, otherwise the uploads queued for it, each in one place.
 

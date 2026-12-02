@@ -19,7 +19,7 @@ internal sealed class HostLogWriter(IHost host) : TextWriter
 /// </summary>
 public sealed class NodePlugin : IPlugin
 {
-    public const string Version = "0.1.5";
+    public const string Version = "0.1.6";
 
     public Task<string> SmokeAsync(IHost host)
     {
@@ -35,6 +35,8 @@ public sealed class NodePlugin : IPlugin
 
     public async Task<string> RunAsync(IHost host, string args, CancellationToken ct)
     {
+        // 0.1.6: args with "op" are one operation, not a node run (the app's general "plugin" call, host 0.1.11): new ones need no new app
+        if (!string.IsNullOrWhiteSpace(args) && JsonNode.Parse(args) is JsonObject ao && (string?)ao["op"] is { Length: > 0 } op) return await OpAsync(host, op, ao, ct);
         if (string.IsNullOrEmpty(host.StoreUrl)) throw new InvalidOperationException("no store configured (set up the node first)");
         Log.Out = new HostLogWriter(host);
         var http = new HttpClient(new HostStoreHandler(host)) { Timeout = TimeSpan.FromMinutes(30) };
@@ -63,6 +65,24 @@ public sealed class NodePlugin : IPlugin
             return true;
         }
         catch (Exception e) when (e is System.Text.Json.JsonException or InvalidOperationException or HttpRequestException or IOException) { host.Log("service: index/service.json not followed: " + e.Message); return false; }
+    }
+
+    /// <summary>
+    /// 0.1.6 "listSource" (owner, 2026-12-02: "the phone will call Medusa to list the source, get all of its members back, then just send that information to the service"):
+    /// asks the service what to list, lists it through Medusa's yt-dlp, posts the whole listing to the service, which writes the table. No queue item, no node run, no store access.
+    /// </summary>
+    public static async Task<string> OpAsync(IHost host, string op, JsonObject a, CancellationToken ct, HttpClient? http = null)
+    {
+        Log.Out = new HostLogWriter(host);
+        if (op != "listSource") throw new ArgumentException("unknown plugin operation " + op);
+        var id = (string?)a["id"] is { Length: > 0 } sid ? sid : throw new ArgumentException("listSource needs id");
+        var url = host.GetSetting("checkUrl"); if (string.IsNullOrWhiteSpace(url)) throw new InvalidOperationException("no check server in this phone's setup");
+        var token = host.GetSetting("checkToken"); Redact.Register(token);
+        http ??= new HttpClient(new HostHttpHandler(host)) { Timeout = TimeSpan.FromMinutes(5) };
+        host.Log($"list {id}: asking Medusa for the full listing");
+        var r = await DownloadServiceClient.ListDirectAsync(host.Tools, http, url!, token, string.IsNullOrEmpty(host.NodeName) ? host.NodeId : host.NodeName, id, () => DateTimeOffset.UtcNow, ct);
+        host.Log($"list {id}: {r["listed"]} listed; the service says: {r["result"]}");
+        r["version"] = Version; return r.ToJsonString();
     }
 
     /// <summary>The node loop over any store (tests pass a FakeStore).</summary>

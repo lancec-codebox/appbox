@@ -169,4 +169,22 @@ public class PluginTests
         await s.PutAsync("index/service.json", Encoding.UTF8.GetBytes("""{"url":"http://plain.example.io"}"""), null, null, false, default);
         Assert.False(await NodePlugin.FollowServiceFileAsync(host, s, P, default)); Assert.Equal("https://new.example.io", host.GetSetting("checkUrl"));   // https only
     }
+
+    [Fact]
+    public async Task The_listSource_operation_lists_through_the_tools_and_hands_the_whole_listing_to_the_service()
+    {
+        // 0.1.6 (owner, 2026-12-02): no queue item and no store: ask the service what to list, list it, post every member back
+        var tools = new FakeTools(); var host = Host(tools); host.Settings["checkUrl"] = "https://check.example"; host.Settings["checkToken"] = "tok";
+        tools.ListingOutput = "aaaaaaaaaaa	UCchan	Chan	4000	public	NA	1764000000	One
+bbbbbbbbbbb	UCchan	Chan	3700	public	NA	1763000000	Two
+" + RefreshStage.SubsMark + "	30000
+";
+        var seen = new List<string>();
+        host.Http = (m, url) => { seen.Add(m + " " + url); return new HostResponse { Status = 200, Body = Encoding.UTF8.GetBytes(m == "GET" ? """{"id":"ch-UCchan","kind":"channel","ytId":"UCchan","name":"Chan","tabs":["videos"]}""" : """{"id":"ch-UCchan","listed":2,"result":"2 listed: 2 new, 0 missed, 0 gone, 0 back"}""") }; };
+        var r = JsonNode.Parse(await new NodePlugin().RunAsync(host, """{"op":"listSource","id":"ch-UCchan"}""", default))!;
+        Assert.Equal((2, 30000L, "2 listed: 2 new, 0 missed, 0 gone, 0 back", NodePlugin.Version), ((int)r["listed"]!, (long)r["subscribers"]!, (string)r["result"]!, (string)r["version"]!));
+        Assert.Equal(["GET https://check.example/v1/sources/ch-UCchan/listing", "POST https://check.example/v1/sources/ch-UCchan/listing"], seen);
+        Assert.Contains(tools.Listings, a => a.Contains("--flat-playlist") && a.Contains("https://www.youtube.com/channel/UCchan/videos"));
+        await Assert.ThrowsAsync<ArgumentException>(() => new NodePlugin().RunAsync(host, """{"op":"nope"}""", default));
+    }
 }

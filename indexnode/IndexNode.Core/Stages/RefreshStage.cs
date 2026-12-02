@@ -56,9 +56,12 @@ public sealed partial class RefreshStage(ITools tools, IStore store, Func<DateTi
     public long? LastSubscribers { get; private set; }
     public static long? ParseSubs(string line) { var p = line.TrimEnd('\r').Split('\t'); return p.Length > 1 && p[0] == SubsMark && long.TryParse(p[1].Trim(), out var n) && n >= 0 ? n : null; }
 
-    public async Task<List<Entry>> ListAsync(JobDescriptor j, int end, CancellationToken ct)
+    public async Task<List<Entry>> ListAsync(JobDescriptor j, int end, CancellationToken ct) { var (all, subs) = await ListWithAsync(tools, j, end, ct); LastSubscribers = subs; return all; }
+
+    /// <summary>0.13.133: the listing itself, with nothing but the tools (the phone's direct listing uses it): every video of the source's tabs, and the subscriber count when the listing gave one.</summary>
+    public static async Task<(List<Entry> Listed, long? Subscribers)> ListWithAsync(ITools tools, JobDescriptor j, int end, CancellationToken ct)
     {
-        var all = new List<Entry>(); LastSubscribers = null;
+        var all = new List<Entry>(); long? LastSubscribers = null;
         string? lastError = null; int failed = 0;
         var urls = ListingUrls(j);
         foreach (var url in urls)
@@ -71,7 +74,14 @@ public sealed partial class RefreshStage(ITools tools, IStore store, Func<DateTi
                 else if (ParseLine(line) is { } e && all.All(x => x.Id != e.Id)) all.Add(e);
         }
         if (failed > 0 && failed == urls.Length) YtDlp.Throw(lastError ?? "");
-        return all;
+        return (all, LastSubscribers);
+    }
+
+    /// <summary>A full listing as the result the download service folds (what a refresh run reports).</summary>
+    public static RunResult FullResult(JobDescriptor job, IReadOnlyList<Entry> listed, long? subscribers, DateTimeOffset now)
+    {
+        var pubs = PubsOf(listed, now);
+        return new RunResult { Full = true, Subscribers = job.Kind == "channel" ? subscribers : null, Listed = listed.Select(e => new ListedEntry { Id = e.Id, Title = e.Title, Duration = e.Duration, ChannelId = e.ChannelId, ChannelName = e.ChannelName, Availability = e.Availability, Pub = pubs[e.Id].Pub, PubSource = pubs[e.Id].Source }).ToList() };
     }
 
     public static string RequestsDir(Paths p) => $"{p.Prefix}requests/sources/";

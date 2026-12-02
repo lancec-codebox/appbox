@@ -136,6 +136,17 @@ public sealed class NodeRuntime
     private readonly RunGuard guard = new();
     public bool Running => guard.Running;
 
+    /// <summary>0.1.11: one operation of the plugin (not a node run: no run conditions, no daily cap, and a run may be going on beside it). The plugin must know operations (0.1.6 or newer).</summary>
+    public async Task<JsonNode> PluginOpAsync(string arg)
+    {
+        if (JsonNode.Parse(arg) is not JsonObject o || (string?)o["op"] is not { Length: > 0 } op) throw new ArgumentException("plugin: an object with \"op\" is needed");
+        var plugin = await Plugins.EnsureLoadedAsync(Host);
+        if (!Version.TryParse(plugin.Version, out var pv) || pv < new Version(0, 1, 6)) throw new InvalidOperationException($"plugin {plugin.Version} does not know operations (0.1.6 or newer is needed): check for a plugin update in Settings");
+        Host.Log("plugin operation: " + op);
+        try { return JsonNode.Parse(await plugin.Plugin!.RunAsync(Host, arg, CancellationToken.None))!; }
+        catch (Exception e) { var msg = HostRedact.Text(e.GetType().Name + ": " + e.Message, Prefs.Secrets); Host.Log($"plugin operation {op} failed: {msg}"); throw new InvalidOperationException(msg); }
+    }
+
     /// <summary>One node run. force = "Run now": the conditions are still checked, the daily cap too (the owner's rules hold).</summary>
     public async Task<JsonNode> RunAsync(bool force, CancellationToken outer)
     {

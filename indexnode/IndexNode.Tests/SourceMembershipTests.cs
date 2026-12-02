@@ -73,6 +73,26 @@ public class SourceMembershipTests
     }
 
     [Fact]
+    public async Task A_listing_handed_straight_to_the_service_is_folded_with_no_queue_item()
+    {
+        var r = await Rig.Make("ch-UCdddddddddddddddddddddd");
+        await r.Svc.TopUpAsync(default); Assert.NotNull(r.Work.Read(w => w.Entry(r.Source, "refresh")));   // its listing is due: a copy waits on the work queue for a node
+        var spec = await r.Svc.ListingSpecAsync(r.Source, default); Assert.Equal(("channel", r.Source[3..]), (spec!.Kind, spec.Id));
+        var res = Full(Enumerable.Range(0, 5)); res.Subscribers = 1234;
+        var said = await r.Svc.FoldDirectListingAsync(r.Source, res, "phone-1", default);
+        Assert.Contains("5 listed", said);
+        Assert.Equal(5, r.Samples); Assert.Equal(r.Now, r.Row(0)["firstSeen"]!.GetValue<string>()); Assert.Equal(5, r.T.Props("source", r.Source)!["listed"]!.GetValue<int>());
+        var e = r.Full.Read(f => f.Entry(r.Source, "refresh"))!; Assert.Equal(("pending", 1234L, r.Now), (e.State, e.Job!.Subscribers, e.Job.ListedFull));
+        Assert.True(string.CompareOrdinal(e.Due, r.Now) > 0);                                            // satisfied: due again at its schedule's next time (1d), not now
+        Assert.Null(r.Work.Read(w => w.Entry(r.Source, "refresh")));                                    // the copy that waited for a node is gone
+        await r.Svc.FoldDirectListingAsync(r.Source, Full(Enumerable.Range(0, 6)), "phone-1", default); // again, one more video: only that one is new
+        Assert.Equal(6, r.Samples);
+        await Assert.ThrowsAsync<ArgumentException>(() => r.Svc.FoldDirectListingAsync(r.Source, new RunResult { Videos = [] }, "x", default));   // not a full listing
+        await Assert.ThrowsAsync<ArgumentException>(() => r.Svc.FoldDirectListingAsync("ch-none", res, "x", default));
+        Assert.Null(await r.Svc.ListingSpecAsync("ch-none", default));
+    }
+
+    [Fact]
     public async Task A_miss_is_forgotten_when_the_video_is_listed_again_before_the_second()
     {
         var r = await Rig.Make("pl-PLaaaaaaaaaaaaaaaaaaaaaa", "playlist");
