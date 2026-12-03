@@ -95,10 +95,15 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
     /// <summary>0.13.113 (owner 2026-11-29: the per-video record says whether an upload is a duplicate, of what, and when): the check's record goes into the upload's media table row
     /// here, in region (s_precheck and its query fields checkDecision/checkMatch/checkGroup/checkAt): one Merge, no read. The sample node that asked (a runner) writes only video.json,
     /// so before this a check reached the row only when processing later rewrote the whole document, and a duplicate (never processed) never did. A failed write is logged, never fails the check.</summary>
-    public static async Task RecordRowAsync(IStore store, string id, JsonObject rec, CancellationToken ct)
+    public static async Task RecordRowAsync(IStore store, string id, JsonObject rec, CancellationToken ct, Paths? paths = null)
     {
         if (MediaTables.For(store) is not { } table) return;
-        try { await table.MergeAsync(MediaTables.Upload, id, MediaRecords.Props(new JsonObject { ["precheck"] = rec.DeepClone() }, ["precheck"]), ct); }
+        // 0.13.141 (owner 2026-12-03: "whatever youtube derived data should be in the video.json and table entry"): the sample node wrote the youtube section into video.json but not the row
+        // (runners hold no table credential), so a duplicate that is never downloaded never had it in the table: it goes in with the check's record (one small read of video.json)
+        JsonObject doc = new() { ["precheck"] = rec.DeepClone() }; var names = new List<string> { "precheck" };
+        try { if ((paths == null ? null : await VideoJson.ReadBlobAsync(store, paths, id, ct, fresh: true))?.Root["youtube"] is JsonObject y && y["title"] != null) { doc["youtube"] = y.DeepClone(); names.Add("youtube"); } }
+        catch (Exception e) when (e is not OperationCanceledException) { Log.Info($"serve: check {id}: video.json not read for the youtube section ({Redact.Sas(e.Message)})"); }
+        try { await table.MergeAsync(MediaTables.Upload, id, MediaRecords.Props(doc, names), ct); }
         catch (Exception e) when (e is not OperationCanceledException) { Log.Info($"serve: check {id}: the media table row was not updated ({Redact.Sas(e.Message)})"); }
     }
 
@@ -118,7 +123,7 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
             var ctx = new JobContext { Job = job, Stage = "check", Store = store, Paths = paths, NodeId = "serve", Token = ct, ThreadShare = () => threads, Report = (_, _) => { } };
             var run = await stage.AnalyzeSampleAsync(ctx, null, ct, strict: true);
             var rec = run!.Record;
-            await RecordRowAsync(store, id, rec, ct);   // 0.13.113
+            await RecordRowAsync(store, id, rec, ct, paths);   // 0.13.113; 0.13.141 with the youtube section
             var rows = meter.StepTable();
             var ops = new JsonObject { ["total"] = meter.StepOps, ["failed"] = rows.Sum(r => r.Failed), ["notModified"] = rows.Sum(r => r.NotModified), ["top"] = new JsonArray(rows.OrderByDescending(r => r.Count).Take(5).Select(r => (JsonNode?)new JsonObject { ["site"] = r.Site, ["op"] = r.Op, ["count"] = r.Count, ["failed"] = r.Failed }).ToArray()) };
             Interlocked.Increment(ref checks);

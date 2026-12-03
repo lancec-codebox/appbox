@@ -1,3 +1,8 @@
+## 0.13.141
+
+- **YouTube metadata in the table for every sampled upload** (owner 2026-12-03: "whatever youtube derived data should be in the video.json and table entry"): the check service, when it writes a check's record into the upload's row, now also writes the youtube section of the upload's video.json (s_youtube and its flat fields: title, channel, description, dates, counts, subtitle languages). The sample nodes on runners hold no table credential, so a sampled upload that was never downloaded (a duplicate) had its YouTube metadata in video.json only. One small read of video.json per check.
+- **`indexnode media youtube-repair [--dry-run] [--per-minute 150] [--limit N] [--hydrate]`**: for every upload row without the youtube metadata, the row gets it from video.json, or (when video.json holds only the url and duration) both get it from the stored info.json (download.zip's, else sample/info.json) with the download stage's own `VideoJson.YoutubeFrom`, adding only the keys that are missing. No YouTube call. Run once on 2026-12-03 for 2,650 rows.
+
 ## 0.13.140
 
 - **Videos added without a source** (owner 2026-12-03: "add videos from a source without adding a source"; "I don't really want to add them as sources"):
