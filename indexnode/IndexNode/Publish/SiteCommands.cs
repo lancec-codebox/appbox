@@ -308,7 +308,8 @@ public static class SiteCommands
         var sub = a.Positional[0]; var id = a.Get("job") ?? throw new ArgumentException($"describe {sub} --job <upload id> ...");
         var cfg = NodeConfig.Load(); var ct = CancellationToken.None;
         if (string.IsNullOrEmpty(cfg.Sas)) throw new InvalidOperationException("no SAS: run 'indexnode config set-sas <url>' or set INDEXNODE_SAS_URL");
-        var raw = new RestStore(Commands.NewHttp(), cfg.Sas); var paths = new Paths(a.Get("prefix") ?? "index/");
+        var ehttp = Commands.NewHttp(); var raw = new RestStore(ehttp, cfg.Sas); var paths = new Paths(a.Get("prefix") ?? "index/");
+        if (!string.IsNullOrWhiteSpace(cfg.MediaTableSas)) MediaTables.Attach(raw, new RestMediaTable(ehttp, cfg.MediaTableSas));   // 0.13.138: the entry write goes to the media table (as the node commands attach it at start)
         var src = new StoreJob(StageZipStore.Wrap(raw), paths, id);
         async Task<JsonObject?> VideoOf(string u) => await raw.GetAsync(paths.Video(u, "video.json"), ct) is { } b ? JsonNode.Parse(b.Data) as JsonObject : null;
         var video = await VideoOf(id) ?? throw new ArgumentException($"no upload {id} (no videos/{id}/video.json)");
