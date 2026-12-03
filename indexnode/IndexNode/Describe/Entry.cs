@@ -23,22 +23,51 @@ public static class Entry
     public static readonly string[] Roles = ["female lead", "male lead", "main"];
     static readonly JsonSerializerOptions Pretty = new() { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
-    /// <summary>
-    /// 0.13.138 (owner, 2026-12-02: "In cases where the leads names are not shown, we should probably pass the comments since the leads names are often mentioned there ... to avoid calling AI if comments don't contain lead names"):
-    /// the comments that name who plays whom, found without AI: a role word, then a colon or a dash (whitespace allowed either side; owner, 2026-12-02), then a name ("ML: Hu Jiahao", "女主：黎晟萱", "FL - You Yang"). A question ("男主叫什么名字？") or a comment
-    /// that only mentions the leads does not count. On a sample of 80 uploads on 2026-12-02: 39 had comments, the uploader's description named the actors in 12, and comments named them in about 4 more.
-    /// </summary>
-    static readonly System.Text.RegularExpressions.Regex NamesActor = new(@"(?:\b(?:FL|ML|SFL|SML)\b|女主角?|男主角?|女一|男一|女二|男二|主演|演员|演員|cast)\s*[:：\-–—－]\s*(?![吗嗎呢？?什谁誰哪])[\p{IsCJKUnifiedIdeographs}A-Za-z][\p{IsCJKUnifiedIdeographs}A-Za-z .·]{1,30}", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
-    public static List<string> CommentsNamingActors(IEnumerable<string> texts, int max = 20) =>
-        texts.Where(t => !string.IsNullOrWhiteSpace(t) && NamesActor.IsMatch(t)).Select(t => t.Replace('\n', ' ').Trim()).Select(t => t.Length > 300 ? t[..300] + "..." : t).Distinct().Take(max).ToList();
+    /// <summary>One stored comment: its id, the id of the comment it answers ("root" for a top-level one), its text.</summary>
+    public sealed record Comment(string Id, string Parent, string Text);
 
-    static async Task<List<string>> CommentTextsAsync(IJobSource src, CancellationToken ct)
+    // a role: the leads, the second leads and the villains (owner, 2026-12-02: "We can also include second lead / villain names")
+    const string RoleWord = @"(?:\b(?:FL|ML|SFL|SML|2FL|2ML|FL2|ML2)\b|second (?:male |female )?lead|villain(?:ess)?|女主角?|男主角?|女一|男一|女二|男二|女配|男配|反派|主演|演员|演員|\bcast\b)";
+    static readonly System.Text.RegularExpressions.Regex NamesActor = new(RoleWord + @"\s*[:：\-–—－]\s*(?![吗嗎呢？?什谁誰哪])[\p{IsCJKUnifiedIdeographs}A-Za-z][\p{IsCJKUnifiedIdeographs}A-Za-z .·]{1,30}", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+    static readonly System.Text.RegularExpressions.Regex AsksName = new(RoleWord + @"[^\n]{0,20}?(?:叫什么|叫什麼|叫啥|名字|是谁|是誰|哪位|\bname\b|\bwho\b)|(?:\bname\b|\bwho\b|叫什么|叫什麼|名字|是谁|是誰)[^\n]{0,20}?" + RoleWord, System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    /// <summary>
+    /// 0.13.138 the comments that say who plays whom, found without AI (owner, 2026-12-02: "the leads names are often mentioned there"; "comments that include role words and words for asking name
+    /// that also have responses"): (1) a role word (lead, second lead, villain), then a colon or a dash (whitespace either side), then a name ("ML: Hu Jiahao", "女主：黎晟萱", "FL - You Yang");
+    /// (2) a question for a role's name ("男主叫什么名字？", "who is the FL?") that has replies: the question with its replies (the answer is usually there). A comment that only mentions a role does
+    /// not count, nor a question nobody answered. Each item is one line ("Q: ..." then "  reply: ..." lines for a question). On a sample of 80 uploads on 2026-12-02: 39 had comments, the uploader's
+    /// description named the actors in 12, and comments named them in about 4 more.
+    /// </summary>
+    public static List<string> CommentsNamingActors(IReadOnlyList<Comment> comments, int max = 20)
     {
-        var texts = new List<string>();
+        static string One(string t) { t = t.Replace('\n', ' ').Trim(); return t.Length > 300 ? t[..300] + "..." : t; }
+        var replies = comments.Where(c => c.Parent != "root").GroupBy(c => c.Parent).ToDictionary(g => g.Key, g => g.ToList());
+        var res = new List<string>(); var seen = new HashSet<string>();
+        foreach (var c in comments)
+        {
+            if (res.Count >= max) break;
+            if (string.IsNullOrWhiteSpace(c.Text)) continue;
+            if (NamesActor.IsMatch(c.Text)) { if (seen.Add(One(c.Text))) res.Add(One(c.Text)); continue; }
+            if (c.Parent == "root" && AsksName.IsMatch(c.Text) && replies.TryGetValue(c.Id, out var rs) && rs.Count > 0 && seen.Add("Q: " + One(c.Text)))
+                res.Add("Q: " + One(c.Text) + "\n" + string.Join("\n", rs.Take(6).Select(r => "  reply: " + One(r.Text))));
+        }
+        return res;
+    }
+    /// <summary>The same over plain texts (no replies known).</summary>
+    public static List<string> CommentsNamingActors(IEnumerable<string> texts, int max = 20) => CommentsNamingActors(texts.Select((t, i) => new Comment("c" + i, "root", t)).ToList(), max);
+
+    static async Task<List<Comment>> CommentsAsync(IJobSource src, CancellationToken ct)
+    {
+        var all = new List<Comment>(); var ids = new HashSet<string>();
         foreach (var f in await src.ListAsync("comments/", ct))
             if (f.EndsWith(".json") && await src.ReadAsync(f, ct) is { } b)
-                try { foreach (var c in (JsonNode.Parse(b)?["comments"] as JsonArray) ?? []) if ((string?)c?["text"] is { Length: > 0 } t) texts.Add(t); } catch (JsonException) { }
-        return texts;
+                try
+                {
+                    foreach (var c in (JsonNode.Parse(b)?["comments"] as JsonArray) ?? [])
+                        if ((string?)c?["text"] is { Length: > 0 } t) { var id = (string?)c!["id"] ?? ("c" + all.Count); if (ids.Add(id)) all.Add(new Comment(id, (string?)c["parent"] ?? "root", t)); }   // rounds repeat comments: once each
+                }
+                catch (JsonException) { }
+        return all;
     }
 
     static string Clock(double s) { int t = (int)Math.Max(0, s); return $"{t / 3600}:{t / 60 % 60:D2}:{t % 60:D2}"; }
@@ -54,7 +83,7 @@ public static class Entry
         try { d = await DescribeJob.GatherAsync(src, images, ct); }   // the same inputs describe uses; refuses an upload with no text or no duration
         finally { if (!withImages) try { Directory.Delete(images, true); } catch { } }
         var yt = video?["youtube"] as JsonObject;
-        var allComments = await CommentTextsAsync(src, ct); var naming = CommentsNamingActors(allComments);
+        var allComments = await CommentsAsync(src, ct); var naming = CommentsNamingActors(allComments);
         if (naming.Count > 0) File.WriteAllText(Path.Combine(outDir, "comments.txt"), string.Join("\n", naming) + "\n");
         string ytTitle = (string?)yt?["title"] ?? d.Title, channel = (string?)yt?["channel"] ?? "", ytDesc = (string?)yt?["description"] ?? d.Description;
         File.WriteAllText(Path.Combine(outDir, "text.zh.txt"), string.Join('\n', d.Cues.Select(c => $"[{Clock(c.Start)}] {c.Text.Replace('\n', ' ')}")) + "\n");
@@ -73,7 +102,7 @@ public static class Entry
             ["upload"] = src.JobId, ["youtubeTitle"] = ytTitle, ["channel"] = channel.Length > 0 ? channel : "(unknown)", ["youtubeDescription"] = string.IsNullOrWhiteSpace(ytDesc) ? "(none)" : ytDesc.Trim(),
             ["duration"] = $"{Clock(d.Duration)} ({d.Duration:0} s)", ["textFile"] = "text.zh.txt", ["textSource"] = d.TextSource, ["cueCount"] = d.Cues.Count.ToString(),
             ["credits"] = d.Credits.Count == 0 ? "none" : string.Join(" | ", d.Credits),
-            ["comments"] = naming.Count == 0 ? $"none ({allComments.Count} comment(s) stored, none names an actor)" : $"`comments.txt`, {naming.Count} of the {allComments.Count} stored comments (one per line)",
+            ["comments"] = naming.Count == 0 ? $"none ({allComments.Count} comment(s) stored, none names an actor)" : $"`comments.txt`, {naming.Count} item(s) from the {allComments.Count} stored comments (a comment naming an actor per line; a question for a name as \"Q:\" with its replies under it)",
         }));
         if (others.Count > 0) prompt.AppendLine("- The same drama was also uploaded as: " + string.Join("; ", others.Select(o => $"{o!["upload"]} \"{o["youtubeTitle"]}\""))).AppendLine();
         prompt.AppendLine(pf.Text("rules")).AppendLine();

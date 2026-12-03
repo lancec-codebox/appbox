@@ -61,13 +61,16 @@ public class EntryTests
     {
         Assert.Equal(["ML : Bo/Bai ChengJun 柏程俊 &   FL : You Yang 尤洋", "女主：黎晟萱", "FL - You Yang", "男主 —胡家豪"],
             Entry.CommentsNamingActors(["ML : Bo/Bai ChengJun 柏程俊 &   FL : You Yang 尤洋", "男女主角演員叫什麼名字", "请问男主叫什么名字，男主还有别的戏吗？", "男主帥❤女主美❤", "女主：黎晟萱", "主演是尤洋和胡家豪", "女主是谁？", "FL - You Yang", "男主 —胡家豪", "女主：？"]));   // a colon or a dash only (owner): "主演是..." does not count
+        // a question for a name that was answered: the question with its replies; an unanswered one is left out; second leads and villains count
+        var qa = Entry.CommentsNamingActors(new List<Entry.Comment> { new("q1", "root", "男主叫什么名字？"), new("r1", "q1", "李昱潼"), new("r2", "q1", "同求"), new("q2", "root", "女主是谁？"), new("v1", "root", "反派 - 陈婉婷演得好"), new("s1", "root", "2ML: Qing Chuan 清川") });
+        Assert.Equal(["Q: 男主叫什么名字？\n  reply: 李昱潼\n  reply: 同求", "反派 - 陈婉婷演得好", "2ML: Qing Chuan 清川"], qa);
         var job = Job(); Directory.CreateDirectory(Path.Combine(job, "comments"));
         File.WriteAllText(Path.Combine(job, "comments", "20261129T121101Z.json"), """{"v":1,"count":3,"comments":[{"text":"男主帥❤女主美❤"},{"text":"ML: Hu Jia Hao / 胡家豪  FL: Li Sheng Xuan / 黎晟萱"},{"text":"女主叫什么名字"}]}""");
         var outDir = Path.Combine(Directory.CreateTempSubdirectory("entryout").FullName, "c");
         var m = await Entry.ExportAsync(new LocalJob(job, "up1"), null, outDir, default);
         Assert.Equal((3, 1), ((int)m["comments"]!, (int)m["commentsNamingActors"]!));
         Assert.Equal(["ML: Hu Jia Hao / 胡家豪  FL: Li Sheng Xuan / 黎晟萱"], File.ReadAllLines(Path.Combine(outDir, "comments.txt")));
-        Assert.Contains("`comments.txt`, 1 of the 3 stored comments", File.ReadAllText(Path.Combine(outDir, "prompt.md")));
+        Assert.Contains("`comments.txt`, 1 item(s) from the 3 stored comments", File.ReadAllText(Path.Combine(outDir, "prompt.md")));
         var none = await Entry.ExportAsync(new LocalJob(Job(), "up2"), null, outDir + "2", default);
         Assert.False(File.Exists(Path.Combine(outDir + "2", "comments.txt"))); Assert.Contains("none (0 comment(s) stored", File.ReadAllText(Path.Combine(outDir + "2", "prompt.md")));
     }
