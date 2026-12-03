@@ -152,12 +152,15 @@ public static class SiteCommands
         if (a.Positional.FirstOrDefault() == "summary")
         {
             var sd = a.Get("export") ?? throw new ArgumentException("describe summary --export <folder>   (after describe story-check)");
-            var (pf, df) = Summary.BuildPrompts(sd); Console.WriteLine($"describe summary: {pf} ({new FileInfo(pf).Length / 1024} KB), {df} ({new FileInfo(df).Length / 1024} KB)"); return 0;
+            var (pf, df) = Summary.BuildPrompts(sd, 1.0 / 3, a.Get("soft") is { } sw ? int.Parse(sw) : Summary.SoftWords); Console.WriteLine($"describe summary: {pf} ({new FileInfo(pf).Length / 1024} KB), {df} ({new FileInfo(df).Length / 1024} KB)"); return 0;
         }
         if (a.Positional.FirstOrDefault() == "summary-check")
         {
             var sd = a.Get("export") ?? throw new ArgumentException("describe summary-check --export <folder> [--plot <reply>] [--desc <reply>]");
-            var sr = Summary.Check(File.ReadAllText(a.Get("plot") ?? Path.Combine(sd, Summary.Folder, "plot.reply.txt")), File.ReadAllText(a.Get("desc") ?? Path.Combine(sd, Summary.Folder, "description.reply.txt")));
+            int soft = a.Get("soft") is { } sw2 ? int.Parse(sw2) : Summary.SoftWords, hard = a.Get("hard") is { } hw ? int.Parse(hw) : Summary.HardWords;
+            var sr = Summary.Check(File.ReadAllText(a.Get("plot") ?? Path.Combine(sd, Summary.Folder, "plot.reply.txt")), File.ReadAllText(a.Get("desc") ?? Path.Combine(sd, Summary.Folder, "description.reply.txt")), soft, hard);
+            if (sr.Errors.Count == 0 && (bool?)sr.Checked["stats"]?["needsShortening"] == true)   // over the hard limit: the outline goes back to be shortened (owner)
+                File.WriteAllText(Path.Combine(sd, Summary.Folder, "plot.shorten.prompt.md"), Summary.ShortenPrompt((string)sr.Checked["plotOutline"]!["en"]!, soft, hard));
             foreach (var e in sr.Errors) Console.WriteLine("ERROR: " + e);
             if (sr.Errors.Count > 0) return 1;
             File.WriteAllText(Path.Combine(sd, Summary.Folder, "checked.json"), sr.Checked.ToJsonString(Roster.Pretty)); File.WriteAllText(Path.Combine(sd, Summary.Folder, "entry.txt"), sr.Readable);

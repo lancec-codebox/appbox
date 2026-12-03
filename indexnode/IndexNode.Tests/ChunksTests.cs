@@ -107,7 +107,12 @@ public class ChunksTests
         Assert.Contains("agrees to the 99 conditions", desc); Assert.DoesNotContain("they marry", desc);
         Assert.Contains("The twist", desc);   // a claim counts by its first time (0:01:00 is in the opening)
         var r = Summary.Check("""{"plotOutline":{"en":"Too short."}}""", """{"description":{"en":"One. Two."},"title":{"en":"A Villainess Rewrites Her Fate","zh":"恶毒女配改写命运"},"officialName":{"zh":"黑千金","en":"The Dark Heiress"}}""");
-        Assert.Empty(r.Errors); Assert.Contains(r.Notes, n => n.Contains("words (300 to 900)"));
+        Assert.Empty(r.Errors); Assert.Contains(r.Notes, n => n.Contains("words (at least 300)"));
+        Assert.Contains("300 to 700 words", plot);   // the soft limit is what the prompt asks for
+        var longPlot = string.Join(" ", Enumerable.Repeat("word", 1103));
+        var lr = Summary.Check("{\"plotOutline\":{\"en\":\"" + longPlot + "\"}}", """{"description":{"en":"One. Two."},"title":{"en":"T","zh":"标题"}}""");
+        Assert.True((bool)lr.Checked["stats"]!["needsShortening"]!); Assert.Contains(lr.Notes, n => n.Contains("over the hard limit 1000"));
+        Assert.Contains("has 1103 words; the most it may have is 1000. Shorten it by about 37%, to about 700 words", Summary.ShortenPrompt(longPlot));
         Assert.Equal("黑千金", (string)r.Checked["officialName"]!["zh"]!); Assert.Contains("A Villainess Rewrites Her Fate", r.Readable);
     }
 

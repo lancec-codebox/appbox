@@ -21,7 +21,10 @@ public static class Summary
         ((JsonArray?)Json(Path.Combine(dir, Story.Folder, "checked.json"))["claims"] ?? []).OfType<JsonObject>()
             .Select(c => { var ts = ((JsonArray?)c["times"] ?? []).Select(x => (string)x!).ToList(); return ((string)c["claim"]!, ts.Count == 0 ? double.MaxValue : ts.Min(Secs), string.Join(", ", ts)); }).ToList();
 
-    public static (string Plot, string Description) BuildPrompts(string dir, double openingShare = 1.0 / 3)
+    /// <summary>The plot outline's limits (owner: a soft limit the prompt gives, a hard limit past which the outline goes back to be shortened).</summary>
+    public const int SoftWords = 700, HardWords = 1000;
+
+    public static (string Plot, string Description) BuildPrompts(string dir, double openingShare = 1.0 / 3, int soft = SoftWords)
     {
         var roster = Json(Path.Combine(dir, Roster.CheckedFile)); var manifest = Json(Path.Combine(dir, "manifest.json"));
         var duration = (double?)manifest["durationSeconds"] ?? 0;
@@ -30,7 +33,7 @@ public static class Summary
         var pf = PromptFile.Load("summary");
         string Head() => pf.Text("intro").TrimEnd() + "\n\n" + pf.Fill("characters", ("premise", (string?)roster["premise"]?["en"] ?? ""), ("characters", Chunks.RosterLines(roster))).TrimEnd() + "\n\n";
         string List(List<(string Text, double At, string Times)> cs) => string.Join("\n", cs.Select(c => $"- [{c.Times}] {c.Text}"));
-        var plot = Head() + pf.Fill("claims", ("which", "What happens"), ("count", claims.Count.ToString()), ("claims", List(claims))).TrimEnd() + "\n\n" + pf.Text("plotRules").TrimEnd() + "\n\n" + pf.Text("plotAnswer").TrimEnd() + "\n";
+        var plot = Head() + pf.Fill("claims", ("which", "What happens"), ("count", claims.Count.ToString()), ("claims", List(claims))).TrimEnd() + "\n\n" + pf.Fill("plotRules", ("soft", soft.ToString())).TrimEnd() + "\n\n" + pf.Text("plotAnswer").TrimEnd() + "\n";
         var yt = manifest["youtube"];
         var youtube = $"\n  title: {(string?)yt?["title"]}\n  description: {((string?)yt?["description"] ?? "(none)").Replace("\n", "\n  ")}";
         var desc = Head() + pf.Fill("claims", ("which", $"What happens in the opening (the first {Math.Round(openingShare * 100)}% of the drama, up to {TimeSpan.FromSeconds(cut):h\\:mm\\:ss})"), ("count", opening.Count.ToString()), ("claims", List(opening))).TrimEnd()
@@ -44,7 +47,16 @@ public static class Summary
     static bool HasHan(string? s) => s != null && s.Any(c => c >= '㐀' && c <= '鿿');
 
     /// <summary>Checks the two answers: lengths, no Chinese in English fields, Chinese in title.zh; returns the entry's text fields and a readable page.</summary>
-    public static Chunks.Result Check(string plotReply, string descReply)
+    public static int Words(string text) => Regex.Matches(text, @"\b[\w'’-]+\b").Count;
+
+    /// <summary>The prompt that sends an outline over the hard limit back: shorten by the percentage that brings it to about the soft limit.</summary>
+    public static string ShortenPrompt(string plot, int soft = SoftWords, int hard = HardWords)
+    {
+        int words = Words(plot); int percent = (int)Math.Round((1 - (double)soft / Math.Max(1, words)) * 100);
+        return PromptFile.Load("summary").Fill("shorten", ("words", words.ToString()), ("hard", hard.ToString()), ("percent", Math.Max(5, percent).ToString()), ("target", soft.ToString()), ("plot", plot)).TrimEnd() + "\n";
+    }
+
+    public static Chunks.Result Check(string plotReply, string descReply, int soft = SoftWords, int hard = HardWords)
     {
         var errors = new List<string>(); var notes = new List<string>();
         var p = Roster.ParseReply(plotReply); var d = Roster.ParseReply(descReply);
@@ -54,8 +66,8 @@ public static class Summary
         string plot = ((string?)p!["plotOutline"]?["en"] ?? "").Trim(), desc = ((string?)d!["description"]?["en"] ?? "").Trim();
         string ten = ((string?)d["title"]?["en"] ?? "").Trim(), tzh = ((string?)d["title"]?["zh"] ?? "").Trim();
         var off = d["officialName"] as JsonObject; string? ozh = ((string?)off?["zh"])?.Trim(), oen = ((string?)off?["en"])?.Trim();
-        int words = Regex.Matches(plot, @"\b[\w'’-]+\b").Count, sentences = Regex.Matches(desc, @"[.!?](\s|$)").Count;
-        if (plot.Length == 0) errors.Add("plotOutline.en is empty"); else if (words < 300 || words > 900) notes.Add($"plotOutline: {words} words (300 to 900)");
+        int words = Words(plot), sentences = Regex.Matches(desc, @"[.!?](\s|$)").Count;
+        if (plot.Length == 0) errors.Add("plotOutline.en is empty"); else if (words > hard) notes.Add($"plotOutline: {words} words, over the hard limit {hard}: shorten it (summary/plot.shorten.prompt.md)"); else if (words < 300) notes.Add($"plotOutline: {words} words (at least 300)");
         if (desc.Length == 0) errors.Add("description.en is empty"); else if (sentences < 2 || sentences > 4) notes.Add($"description: {sentences} sentences (2 to 4)");
         if (ten.Length == 0) errors.Add("title.en is empty"); else if (ten.Length > 80) notes.Add($"title.en: {ten.Length} characters (about 70 at most)");
         if (tzh.Length > 0 && !HasHan(tzh)) notes.Add("title.zh has no Chinese");
@@ -64,7 +76,7 @@ public static class Summary
         var res = new JsonObject
         {
             ["v"] = 1, ["title"] = new JsonObject { ["en"] = ten, ["zh"] = tzh }, ["officialName"] = ozh is { Length: > 0 } ? new JsonObject { ["zh"] = ozh, ["en"] = oen } : null,
-            ["description"] = new JsonObject { ["en"] = desc }, ["plotOutline"] = new JsonObject { ["en"] = plot }, ["stats"] = new JsonObject { ["plotWords"] = words, ["descriptionSentences"] = sentences },
+            ["description"] = new JsonObject { ["en"] = desc }, ["plotOutline"] = new JsonObject { ["en"] = plot }, ["stats"] = new JsonObject { ["plotWords"] = words, ["softWords"] = soft, ["hardWords"] = hard, ["needsShortening"] = words > hard, ["descriptionSentences"] = sentences },
         };
         var page = $"{ten}\n{tzh}\n" + (ozh is { Length: > 0 } ? $"Official name: {ozh} ({oen})\n" : "") + $"\n{desc}\n\nPlot outline ({words} words):\n\n{plot}\n";
         return new Chunks.Result(res, errors, notes, page);
