@@ -85,7 +85,7 @@ public static class Entry
         var yt = video?["youtube"] as JsonObject;
         // the uploader's own subtitle tracks (download: subs/<lang>.vtt; ".auto" are YouTube's machine captions, left out): the whole track as text for each
         var subs = new List<string>();
-        foreach (var f in (await src.ListAsync("subs/", ct)).Where(f => f.EndsWith(".vtt") && !f.EndsWith(".auto.vtt")).OrderBy(f => f, StringComparer.Ordinal))
+        foreach (var f in (await src.ListAsync("subs/", ct)).Where(f => f.EndsWith(".vtt") && !f.EndsWith(".auto.vtt") && f.Count(ch => ch == '/') == 1).Distinct(StringComparer.Ordinal).OrderBy(f => f, StringComparer.Ordinal))   // directly under subs/: subs/ai/ is our own translation, never the uploader's
             if (await src.ReadAsync(f, ct) is { } sb && DescribeJob.TextCues(sb) is { Count: > 0 } sc)
             {
                 var lang = Path.GetFileNameWithoutExtension(f); var name = $"subs.{lang}.txt";
