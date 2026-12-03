@@ -219,7 +219,7 @@ public static class Chunks
                 ["resolved"] = tb != null || (total >= 2 && share >= MinShare), ["tieBreak"] = tb?.DeepClone(),
                 ["all"] = new JsonObject(ranked.Select(kv => KeyValuePair.Create(kv.Key, (JsonNode?)new JsonObject { ["votes"] = kv.Value.W, ["pieces"] = new JsonArray(kv.Value.Pieces.Select(x => (JsonNode?)x).ToArray()) }))),
             });
-            sb.AppendLine($"  face {face,-3} ({screen[face],4} samples): " + (total == 0 ? "never paired" : string.Join("; ", ranked.Select(kv => $"{kv.Key} {(names.TryGetValue(kv.Key, out var nm) ? nm : "?")} {kv.Value.W} (pieces {string.Join(",", kv.Value.Pieces)})"))) + (tb != null ? $"  => {tb["c"]} {(names.TryGetValue((string)tb["c"]!, out var tn) ? tn : "?")} (tie-break, {tb["sure"]})" : total > 0 ? $"  => {win.Key} {share:P0}" + (total >= 2 && share >= MinShare ? "" : "  UNRESOLVED") : ""));
+            sb.AppendLine($"  face {face,-3} ({screen[face],4} samples): " + (total == 0 ? "never paired" : string.Join("; ", ranked.Select(kv => $"{kv.Key} {(names.TryGetValue(kv.Key, out var nm) ? nm : "?")} {kv.Value.W} (pieces {string.Join(",", kv.Value.Pieces)})"))) + (tb != null ? $"  => {tb["c"]} {(names.TryGetValue((string)tb["c"]!, out var tn) ? tn : "?")} (tie-break, {tb["sure"]})" : total > 0 ? $"  => {win.Key} {Math.Round(share * 100):0}%" + (total >= 2 && share >= MinShare ? "" : "  UNRESOLVED") : ""));
         }
         var claims = new JsonArray(pieces.SelectMany(pc => ((JsonArray)pc["claims"]!).OfType<JsonObject>().Select(c => (Piece: (int)pc["piece"]!, C: c))).OrderBy(x => (double?)x.C["at"] ?? 0)
             .Select(x => (JsonNode?)new JsonObject { ["piece"] = x.Piece, ["claim"] = (string)x.C["claim"]!, ["times"] = x.C["times"]!.DeepClone() }).ToArray());
