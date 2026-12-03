@@ -341,7 +341,7 @@ public static class Chunks
                 var small = Path.Combine(outDir, $"sheet_{face}.jpg");
                 using (var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(ffmpeg, ["-hide_banner", "-loglevel", "error", "-y", "-i", sheet, "-vf", $"scale={imageWidth}:-2", "-q:v", "5", small]) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true })!)
                 { var err = p.StandardError.ReadToEnd(); p.WaitForExit(); if (p.ExitCode != 0) throw new InvalidOperationException("ffmpeg: " + err.Trim()); }
-                Flush(); blocks.Add(new JsonObject { ["type"] = "image", ["path"] = $"faces/sheet_{face}.jpg" }); md.AppendLine($"[image faces/sheet_{face}.jpg]");
+                Flush(); blocks.Add(new JsonObject { ["type"] = "image", ["path"] = $"sheet_{face}.jpg" });   // relative to prompt.json md.AppendLine($"[image faces/sheet_{face}.jpg]");
             }
             var at = faces.Where(f => f.Clusters.Contains(face)).Select(f => f.T).ToList();
             var pick = at.Count <= scenes ? at : Enumerable.Range(0, scenes).Select(i => at[(int)Math.Round(i * (at.Count - 1) / (double)(scenes - 1))]).Distinct().ToList();
