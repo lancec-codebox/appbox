@@ -23,6 +23,9 @@ public class EntryTests
     {
         var job = Job(); var outDir = Path.Combine(Directory.CreateTempSubdirectory("entryout").FullName, "x");
         var video = new JsonObject { ["youtube"] = new JsonObject { ["title"] = "【全集】穿书女配 #短剧", ["channel"] = "玻璃糖劇場", ["description"] = "🎬 劇名：黑千金" }, ["grouping"] = new JsonObject { ["proposal"] = new JsonObject { ["joinUpload"] = "otherUpload1" } } };
+        Directory.CreateDirectory(Path.Combine(job, "subs"));
+        File.WriteAllText(Path.Combine(job, "subs", "en.vtt"), "WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nBoss, Chloe's date is here\n");
+        File.WriteAllText(Path.Combine(job, "subs", "en.auto.vtt"), "WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nmachine words\n");
         var m = await Entry.ExportAsync(new LocalJob(job, "up1"), video, outDir, default, u => Task.FromResult<string?>(u == "otherUpload1" ? "Another title" : null));
         Assert.Equal(("up1", 2, "entry-3"), ((string)m["upload"]!, (int)m["cues"]!, (string)m["promptVersion"]!));
         Assert.Equal(["[0:00:01] 老大，相亲对象到了", "[1:02:03] 我不嫁"], File.ReadAllLines(Path.Combine(outDir, "text.zh.txt")));
@@ -31,6 +34,8 @@ public class EntryTests
         Assert.Equal(["images/thumb.jpg", "images/sheet_3.jpg"], ((JsonArray)withPics["images"]!).Select(x => (string)x!)); Assert.True(File.Exists(Path.Combine(outDir + "b", "images", "sheet_3.jpg")));
         Assert.DoesNotContain("sheet_3", File.ReadAllText(Path.Combine(outDir + "b", "prompt.md")));
         var prompt = File.ReadAllText(Path.Combine(outDir, "prompt.md"));
+        Assert.Equal(["[0:00:01] Boss, Chloe's date is here"], File.ReadAllLines(Path.Combine(outDir, "subs.en.txt"))); Assert.False(File.Exists(Path.Combine(outDir, "subs.en.auto.txt")));   // the uploader's track, not YouTube's machine captions
+        Assert.Contains("`subs.en.txt` (en, 1 lines)", File.ReadAllText(Path.Combine(outDir, "prompt.md")));
         Assert.Contains("玻璃糖劇場", prompt); Assert.Contains("text.zh.txt", prompt); Assert.Contains("otherUpload1 \"Another title\"", prompt); Assert.Contains("answer.json", prompt); Assert.DoesNotContain("{upload}", prompt);
         var ex = JsonNode.Parse(File.ReadAllText(Path.Combine(outDir, "answer.example.json")))!;
         Assert.Equal((1, "up1"), ((int)ex["v"]!, (string)ex["upload"]!)); Assert.Null(ex["cast"]![0]!["cluster"]);

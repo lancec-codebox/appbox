@@ -83,6 +83,15 @@ public static class Entry
         try { d = await DescribeJob.GatherAsync(src, images, ct); }   // the same inputs describe uses; refuses an upload with no text or no duration
         finally { if (!withImages) try { Directory.Delete(images, true); } catch { } }
         var yt = video?["youtube"] as JsonObject;
+        // the uploader's own subtitle tracks (download: subs/<lang>.vtt; ".auto" are YouTube's machine captions, left out): the whole track as text for each
+        var subs = new List<string>();
+        foreach (var f in (await src.ListAsync("subs/", ct)).Where(f => f.EndsWith(".vtt") && !f.EndsWith(".auto.vtt")).OrderBy(f => f, StringComparer.Ordinal))
+            if (await src.ReadAsync(f, ct) is { } sb && DescribeJob.TextCues(sb) is { Count: > 0 } sc)
+            {
+                var lang = Path.GetFileNameWithoutExtension(f); var name = $"subs.{lang}.txt";
+                File.WriteAllText(Path.Combine(outDir, name), string.Join('\n', sc.Select(c => $"[{Clock(c.Start)}] {c.Text.Replace('\n', ' ')}")) + "\n");
+                subs.Add($"`{name}` ({lang}, {sc.Count} lines)");
+            }
         var allComments = await CommentsAsync(src, ct); var naming = CommentsNamingActors(allComments);
         if (naming.Count > 0) File.WriteAllText(Path.Combine(outDir, "comments.txt"), string.Join("\n", naming) + "\n");
         string ytTitle = (string?)yt?["title"] ?? d.Title, channel = (string?)yt?["channel"] ?? "", ytDesc = (string?)yt?["description"] ?? d.Description;
@@ -102,6 +111,7 @@ public static class Entry
             ["upload"] = src.JobId, ["youtubeTitle"] = ytTitle, ["channel"] = channel.Length > 0 ? channel : "(unknown)", ["youtubeDescription"] = string.IsNullOrWhiteSpace(ytDesc) ? "(none)" : ytDesc.Trim(),
             ["duration"] = $"{Clock(d.Duration)} ({d.Duration:0} s)", ["textFile"] = "text.zh.txt", ["textSource"] = d.TextSource, ["cueCount"] = d.Cues.Count.ToString(),
             ["credits"] = d.Credits.Count == 0 ? "none" : string.Join(" | ", d.Credits),
+            ["subs"] = subs.Count == 0 ? "none" : string.Join(", ", subs),
             ["comments"] = naming.Count == 0 ? $"none ({allComments.Count} comment(s) stored, none names an actor)" : $"`comments.txt`, {naming.Count} item(s) from the {allComments.Count} stored comments (a comment naming an actor per line; a question for a name as \"Q:\" with its replies under it)",
         }));
         if (others.Count > 0) prompt.AppendLine("- The same drama was also uploaded as: " + string.Join("; ", others.Select(o => $"{o!["upload"]} \"{o["youtubeTitle"]}\""))).AppendLine();
@@ -113,7 +123,7 @@ public static class Entry
             ["v"] = V, ["upload"] = src.JobId, ["source"] = "", ["facts"] = new JsonArray(new JsonObject { ["claim"] = "", ["times"] = new JsonArray("0:00:00") }),
             ["title"] = new JsonObject { ["en"] = "", ["zh"] = "" }, ["officialName"] = new JsonObject { ["zh"] = "", ["en"] = "" },
             ["description"] = new JsonObject { ["en"] = "" }, ["plotOutline"] = new JsonObject { ["en"] = "" },
-            ["cast"] = new JsonArray(new JsonObject { ["role"] = "female lead", ["cluster"] = null, ["character"] = new JsonObject { ["en"] = "", ["zh"] = "" }, ["actor"] = null, ["who"] = "" }),
+            ["cast"] = new JsonArray(new JsonObject { ["role"] = "female lead", ["cluster"] = null, ["character"] = new JsonObject { ["en"] = "", ["zh"] = "", ["alt"] = new JsonArray() }, ["actor"] = null, ["who"] = "" }),
             ["cues"] = null,
         };
         File.WriteAllText(Path.Combine(outDir, "answer.example.json"), example.ToJsonString(Pretty));
@@ -121,7 +131,7 @@ public static class Entry
         {
             ["v"] = V, ["kind"] = "entry-export", ["upload"] = src.JobId, ["promptVersion"] = pf.Version, ["at"] = Protocol.NowUtc(),
             ["youtube"] = new JsonObject { ["title"] = ytTitle, ["channel"] = channel, ["url"] = (string?)yt?["url"] ?? $"https://www.youtube.com/watch?v={src.JobId}", ["uploadDate"] = (string?)yt?["uploadDate"], ["description"] = ytDesc },
-            ["otherUploads"] = others, ["durationSeconds"] = Math.Round(d.Duration, 1), ["textSource"] = d.TextSource, ["cues"] = d.Cues.Count, ["textChars"] = d.Cues.Sum(c => c.Text.Length), ["comments"] = allComments.Count, ["commentsNamingActors"] = naming.Count,
+            ["otherUploads"] = others, ["durationSeconds"] = Math.Round(d.Duration, 1), ["textSource"] = d.TextSource, ["cues"] = d.Cues.Count, ["textChars"] = d.Cues.Sum(c => c.Text.Length), ["comments"] = allComments.Count, ["commentsNamingActors"] = naming.Count, ["subs"] = new JsonArray(subs.Select(x => (JsonNode?)JsonValue.Create(x)).ToArray()),
             ["credits"] = new JsonArray(d.Credits.Select(c => (JsonNode?)JsonValue.Create(c)).ToArray()),
             ["clusters"] = new JsonArray(d.Clusters.Select(c => (JsonNode?)new JsonObject { ["id"] = c.Id, ["screenSeconds"] = Math.Round(c.ScreenSeconds, 1), ["first"] = Math.Round(c.FirstSeen, 1), ["masked"] = c.Masked, ["sheet"] = withImages && d.Sheets.ContainsKey(c.Id) ? $"images/sheet_{c.Id}.jpg" : null }).ToArray()),
             ["images"] = new JsonArray(pics.Select(p => (JsonNode?)JsonValue.Create(p)).ToArray()),
@@ -160,7 +170,7 @@ public static class Entry
                 var ce = S(l["character"]?["en"]); if (string.IsNullOrEmpty(ce)) bad.Add($"cast[{i}].character.en is empty");
                 var speaks = new JsonArray();
                 if (l["speaks"] is JsonArray sa) foreach (var x in sa) { if (SpeakerFaces.Seconds(x) is { } sec) speaks.Add(Math.Round(sec, 1)); else bad.Add($"cast[{i}].speaks has \"{x}\": not a time"); }
-                leads.Add(new JsonObject { ["role"] = role, ["cluster"] = cl, ["character"] = new JsonObject { ["en"] = ce, ["zh"] = S(l["character"]?["zh"]) }, ["actor"] = S(l["actor"]), ["who"] = S(l["who"]), ["speaks"] = speaks });
+                leads.Add(new JsonObject { ["role"] = role, ["cluster"] = cl, ["character"] = new JsonObject { ["en"] = ce, ["zh"] = S(l["character"]?["zh"]), ["alt"] = new JsonArray(((l["character"]?["alt"] as JsonArray) ?? []).Select(S).Where(x => !string.IsNullOrEmpty(x)).Distinct().Select(x => (JsonNode?)JsonValue.Create(x)).ToArray()) }, ["actor"] = S(l["actor"]), ["who"] = S(l["who"]), ["speaks"] = speaks });
             }
         else bad.Add("cast is missing");
         if (!leads.Any(l => (string?)l!["role"] is "female lead" or "male lead")) bad.Add("cast has no female lead and no male lead");
