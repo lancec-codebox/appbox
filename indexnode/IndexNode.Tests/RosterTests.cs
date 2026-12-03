@@ -15,10 +15,13 @@ public class RosterTests
         Directory.CreateDirectory(Path.Combine(d, "ocr"));
         File.WriteAllText(Path.Combine(d, "ocr", "subs.zh.vtt"), "WEBVTT\n\n00:00:01.000 --> 00:00:03.000\n楚小姐，傅总到了\n");   // one burned-in line; the rest is heard
         Directory.CreateDirectory(Path.Combine(d, "subs"));
+        Directory.CreateDirectory(Path.Combine(d, "cast"));
+        File.WriteAllText(Path.Combine(d, "cast", "clusters.json"), """{"clusters":[{"id":3,"main":true,"screenSeconds":10,"first":1},{"id":7,"main":true,"screenSeconds":5,"first":5}]}""");
+        File.WriteAllText(Path.Combine(d, "cast", "faces.json"), """{"faces":[{"t":2,"cluster":3},{"t":6,"cluster":7},{"t":6,"cluster":3}]}""");
         File.WriteAllText(Path.Combine(d, "subs", "zh-Hant.vtt"), "WEBVTT\n\n00:00:05.000 --> 00:00:07.000\nChloe, don't go, I am begging you to stay here\n\n00:00:30.000 --> 00:00:31.000\nThe car is here, Chloe\n");   // an English track the uploader labelled zh-Hant (8FIX2oCdyEY)
         var outDir = Path.Combine(Directory.CreateTempSubdirectory("rosterout").FullName, "r");
         var m = await Entry.ExportAsync(new LocalJob(d, "up1"), null, outDir, default, step: "roster", hide: hide);
-        Assert.Equal(("roster-export", "roster-6", "roster.json"), ((string)m["kind"]!, (string)m["promptVersion"]!, (string)m["answerFile"]!));
+        Assert.Equal(("roster-export", "roster-7", "roster.json"), ((string)m["kind"]!, (string)m["promptVersion"]!, (string)m["answerFile"]!));
         return outDir;
     }
 
@@ -36,6 +39,8 @@ public class RosterTests
         var prompt = File.ReadAllText(Path.Combine(dir, Roster.PromptFileName));
         Assert.Contains("[0:00:05] ~若雪，你别走 | Chloe, don't go, I am begging you to stay here", prompt);   // heard, not read: marked
         Assert.Contains("a line that starts with ~ is from speech recognition", prompt);
+        Assert.Contains("[0:00:02] (faces 3)", prompt); Assert.Contains("[0:00:06] (faces 3, 7)", prompt); Assert.Contains("Who is who: the faces", prompt);   // roster-7: the faces in the full text
+        Assert.True(prompt.IndexOf("[0:00:06] (faces 3, 7)") < prompt.IndexOf("[0:00:30]"));
         Assert.Equal(["[0:00:01] 楚小姐，傅总到了", "[0:00:05] 若雪，你别走", "[0:01:00] 傅凌声，我不嫁"], File.ReadAllLines(Path.Combine(dir, "asr.zh.txt")));   // the whole transcript, its own file
         Assert.Contains("[0:00:01] 楚小姐，傅总到了 | -", prompt);
         Assert.Contains("[0:00:30] - | The car is here, Chloe", prompt);   // an uploader line beside none of ours gets its own row, in time order
@@ -74,6 +79,20 @@ public class RosterTests
         var c1 = r.Roster["characters"]![0]!["named"]!;
         Assert.Equal((1, 1, 2), ((int)c1["textLines"]!, (int)c1["titleLines"]!, (int)c1["uploaderEnLines"]!));   // the name 若雪, the title 楚小姐 apart; Chloe in two English lines
         Assert.Contains("Chu Ruoxue (alt Chloe) aka 若雪 titles 楚小姐 | named in 1 lines, titles in 1, alt in 2 English lines", Roster.Table(r.Roster));
+    }
+
+    [Fact]
+    public async Task Face_pairings_are_checked_against_the_faces_seen_and_the_roster()
+    {
+        var dir = await Export();
+        var a = Answer();
+        a["faces"] = JsonNode.Parse("""[{"face":3,"c":"c1","times":["0:00:01"],"sure":"high"},{"face":7,"c":"c9","times":["0:00:05"]},{"face":8,"c":"c2","times":[]},{"face":3,"c":"c2"}]""");
+        var r = Roster.Check(a, dir);
+        Assert.Empty(r.Errors);
+        var f = ((JsonArray)r.Roster["faces"]!).OfType<JsonObject>().ToList();
+        Assert.Equal([(3, "c1", "high", 2), (7, "?", "low", 1)], f.Select(x => ((int)x["face"]!, (string)x["c"]!, (string)x["sure"]!, (int)x["seen"]!)));
+        Assert.Contains(r.Notes, n => n.Contains("face 8: never seen")); Assert.Contains(r.Notes, n => n.Contains("face 3: paired twice")); Assert.Contains(r.Notes, n => n.Contains("\"c9\" is not a character"));
+        Assert.Contains("face 3   -> c1  Chu Ruoxue", Roster.Table(r.Roster));
     }
 
     [Fact]

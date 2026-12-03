@@ -176,7 +176,7 @@ public static class Entry
                 ["textSource"] = ocrCues.Count > 0 ? "burned-in subtitles read by OCR; a line that starts with ~ is from speech recognition, where no subtitle was on screen" : "speech recognition only (no subtitles were on screen), so names may be misheard",
                 ["comments"] = naming.Count == 0 ? "none" : "\n" + string.Join("\n", naming.Select(n => "  " + n.Replace("\n", "\n  "))),
             };
-            File.WriteAllText(Path.Combine(outDir, Roster.PromptFileName), Roster.FullPrompt(pf, inputs, d.Cues, tracks, src.JobId, ocrCues.Count == 0 ? null : d.Cues.Select(c => !ocrCues.Any(o => Math.Min(o.End, c.End) - Math.Max(o.Start, c.Start) > 0.1)).ToArray()));
+            File.WriteAllText(Path.Combine(outDir, Roster.PromptFileName), Roster.FullPrompt(pf, inputs, d.Cues, tracks, src.JobId, ocrCues.Count == 0 ? null : d.Cues.Select(c => !ocrCues.Any(o => Math.Min(o.End, c.End) - Math.Max(o.Start, c.Start) > 0.1)).ToArray(), Chunks.FacesAt(outDir)));
         }
         else
         {

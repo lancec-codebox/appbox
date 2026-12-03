@@ -31,6 +31,7 @@ public static class Roster
         ["v"] = Entry.V, ["upload"] = upload, ["source"] = "",
         ["premise"] = new JsonObject { ["en"] = "", ["times"] = new JsonArray("0:00:00") },
         ["characters"] = new JsonArray(new JsonObject { ["id"] = "c1", ["zh"] = "", ["en"] = "", ["alt"] = new JsonArray(), ["aliases"] = new JsonArray(new JsonObject { ["zh"] = "", ["kind"] = "name" }), ["who"] = "", ["times"] = new JsonArray("0:00:00") }),
+        ["faces"] = new JsonArray(new JsonObject { ["face"] = 0, ["c"] = "c1", ["times"] = new JsonArray("0:00:00"), ["sure"] = "high" }),
     };
 
     static string Clock(double s) { int t = (int)Math.Max(0, s); return $"{t / 3600}:{t / 60 % 60:D2}:{t % 60:D2}"; }
@@ -41,7 +42,8 @@ public static class Roster
     /// Columns: our Chinese, then one per uploader track. A track that is shifted (designs: misaligned subtitles) pairs wrongly here; the roster only needs the names, and the chunk step aligns first.
     /// </summary>
     /// <param name="heard">Per line of ours: true when it came from speech recognition (marked "~"); null when all of them did (nothing to tell apart).</param>
-    public static List<string> Rows(IReadOnlyList<ShapeCue> ours, IReadOnlyList<(string Lang, IReadOnlyList<ShapeCue> Cues)> tracks, bool[]? heard = null)
+    /// <param name="faces">The sampled moments with faces (roster-7): each becomes its own row `[h:mm:ss] (faces 3, 9)` in time order.</param>
+    public static List<string> Rows(IReadOnlyList<ShapeCue> ours, IReadOnlyList<(string Lang, IReadOnlyList<ShapeCue> Cues)> tracks, bool[]? heard = null, IReadOnlyList<(double T, List<int> Clusters)>? faces = null)
     {
         var rows = new List<(double T, int Order, string[] Cols)>(); var n = 1 + tracks.Count; int order = 0;
         // each uploader line goes beside the one of our lines its middle falls inside, else the nearest within 0.5 s (8FIX2oCdyEY: two English lines landed on one line when matched the other way round)
@@ -65,7 +67,9 @@ public static class Roster
             rows.Add((ours[i].Start, order++, cols));
         }
         foreach (var (t, k, text) in alone) { var cols = new string[n]; cols[k + 1] = text; rows.Add((t, order++, cols)); }
-        return rows.OrderBy(r => r.T).ThenBy(r => r.Order).Select(r => $"[{Clock(r.T)}] " + string.Join(" | ", r.Cols.Select(x => string.IsNullOrEmpty(x) ? "-" : x))).ToList();
+        var lines = rows.Select(r => (r.T, r.Order, Line: $"[{Clock(r.T)}] " + string.Join(" | ", r.Cols.Select(x => string.IsNullOrEmpty(x) ? "-" : x)))).ToList();
+        foreach (var f in faces ?? []) lines.Add((f.T, -1, $"[{Clock(f.T)}] (faces {string.Join(", ", f.Clusters)})"));
+        return lines.OrderBy(r => r.T).ThenBy(r => r.Item2).Select(r => r.Line).ToList();
     }
 
     const string Surnames = "王李张刘陈杨黄赵吴周徐孙马朱胡郭何高林罗郑梁谢宋唐许韩冯邓曹彭曾肖田董袁潘于蒋蔡余杜叶程苏魏吕丁任沈姚卢姜崔钟谭陆汪范金石廖贾夏韦付方白邹孟熊秦邱江尹薛闫段雷侯龙史陶黎贺顾毛郝龚邵万钱严覃武戴莫孔向汤楚傅温萧柳慕沐容霍薄厉宫纪乔司顾";
@@ -95,11 +99,12 @@ public static class Roster
     }
 
     /// <summary>The whole prompt: intro, the evidence, the lines, the name candidates, the rules, the answer's shape. One message; the model replies with the JSON only.</summary>
-    public static string FullPrompt(PromptFile pf, Dictionary<string, string> inputs, IReadOnlyList<ShapeCue> ours, IReadOnlyList<(string Lang, IReadOnlyList<ShapeCue> Cues)> tracks, string upload, bool[]? heard = null)
+    public static string FullPrompt(PromptFile pf, Dictionary<string, string> inputs, IReadOnlyList<ShapeCue> ours, IReadOnlyList<(string Lang, IReadOnlyList<ShapeCue> Cues)> tracks, string upload, bool[]? heard = null, IReadOnlyList<(double T, List<int> Clusters)>? faces = null)
     {
-        var rows = Rows(ours, tracks, heard);
+        var rows = Rows(ours, tracks, heard, faces);
         var cols = new List<string> { "our Chinese" }; cols.AddRange(tracks.Select(t => $"the uploader's {(t.Lang.StartsWith("en") ? "English" : t.Lang.StartsWith("zh") ? "Chinese" : t.Lang)} subtitles"));
-        var v = new Dictionary<string, string>(inputs) { ["cueCount"] = rows.Count.ToString(), ["columns"] = string.Join(", ", cols) };
+        var v = new Dictionary<string, string>(inputs) { ["cueCount"] = rows.Count.ToString(), ["columns"] = string.Join(", ", cols),
+            ["faces"] = faces is { Count: > 0 } ? $"Rows like `[0:09:30] (faces 3, 2)` say which faces were on screen at that moment: face recognition on frames sampled about every 4 s ({faces.Count} moments); a number is one person all through the drama, not yet tied to a name." : "" };
         var c = Candidates(ours.Select(x => x.Text).Concat(tracks.Where(t => t.Lang.StartsWith("zh")).SelectMany(t => t.Cues.Select(x => x.Text))), tracks.Where(t => t.Lang.StartsWith("en")).SelectMany(t => t.Cues.Select(x => x.Text)));
         static string L(List<(string W, int N)> xs) => xs.Count == 0 ? "none" : string.Join(", ", xs.Select(x => $"{x.W} {x.N}"));
         var sb = new StringBuilder();
@@ -109,6 +114,7 @@ public static class Roster
         sb.AppendLine();
         sb.AppendLine(pf.Fill("candidates", ("zhNames", L(c.Names)), ("titles", L(c.Titles)), ("shortLines", L(c.Short)), ("enNames", L(c.English))).TrimEnd()).AppendLine();
         sb.AppendLine(pf.Text("rules").TrimEnd()).AppendLine();
+        if (faces is { Count: > 0 }) sb.AppendLine(pf.Text("faceRules").TrimEnd()).AppendLine();
         sb.AppendLine(pf.Fill("answer", ("upload", upload), ("example", Example(upload).ToJsonString(new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))).TrimEnd());
         return sb.ToString();
     }
@@ -207,11 +213,25 @@ public static class Roster
                 ["named"] = new JsonObject { ["textLines"] = lines, ["titleLines"] = titleLines, ["uploaderZhLines"] = zhSubs, ["uploaderEnLines"] = altLines },
             });
         }
+        // roster-7: the face pairings: a face seen in the drama, a roster id or "?", times at lines
+        var seenFaces = Chunks.FacesAt(dir).SelectMany(f => f.Clusters).GroupBy(c => c).ToDictionary(g => g.Key, g => g.Count());
+        var facePairs = new JsonArray(); var pairedFaces = new HashSet<int>();
+        foreach (var f in (a["faces"] as JsonArray)?.OfType<JsonObject>() ?? [])
+        {
+            if (f["face"] is not JsonValue fv || !fv.TryGetValue<int>(out var face)) { notes.Add("a face pairing without a face number: dropped"); continue; }
+            var fc = S(f["c"]); if (fc.Length == 0) fc = "?";
+            if (!seenFaces.ContainsKey(face)) { notes.Add($"face {face}: never seen: dropped"); continue; }
+            if (fc != "?" && !outChars.Any(c => (string?)c!["id"] == fc)) { notes.Add($"face {face}: \"{fc}\" is not a character of this roster: \"?\""); fc = "?"; }
+            if (!pairedFaces.Add(face)) { notes.Add($"face {face}: paired twice: the first kept"); continue; }
+            var fs = S(f["sure"]) is "high" ? "high" : "low";
+            facePairs.Add(new JsonObject { ["face"] = face, ["c"] = fc, ["sure"] = fs, ["seen"] = seenFaces[face], ["times"] = Arr(Times(f["times"], $"face {face}")) });
+        }
         var roster = new JsonObject
         {
             ["v"] = Entry.V, ["kind"] = "roster", ["upload"] = upload, ["source"] = S(a["source"]), ["promptVersion"] = (string?)manifest["promptVersion"],
             ["premise"] = new JsonObject { ["en"] = premise, ["times"] = Arr(pTimes) }, ["characters"] = outChars,
         };
+        if (seenFaces.Count > 0) roster["faces"] = facePairs;
         return new Result(roster, errors, notes);
     }
 
@@ -230,6 +250,9 @@ public static class Roster
             sb.AppendLine($"{c["id"],-4} {c["zh"]} {c["en"]}" + (L("alt") is { Length: > 0 } al ? $" (alt {al})" : "") + (A("name") is { Length: > 0 } ak ? $" aka {ak}" : "") + (A("title") is { Length: > 0 } tt ? $" titles {tt}" : "")
                 + $" | named in {n["textLines"]} lines" + ((int)n["titleLines"]! > 0 ? $", titles in {n["titleLines"]}" : "") + ((int)n["uploaderEnLines"]! > 0 ? $", alt in {n["uploaderEnLines"]} English lines" : "") + $" | {c["who"]}");
         }
+        var names = ((JsonArray)roster["characters"]!).OfType<JsonObject>().ToDictionary(c => (string)c["id"]!, c => (string)c["en"]!);
+        foreach (var f in ((JsonArray?)roster["faces"] ?? []).OfType<JsonObject>())
+            sb.AppendLine($"face {f["face"],-3} -> {f["c"],-3} {(names.TryGetValue((string)f["c"]!, out var nm) ? nm : "not in the roster"),-28} ({f["sure"]}, seen {f["seen"]}x) {string.Join(", ", ((JsonArray)f["times"]!).Select(x => (string)x!))}");
         return sb.ToString();
     }
 
