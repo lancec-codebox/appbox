@@ -106,6 +106,9 @@ public static class Entry
         return han * 3 >= all ? "zh" : latin * 2 > all ? "en" : null;
     }
 
+    /// <summary>Cues with their exact times as JSON: [{start, end, text}].</summary>
+    public static string CuesJson(IEnumerable<ShapeCue> cues) => new JsonArray(cues.Select(c => (JsonNode)new JsonObject { ["start"] = Math.Round(c.Start, 2), ["end"] = Math.Round(c.End, 2), ["text"] = c.Text }).ToArray()).ToJsonString(Pretty);
+
     static string Clock(double s) { int t = (int)Math.Max(0, s); return $"{t / 3600}:{t / 60 % 60:D2}:{t % 60:D2}"; }
     static bool HasHan(string? s) => s != null && s.Any(c => c >= '㐀' && c <= '鿿');
 
@@ -131,15 +134,17 @@ public static class Entry
                 var name = $"subs.{lang}.txt"; for (int k = 2; File.Exists(Path.Combine(outDir, name)) && subs.Any(x => x.Contains(name)); k++) name = $"subs.{lang}-{k}.txt";
                 File.WriteAllText(Path.Combine(outDir, name), string.Join('\n', sc.Select(c => $"[{Clock(c.Start)}] {c.Text.Replace('\n', ' ')}")) + "\n");
                 tracks.Add((lang, sc));
+                File.WriteAllText(Path.Combine(outDir, $"cues.{Path.GetFileNameWithoutExtension(name)}.json"), CuesJson(sc));   // exact times, for the chunk step
                 subs.Add($"`{name}` ({lang}, {sc.Count} lines" + (lang != label ? $"; labelled {label} by the uploader" : "") + ")");
             }
         // our transcript (speech recognition) as its own file: in the text track it only fills the gaps between burned-in lines (owner: "Where does the transcription appear?")
         var ocrCues = DescribeJob.TextCues(await src.ReadAsync("ocr/subs.zh.vtt", ct));
         var asrCues = DescribeJob.TextCues(await src.ReadAsync("asr/" + Transcribe.ModelName + ".zh.vtt", ct));
+        if (ocrCues.Count > 0) File.WriteAllText(Path.Combine(outDir, "cues.ocr.json"), CuesJson(ocrCues));
         if (asrCues.Count > 0)
         {
             File.WriteAllText(Path.Combine(outDir, "asr.zh.txt"), string.Join('\n', asrCues.Select(c => $"[{Clock(c.Start)}] {c.Text.Replace('\n', ' ')}")) + "\n");
-            File.WriteAllText(Path.Combine(outDir, "cues.asr.json"), new JsonArray(asrCues.Select(c => (JsonNode)new JsonObject { ["start"] = Math.Round(c.Start, 2), ["end"] = Math.Round(c.End, 2), ["zh"] = c.Text }).ToArray()).ToJsonString(Pretty));
+            File.WriteAllText(Path.Combine(outDir, "cues.asr.json"), CuesJson(asrCues));
         }
         var allComments = await CommentsAsync(src, ct); var naming = CommentsNamingActors(allComments);
         if (naming.Count > 0) File.WriteAllText(Path.Combine(outDir, "comments.txt"), string.Join("\n", naming) + "\n");

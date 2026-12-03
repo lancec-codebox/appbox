@@ -127,6 +127,8 @@ public static class SiteCommands
         if (a.Positional.FirstOrDefault() == "ending") return await DescribeEndingAsync(a);
         if (a.Positional.FirstOrDefault() is "export" or "ingest") return await EntryAsync(a);
         if (a.Positional.FirstOrDefault() == "roster") return RosterCheck(a);
+        if (a.Positional.FirstOrDefault() == "chunks") return ChunksBuild(a);
+        if (a.Positional.FirstOrDefault() == "chunk-check") return ChunkCheck(a);
         var local = a.Get("local") ?? (a.Get("job") != null ? null : throw new ArgumentException("describe --local <job folder> | --job <id> [--dry] [--out <file>] [--raw-dir <dir>] [--ai-... ]  (--job reads the store, writes only --out)"));
         if (local == null && a.Get("out") == null) throw new ArgumentException("describe --job <id> needs --out <file>: it never writes the store");
         var cfg = NodeConfig.Load(); var ai = AiConfig.Resolve(cfg.Ai, k => a.Get(k), Environment.GetEnvironmentVariable); var ct = CancellationToken.None;
@@ -176,6 +178,32 @@ public static class SiteCommands
         if (r.Errors.Count > 0) return 1;
         var outFile = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(from))!, Roster.CheckedFile); File.WriteAllText(outFile, r.Roster.ToJsonString(Roster.Pretty));
         Console.WriteLine($"describe roster: {((JsonArray)r.Roster["characters"]!).Count} character(s), {r.Notes.Count} note(s); written {outFile}");
+        return 0;
+    }
+
+    /// <summary>0.13.138 `describe chunks --export <folder> [--minutes 10] [--overlap 90]`: one whole prompt per piece (chunks/NN.prompt.md) from the export folder and its roster.checked.json; no store read.</summary>
+    static int ChunksBuild(Args a)
+    {
+        var dir = a.Get("export") ?? throw new ArgumentException("describe chunks --export <folder> [--minutes 10] [--overlap 90]");
+        var ps = Chunks.Build(dir, a.Get("minutes") is { } m ? double.Parse(m, System.Globalization.CultureInfo.InvariantCulture) : 10, a.Get("overlap") is { } o ? double.Parse(o, System.Globalization.CultureInfo.InvariantCulture) : 90);
+        foreach (var p in ps) Console.WriteLine($"piece {p.N:D2}: core {p.CoreStart:0}-{p.CoreEnd:0} s, context {p.Start:0}-{p.End:0} s, {new FileInfo(Path.Combine(dir, Chunks.Folder, $"{p.N:D2}.prompt.md")).Length / 1024} KB");
+        Console.WriteLine($"describe chunks: {ps.Count} piece(s) in {Path.Combine(dir, Chunks.Folder)}");
+        return 0;
+    }
+
+    /// <summary>0.13.138 `describe chunk-check --export <folder> --piece N [--from <reply>]`: expands and checks a piece's reply (default chunks/NN.reply.txt) into chunks/NN.checked.json and a readable chunks/NN.lines.txt.</summary>
+    static int ChunkCheck(Args a)
+    {
+        var dir = a.Get("export") ?? throw new ArgumentException("describe chunk-check --export <folder> --piece N [--from <reply>]");
+        var n = int.Parse(a.Get("piece") ?? throw new ArgumentException("--piece N"));
+        var from = a.Get("from") ?? Path.Combine(dir, Chunks.Folder, $"{n:D2}.reply.txt");
+        var r = Chunks.Check(dir, n, File.ReadAllText(from));
+        foreach (var e in r.Errors) Console.WriteLine("ERROR: " + e);
+        if (r.Errors.Count > 0) return 1;
+        File.WriteAllText(Path.Combine(dir, Chunks.Folder, $"{n:D2}.checked.json"), r.Checked.ToJsonString(Roster.Pretty));
+        File.WriteAllText(Path.Combine(dir, Chunks.Folder, $"{n:D2}.lines.txt"), r.Readable);
+        foreach (var x in r.Notes) Console.WriteLine("note: " + x);
+        Console.WriteLine($"describe chunk-check: piece {n}: {r.Checked["stats"]!.ToJsonString()}");
         return 0;
     }
 

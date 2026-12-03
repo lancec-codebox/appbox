@@ -1,0 +1,47 @@
+# The chunk prompt: step 1 of the entry pipeline (designs/entry-pipeline.md in drama-index): one piece of about 10 minutes of ONE drama turned into the reconciled bilingual subtitle lines, each with
+# its speaker, and the claims (what happens, with the cues that show it). `indexnode describe chunks --export <folder>` builds one prompt per piece (chunks/NN.prompt.md) from the export folder and the
+# checked roster; the model replies with the JSON only; `indexnode describe chunk-check` expands and checks the reply.
+# The C# fills the {placeholders}; there is no other copy of this text.
+# Prompt version history (newest first):
+#   chunk-1 (2026-12-02): first version (owner: the chunks step makes "the reconciled dual language subtitles with attempted speaker attribution"; "the reconciliation should be able to create lines";
+#     "use the existing line from the subs if its accurate to save on output tokens"; names in our English are the romanized Chinese names, never the uploader's other names)
+version: chunk-1
+
+intro: |
+  You make the subtitles for ONE piece of a short drama (a Chinese web drama uploaded to YouTube as one long video): every spoken line in Chinese and English with who speaks it, and the main things that happen. Everything you may use is in this message.
+
+roster: |
+  ## The characters (the roster, made from the whole drama)
+  Premise: {premise}
+  Each character: id, Chinese name, English name, other Chinese names (a title like 周总 or 周少 may fit several people: read it in context), the uploader's English names for them if any, who they are.
+  {characters}
+
+cues: |
+  ## The cues of this piece
+  This piece runs from {pieceStart} s to {pieceEnd} s of the video. Write lines ONLY for speech that starts between {coreStart} s and {coreEnd} s; the cues before and after that are there so you know what was just said and what comes next.
+  Each cue: `id start-end text` (seconds from the start of the video), in time order. The id says where it comes from:
+  {sources}
+  The same spoken line often appears in several sources at about the same time: those cues are ONE line.
+
+rules: |
+  ## The lines
+  - One line per spoken sentence or short exchange turn, as a subtitle: what one person says in one breath, at most about 2 lines of English. Every word spoken between {coreStart} s and {coreEnd} s must be in some line.
+  - The Chinese: what was said, correctly written. Burned-in text (o) is the best spelling when it is there; speech recognition (a) covers what nobody wrote on screen. Fix a misread or misheard character, above all in names (write names as the roster does).
+  - Leave out what is not speech: speech recognition of music, song lyrics or noise, on-screen titles and captions that nobody says ("未完待续", the drama's name, a sign).
+  - The English: natural, short subtitle English that says what the Chinese says. Names are the roster's English names, NEVER the uploader's other names. Where an uploader English cue (u) says the same thing well, keep it instead of writing your own; the program swaps its other names for ours.
+  - The speaker: the roster id of the person who says it, judged from the exchange (who answers whom, who is named or spoken to, who is on stage), or "?" when you cannot tell. A character's thoughts or voice-over narration: that character's id. Never guess a name onto a line.
+
+  ## Write each line in the SHORTEST form that is right
+  - `{"k":"o12","s":"c1","en":"..."}`: cue o12 as it is (its time and its Chinese), with your English.
+  - `{"k":"o12","e":"u7","s":"c1"}`: cue o12 as it is, with the uploader's English cue u7 as the English (no English to write).
+  - `{"k":["a3","a4"],"s":"c2","en":"..."}`: cues joined into one line (time from the first start to the last end, their Chinese joined); "e" may be a list too.
+  - `{"t":[601.2,603.5],"zh":"...","from":["a5"],"s":"c1","en":"..."}`: the full form, ONLY for a line whose Chinese you changed (a fixed character), split from a longer cue (times shared out by length) or made from speech nobody wrote down. `from`: the cues it comes from.
+  Use the o cue for a line when there is one (it has the right characters), else the a cue.
+
+  ## The claims
+  3 to 10 short English statements of what happens in this piece that matters for the story: who does what to whom, what someone learns, decides, plans or reveals, and why when the drama says why. Each with `cues`: the ids of 1 to 4 cues that show it. Only what the lines show; names as in the roster.
+
+answer: |
+  ## Your reply
+  Reply with ONE JSON object of exactly this shape and nothing else: no code fence, no words before or after it.
+  {"v": 1, "piece": {piece}, "lines": [ ...the lines in time order... ], "claims": [{"claim": "...", "cues": ["o12"]}]}
