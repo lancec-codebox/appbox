@@ -55,6 +55,14 @@ public static class Chunks
         return res;
     }
 
+    /// <summary>The sampled moments with faces (export's faces.json: [{t, cluster}]), clusters joined per moment.</summary>
+    public static List<(double T, List<int> Clusters)> FacesAt(string dir)
+    {
+        var f = Path.Combine(dir, "faces.json"); if (!File.Exists(f)) return [];
+        return ((JsonNode.Parse(File.ReadAllText(f)) as JsonArray) ?? []).OfType<JsonObject>().GroupBy(x => Math.Round((double)x["t"]!, 1))
+            .Select(g => (g.Key, g.Select(x => (int)x["cluster"]!).Distinct().OrderBy(c => c).ToList())).OrderBy(x => x.Key).ToList();
+    }
+
     static char BaseOf(List<Cue> cues) => cues.Any(c => c.Id[0] == 'o') ? 'o' : 'a';
     static int Num(string id) => int.TryParse(id[1..], out var n) ? n : -1;
 
@@ -82,6 +90,9 @@ public static class Chunks
         if (cues.Any(c => c.Id[0] == 'o')) sources.Add("  - o: burned-in subtitles read by OCR (the words on screen: the right characters, but OCR can misread one, and on-screen titles or signs show up too)");
         if (cues.Any(c => c.Id[0] == 'a')) sources.Add("  - a: speech recognition (what was heard: it covers speech nobody wrote on screen, but it mishears names and can pick up music or noise)");
         foreach (var t in tracks) sources.Add($"  - {t.Letter}: the uploader's {(t.Lang.StartsWith("en") ? "English" : t.Lang.StartsWith("zh") ? "Chinese" : t.Lang)} subtitles (written by people; a cue may sit a line early or late; English ones may use other names for the characters)");
+        // the main face clusters on screen at sampled frames (faces.json from the export): one `f` entry per sampled moment among the cues (owner: face hints)
+        var faces = FacesAt(dir);
+        var facesText = faces.Count == 0 ? "" : "Lines like `f 570.0 faces 3` say which faces were on screen at that moment: face recognition on frames sampled about every 4 s; a number is one person all through the drama, not yet tied to a name. The person speaking is often on screen but not always (the camera may show the listener). Use the faces to tell people apart and keep each person's lines together: a face that is on screen whenever someone is named or answered is probably that person, and a different face on screen at a change of speaker supports that change.\n";
         var pieces = Pieces(duration, minutes, overlap);
         Directory.CreateDirectory(Path.Combine(dir, Folder));
         var index = new JsonArray();
@@ -91,8 +102,10 @@ public static class Chunks
             var sb = new StringBuilder();
             sb.AppendLine(pf.Text("intro").TrimEnd()).AppendLine();
             sb.AppendLine(pf.Fill("roster", ("premise", (string?)roster["premise"]?["en"] ?? ""), ("characters", chars.ToString().TrimEnd())).TrimEnd()).AppendLine();
-            sb.AppendLine(pf.Fill("cues", ("pieceStart", Sec(p.Start)), ("pieceEnd", Sec(p.End)), ("coreStart", Sec(p.CoreStart)), ("coreEnd", Sec(p.CoreEnd)), ("sources", string.Join("\n", sources))).TrimEnd()).AppendLine();
-            foreach (var c in mine) sb.AppendLine($"{c.Id} {Sec(c.Start)}-{Sec(c.End)} {c.Text}");
+            sb.AppendLine(pf.Fill("cues", ("pieceStart", Sec(p.Start)), ("pieceEnd", Sec(p.End)), ("coreStart", Sec(p.CoreStart)), ("coreEnd", Sec(p.CoreEnd)), ("sources", string.Join("\n", sources)), ("faces", facesText)).TrimEnd()).AppendLine();
+            var entries = mine.Select(c => (T: c.Start, Order: 1, Text: $"{c.Id} {Sec(c.Start)}-{Sec(c.End)} {c.Text}"))
+                .Concat(faces.Where(f => f.T >= p.Start && f.T < p.End).Select(f => (T: f.T, Order: 0, Text: $"f {Sec(f.T)} faces {string.Join(", ", f.Clusters)}")));
+            foreach (var e in entries.OrderBy(e => e.T).ThenBy(e => e.Order)) sb.AppendLine(e.Text);
             sb.AppendLine();
             sb.AppendLine(pf.Fill("rules", ("coreStart", Sec(p.CoreStart)), ("coreEnd", Sec(p.CoreEnd)), ("base", baseLetter.ToString())).TrimEnd()).AppendLine();
             sb.AppendLine(pf.Fill("answer", ("piece", p.N.ToString()), ("base", baseLetter.ToString())).TrimEnd());
@@ -173,13 +186,14 @@ public static class Chunks
             ["notSpeech"] = new JsonArray(unlabelled.Select(c => (JsonNode?)JsonValue.Create(c.Id)).ToArray()), ["claims"] = claims, ["stats"] = stats,
         };
         // for a person's review: every base cue of the core in order with its speaker ("--": not speech) and, for reading, the uploader's English at that time
-        var english = cues.Values.Where(c => c.Id[0] is 'u' or 'v' or 'w').ToList();
+        var english = cues.Values.Where(c => c.Id[0] is 'u' or 'v' or 'w').ToList(); var faceAt = FacesAt(dir);
         var sb = new StringBuilder();
         foreach (var c in basis.Where(InCore))
         {
             var sp = lines.FirstOrDefault(l => l.Cue.Id == c.Id).Speaker; var mid = (c.Start + c.End) / 2;
             var en = string.Join(" ", english.Where(u => (u.Start + u.End) / 2 >= c.Start - 0.3 && (u.Start + u.End) / 2 <= c.End + 0.3).Select(u => u.Text));
-            sb.AppendLine($"[{Clock(c.Start)}] {c.Id,-5} {sp ?? "--",-3} {(sp != null && names.TryGetValue(sp, out var nm) ? nm : sp == "?" ? "?" : ""),-14} | {c.Text}" + (en.Length > 0 ? $" | {en}" : ""));
+            var fc = string.Join(",", faceAt.Where(f => f.T >= c.Start - 2 && f.T <= c.End + 2).SelectMany(f => f.Clusters).Distinct());
+            sb.AppendLine($"[{Clock(c.Start)}] {c.Id,-5} {sp ?? "--",-3} {(sp != null && names.TryGetValue(sp, out var nm) ? nm : sp == "?" ? "?" : ""),-14} {(fc.Length > 0 ? "f" + fc : ""),-6} | {c.Text}" + (en.Length > 0 ? $" | {en}" : ""));
         }
         sb.AppendLine().AppendLine("Claims:");
         foreach (var c in claims.OfType<JsonObject>()) sb.AppendLine($"- {c["claim"]} [{string.Join(", ", ((JsonArray)c["times"]!).Select(x => (string)x!))}]");

@@ -3,11 +3,13 @@
 # the checked roster; the model replies with the JSON only; `indexnode describe chunk-check` expands the runs into each character's speaking times and checks them.
 # The C# fills the {placeholders}; there is no other copy of this text.
 # Prompt version history (newest first):
+#   chunk-3 (2026-12-02): faces on screen (owner: "Yes, try face hints"): the main face clusters seen on the sampled frames (about every 4 s) are listed among the cues as `f` entries. chunk-2 on
+#     piece 0 gave Han Yichen's party speech (0:09:30) to Fu Lingsheng and Han Yichen's "Chu Ruoxue, are you out of your mind?" to Chu Ruoxue; text alone often cannot tell two men apart.
 #   chunk-2 (2026-12-02): speakers and claims only, no Chinese and no English written (owner: "we should not conflate translation into this ... the English subs are actually pretty good ... on demand
 #     might be more desirable"; "Ultimately what we want is figuring out ... which of the cast members corresponds to the people that we see in the roles, and then we also want the plot summary").
 #     chunk-1 on piece 0 of 8FIX2oCdyEY had also dropped real lines whose OCR came twice in a different word order, and given a line to the wrong speaker where one cue held the end of the last sentence.
 #   chunk-1 (2026-12-02): the reconciled bilingual lines with speakers and claims (now the design of the on-demand translation; code at commit c6faf78 of root-0.13.138)
-version: chunk-2
+version: chunk-3
 
 intro: |
   You work on ONE piece of a short drama (a Chinese web drama uploaded to YouTube as one long video): you say who speaks each line, and you note the main things that happen. Everything you may use is in this message.
@@ -23,7 +25,7 @@ cues: |
   This piece runs from {pieceStart} s to {pieceEnd} s of the video. Label only the cues that start between {coreStart} s and {coreEnd} s; the cues before and after are there so you know what was just said and what comes next.
   Each cue: `id start-end text` (seconds from the start of the video), in time order. The id says where it comes from:
   {sources}
-  The same spoken line often appears in several sources at about the same time. The burned-in text can show one line twice with its words in a different order (a misread): both cues are that line.
+  {faces}The same spoken line often appears in several sources at about the same time. The burned-in text can show one line twice with its words in a different order (a misread): both cues are that line.
 
 rules: |
   ## Who speaks: label the {base} cues
@@ -32,7 +34,7 @@ rules: |
   - `"?"` for speech by someone you cannot name or who is not in the roster (a waiter, a bodyguard, a crowd).
   - Leave out cues that are not speech: on-screen titles, signs and captions nobody says ("未完待续", the drama's name), song lyrics, noise.
   - A character's thoughts and voice-over narration: that character.
-  - Judge the speaker from the exchange: who answers whom, who is named or spoken to (a name in a line is usually the person spoken TO, not the speaker), what the uploader's English says, what the characters are doing. When one cue holds the end of one person's sentence and the start of another's, give it to whoever says most of it.
+  - Judge the speaker from the exchange: who answers whom, who is named or spoken to (a name in a line is usually the person spoken TO, not the speaker), what the uploader's English says, what the characters are doing, and the faces on screen. When one cue holds the end of one person's sentence and the start of another's, give it to whoever says most of it.
   - Never guess a name onto a line: "?" is better than a wrong name.
 
   ## The claims

@@ -17,6 +17,7 @@ public class ChunksTests
             """);
         File.WriteAllText(Path.Combine(d, "cues.ocr.json"), """[{"start":5,"end":7,"text":"楚小姐，傅总到了"},{"start":10,"end":12,"text":"若雪，你别走"},{"start":12,"end":14,"text":"我求你了"},{"start":40,"end":41,"text":"未完待续"},{"start":700,"end":702,"text":"你别走"}]""");
         File.WriteAllText(Path.Combine(d, "cues.asr.json"), """[{"start":5,"end":7,"text":"楚小姐傅总到了"},{"start":10,"end":14,"text":"若雪你别走我求你了"},{"start":30,"end":32,"text":"啦啦啦"},{"start":700,"end":702,"text":"你别走"}]""");
+        File.WriteAllText(Path.Combine(d, "faces.json"), """[{"t":6,"cluster":3},{"t":11,"cluster":7},{"t":11,"cluster":3}]""");
         File.WriteAllText(Path.Combine(d, "cues.subs.en.json"), """[{"start":10,"end":12,"text":"Chloe, don't go"},{"start":700,"end":702,"text":"Don't go"}]""");
         return d;
     }
@@ -39,6 +40,7 @@ public class ChunksTests
         Assert.Contains("- c1 | 楚若雪 | Chu Ruoxue | names: 若雪 | titles: 楚小姐 | uploader's English: Chloe | the heroine", p0);
         Assert.Contains("between 0.0 s and 600.0 s", p0); Assert.DoesNotContain("700.0", p0); Assert.DoesNotContain("{coreStart}", p0);
         Assert.Contains("o5 700.0-702.0 你别走", File.ReadAllText(Path.Combine(d, Chunks.Folder, "01.prompt.md")));
+        Assert.Contains("f 11.0 faces 3, 7", p0); Assert.True(p0.IndexOf("o2 10.0") < p0.IndexOf("f 11.0") && p0.IndexOf("f 11.0") < p0.IndexOf("o3 12.0")); Assert.Contains("faces were on screen", p0);   // the sampled faces in time order among the cues
         Assert.Contains("label the o cues", p0); Assert.Contains("[\"c2\",\"o4\",\"o9\"]", p0);   // burned-in text is there: its cues are labelled
         File.Delete(Path.Combine(d, "cues.ocr.json")); Chunks.Build(d);
         Assert.Contains("label the a cues", File.ReadAllText(Path.Combine(d, Chunks.Folder, "00.prompt.md")));   // speech recognition only
@@ -62,6 +64,6 @@ public class ChunksTests
         Assert.Equal((2, 4.0), ((int)stats["speakers"]!["c2"]!["lines"]!, (double)stats["speakers"]!["c2"]!["seconds"]!));
         Assert.Contains(r.Notes, x => x.Contains("o5-o5: not o cues of this piece")); Assert.Contains(r.Notes, x => x.Contains("zz9"));
         Assert.Equal(["0:00:10"], ((JsonArray)r.Checked["claims"]![0]!["times"]!).Select(x => (string)x!));
-        Assert.Contains("Fu Lingsheng", r.Readable); Assert.Contains("| 若雪，你别走 | Chloe, don't go", r.Readable); Assert.Contains("o4    --", r.Readable);
+        Assert.Contains("Fu Lingsheng", r.Readable); Assert.Contains("| 若雪，你别走 | Chloe, don't go", r.Readable); Assert.Contains("o4    --", r.Readable); Assert.Contains("f3,7", r.Readable);
     }
 }

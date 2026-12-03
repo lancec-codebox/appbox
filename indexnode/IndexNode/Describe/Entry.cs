@@ -146,6 +146,14 @@ public static class Entry
             File.WriteAllText(Path.Combine(outDir, "asr.zh.txt"), string.Join('\n', asrCues.Select(c => $"[{Clock(c.Start)}] {c.Text.Replace('\n', ' ')}")) + "\n");
             File.WriteAllText(Path.Combine(outDir, "cues.asr.json"), CuesJson(asrCues));
         }
+        // the main face clusters on screen at each keyframe (cast/faces.json, clusters marked main in cast/clusters.json): the chunk step shows them beside each line (owner: face hints)
+        if (await src.ReadAsync("cast/clusters.json", ct) is { } clb && await src.ReadAsync("cast/faces.json", ct) is { } fab)
+        {
+            var mainIds = (JsonNode.Parse(clb)?["clusters"] as JsonArray ?? []).OfType<JsonObject>().Where(c => (bool?)c["main"] == true).Select(c => (int)c["id"]!).ToHashSet();
+            var kf = (JsonNode.Parse(fab)?["faces"] as JsonArray ?? []).OfType<JsonObject>().Where(f => f["t"] != null && mainIds.Contains((int?)f["cluster"] ?? -1))
+                .Select(f => (JsonNode)new JsonObject { ["t"] = Math.Round((double)f["t"]!, 2), ["cluster"] = (int)f["cluster"]! }).ToArray();
+            if (kf.Length > 0) File.WriteAllText(Path.Combine(outDir, "faces.json"), new JsonArray(kf).ToJsonString());
+        }
         var allComments = await CommentsAsync(src, ct); var naming = CommentsNamingActors(allComments);
         if (naming.Count > 0) File.WriteAllText(Path.Combine(outDir, "comments.txt"), string.Join("\n", naming) + "\n");
         string ytTitle = (string?)yt?["title"] ?? d.Title, channel = (string?)yt?["channel"] ?? "", ytDesc = (string?)yt?["description"] ?? d.Description;
