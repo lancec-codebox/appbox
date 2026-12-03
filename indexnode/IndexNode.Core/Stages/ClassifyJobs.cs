@@ -22,6 +22,22 @@ public static class ClassifyJobs
         }, ct);
     }
 
+    /// <summary>0.13.140 (owner 2026-12-03: "add videos from a source without adding a source"): the download jobs of hand-added videos, one per distinct id, each at its own priority
+    /// (so the source walk treats each as a one-video source of that priority, ordered by video id: a batch comes out mixed). Used by `enqueue --listing` and POST /v1/videos.</summary>
+    public static List<JobDescriptor> HandAdded(IEnumerable<RefreshStage.Entry> listed, int priority, int maxHeight = 480, string? format = null)
+    {
+        Tags.CheckPriority(priority);
+        var jobs = new List<JobDescriptor>(); var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var e in listed)
+        {
+            if (!System.Text.RegularExpressions.Regex.IsMatch(e.Id ?? "", @"^[A-Za-z0-9_-]{11}$") || !seen.Add(e.Id!)) continue;
+            var job = JobDescriptor.NewDownload("https://www.youtube.com/watch?v=" + e.Id, maxHeight, format); job.Priority = priority; if (priority != 0) job.OwnPriority = priority;
+            job.Title = e.Title; job.Duration = e.Duration; job.ChannelId = e.ChannelId; job.ChannelName = e.ChannelName; job.Availability = e.Availability;
+            jobs.Add(job);
+        }
+        return jobs;
+    }
+
     /// <summary>Adds the download entry as unclassified (create-only) and makes sure the singleton exists. False when the video was already on the queue.</summary>
     public static async Task<bool> CreateUnclassifiedAsync(JobQueue queue, JobDescriptor d, CancellationToken ct = default)
     {

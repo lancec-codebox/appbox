@@ -19,7 +19,7 @@ internal sealed class HostLogWriter(IHost host) : TextWriter
 /// </summary>
 public sealed class NodePlugin : IPlugin
 {
-    public const string Version = "0.1.7";
+    public const string Version = "0.1.8";
 
     public Task<string> SmokeAsync(IHost host)
     {
@@ -74,7 +74,7 @@ public sealed class NodePlugin : IPlugin
     public static async Task<string> OpAsync(IHost host, string op, JsonObject a, CancellationToken ct, HttpClient? http = null)
     {
         Log.Out = new HostLogWriter(host);
-        if (op is not ("listSource" or "addSource")) throw new ArgumentException("unknown plugin operation " + op);
+        if (op is not ("listSource" or "addSource" or "addVideos")) throw new ArgumentException("unknown plugin operation " + op);
         var url = host.GetSetting("checkUrl"); if (string.IsNullOrWhiteSpace(url)) throw new InvalidOperationException("no check server in this phone's setup");
         var token = host.GetSetting("checkToken"); Redact.Register(token);
         http ??= new HttpClient(new HostHttpHandler(host)) { Timeout = TimeSpan.FromMinutes(5) };
@@ -87,6 +87,15 @@ public sealed class NodePlugin : IPlugin
             var ar = await DownloadServiceClient.AddSourceAsync(host.Tools, http, url!, token, who, address, pri, () => DateTimeOffset.UtcNow, ct);
             host.Log($"add source: {ar["id"]} ({ar["name"]}) {((bool?)ar["added"] == true ? "added" : "was there already")}; {(ar["listError"] is { } le ? "not listed: " + le : ar["listed"] + " listed")}");
             ar["version"] = Version; return ar.ToJsonString();
+        }
+        if (op == "addVideos")
+        {   // 0.1.8 (owner, 2026-12-03: "add videos from a source without adding a source"): Medusa lists the address (a playlist, a channel's videos, one video), the service queues each video by hand
+            var address = (string?)a["url"] is { Length: > 0 } au ? au.Trim() : throw new ArgumentException("addVideos needs url");
+            int pri = a["priority"] is JsonValue pv && pv.TryGetValue<int>(out var pn) ? pn : 0;
+            host.Log("add videos: listing " + address + " through Medusa");
+            var vr = await DownloadServiceClient.AddVideosAsync(host.Tools, http, url!, token, who, address, pri, ct);
+            host.Log($"add videos: {vr["kind"]} {vr["name"]}: {vr["listed"]} listed, {vr["added"]} added, {vr["existed"]} already on the queue");
+            vr["version"] = Version; return vr.ToJsonString();
         }
         var id = (string?)a["id"] is { Length: > 0 } sid ? sid : throw new ArgumentException("listSource needs id");
         host.Log($"list {id}: asking Medusa for the full listing");

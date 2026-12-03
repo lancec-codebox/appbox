@@ -71,6 +71,7 @@ public static class Program
         indexnode ai release-below [T] [--scores=<file: 'id score' lines> --model <id>] [--dry-run] [--ids-out file] [--per-minute 50]   (0.13.118 --scores: judge only those holds, by the given new scores of that model; each one's record takes the new score and model. 0.13.52: releases every AI hold whose upload scores under T (default: the AI flag in force) and sets its record to flag false; no verdict is recorded. Kept: at or above T, marked ai by the owner, no score)
         indexnode ai set <videoId>... | --ids <file> real|ai [--reason R] [--by B] [--dry-run]   (0.13.44: the owner's verdict on an upload; it wins over the probe's flag. real releases its AI holds, ai holds its pending entries. 0.13.115: --by names who decided; the row gets aiVerdict/aiVerdictBy/aiVerdictAt)
         indexnode enqueue <url|playlist-url>... [--max-height 480] [--format F] [--priority N]
+        indexnode videos add <url>... [--priority N]   (0.13.140: list here with this node's yt-dlp, the service queues each video by hand at that priority; no source, no store access: safe on a runner)
         indexnode enqueue --listing <file> [--priority N] [--dry-run]   (0.13.140: the videos of a listing made elsewhere: lines "url<TAB>id<TAB>channel_id<TAB>channel<TAB>duration<TAB>availability<TAB>upload_date<TAB>timestamp<TAB>title"; no yt-dlp call, one batch append per chunk)
         indexnode priority set <N> --job <id>... | --from <file> | --channel <id|url> [--stage download] [--with-steps]
         indexnode priority list [--stage S] [--top 20]
@@ -186,6 +187,7 @@ public static class Program
             {
                 "run" => await Commands.RunAsync(a),
                 "enqueue" => await Commands.EnqueueAsync(a),
+                "videos" when a.Positional.FirstOrDefault() == "add" => await Commands.VideosAsync(a),
                 "download" => await Commands.DownloadAsync(a),
                 "precheck" => await PreCheckCommand.RunAsync(a),
                 "sample" => await SampleCommands.SampleAsync(a),
@@ -840,6 +842,21 @@ public static class Commands
         return 0;
     }
 
+    /// <summary>0.13.140 `videos add <url>... [--priority N]`: the desktop twin of the phone's "Add videos only" (DownloadServiceClient.AddVideosAsync through this node's check server).</summary>
+    public static async Task<int> VideosAsync(Args a)
+    {
+        if (a.Positional.FirstOrDefault() != "add" || a.Positional.Count < 2) throw new ArgumentException("videos add <url>... [--priority N]");
+        var cfg = NodeConfig.Load(); var ds = cfg.Downloader(); if (string.IsNullOrWhiteSpace(ds.CheckUrl)) throw new ArgumentException("no check server in this node's config (check.url)");
+        int priority = PriorityTool.ParseOption(a.Get("priority"));
+        using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
+        foreach (var u in a.Positional.Skip(1))
+        {
+            var r = await DownloadServiceClient.AddVideosAsync(new Tools(http, cfg), http, ds.CheckUrl!, ds.CheckToken, cfg.NodeName ?? Environment.MachineName, u, priority, default);
+            Console.WriteLine($"{u}: {r["kind"]} {r["name"]}: {r["listed"]} listed, {r["added"]} added, {r["existed"]} already on the queue (priority {r["priority"]})");
+        }
+        return 0;
+    }
+
     public static async Task<int> EnqueueAsync(Args a)
     {
         var (cfg, store, paths, http) = Open(a);
@@ -848,15 +865,14 @@ public static class Commands
         var format = a.Get("format"); int priority = PriorityTool.ParseOption(a.Get("priority"));
         if (a.Get("listing") is { } listing)
         {   // 0.13.140 (owner 2026-12-03: playlists listed elsewhere, their videos queued here, no sources): a listing file as yt-dlp printed it ("url<TAB>" + RefreshStage.ListPrint, one video a line). No yt-dlp call here.
-            var jobs = new List<JobDescriptor>(); var seenIds = new HashSet<string>(StringComparer.Ordinal); int bad = 0;
+            var entries = new List<RefreshStage.Entry>(); int bad = 0;
             foreach (var line in File.ReadAllLines(listing))
             {
                 var cut = line.IndexOf('\t'); var u = cut < 0 ? line.Trim() : line[..cut].Trim();
                 if (!u.StartsWith("http") || cut < 0 || RefreshStage.ParseLine(line[(cut + 1)..]) is not { } le) { if (line.Trim().Length > 0) bad++; continue; }
-                var job = JobDescriptor.NewDownload(u, maxHeight, format); job.Priority = priority; if (priority != 0) job.OwnPriority = priority;
-                job.Title = le.Title; job.Duration = le.Duration; job.ChannelId = le.ChannelId; job.ChannelName = le.ChannelName; job.Availability = le.Availability;
-                if (seenIds.Add(job.JobId)) jobs.Add(job);
+                entries.Add(le);
             }
+            var jobs = ClassifyJobs.HandAdded(entries, priority, maxHeight, format);
             var lq = await JobQueue.OpenAsync(store, paths, "cli", true, default);
             int already = lq.Read(st => jobs.Count(j => st.Entry(j.JobId, "download") != null));
             Console.WriteLine($"{listing}: {jobs.Count} distinct video(s), {already} already on the download queue, {jobs.Count - already} new; {bad} line(s) not understood; priority {priority}");

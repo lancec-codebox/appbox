@@ -48,6 +48,34 @@ public static class DownloadServiceClient
         return j;
     }
 
+    /// <summary>0.13.140 (owner 2026-12-03: "add videos from a source without adding a source"): list <paramref name="address"/> with <paramref name="tools"/> (a playlist whole, a channel's
+    /// videos tab, or one video) and hand the videos to the service (POST /v1/videos), which queues each one by hand at <paramref name="priority"/>. No source is made, no store is touched here.
+    /// Returns { name, kind, listed, videos, added, existed, priority }.</summary>
+    public static async Task<JsonObject> AddVideosAsync(ITools tools, HttpClient http, string url, string? token, string node, string address, int priority, CancellationToken ct)
+    {
+        Tags.CheckPriority(priority);
+        List<RefreshStage.Entry> listed; string kind, name;
+        if (YtDlp.IsSingleVideoUrl(address))
+        {
+            var r = await tools.RunYtDlpAsync(["--no-warnings", "--skip-download", "--print", RefreshStage.ListPrint, address], ct);
+            if (r.ExitCode != 0) YtDlp.Throw(r.Stderr);
+            var e = r.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(RefreshStage.ParseLine).FirstOrDefault(x => x != null) ?? throw new InvalidOperationException("yt-dlp gave no video for that address");
+            listed = [e]; kind = "video"; name = e.Title ?? e.Id;
+        }
+        else
+        {
+            var job = await Sources.ResolveAsync(tools, address, "dynamic", ["videos"], false, -1, 480, ct);
+            (listed, _) = await RefreshStage.ListWithAsync(tools, job, 0, ct); kind = job.Kind ?? "?"; name = job.Name ?? job.Id ?? address;
+        }
+        var videos = new JsonArray(listed.Select(e => (JsonNode?)new JsonObject { ["id"] = e.Id, ["title"] = e.Title, ["duration"] = e.Duration, ["channelId"] = e.ChannelId, ["channelName"] = e.ChannelName, ["availability"] = e.Availability }).ToArray());
+        using var req = new HttpRequestMessage(HttpMethod.Post, url.TrimEnd('/') + "/v1/videos") { Content = new StringContent(new JsonObject { ["videos"] = videos, ["priority"] = priority, ["by"] = node, ["from"] = address }.ToJsonString(), Encoding.UTF8, "application/json") };
+        if (!string.IsNullOrEmpty(token)) req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        using var res = await http.SendAsync(req, ct); var text = await res.Content.ReadAsStringAsync(ct); var j = (text.Length > 0 ? JsonNode.Parse(text) : null) as JsonObject ?? new JsonObject();
+        if (!res.IsSuccessStatusCode) throw new HttpRequestException((string?)j["error"] ?? $"the service answered {(int)res.StatusCode}", null, res.StatusCode);
+        j["name"] = name; j["kind"] = kind; j["listed"] = listed.Count;
+        return j;
+    }
+
     /// <summary>0.13.133 the direct listing: ask the service what to list (GET /v1/sources/&lt;id&gt;/listing), list it with <paramref name="tools"/>, hand the whole listing back (POST, same route).
     /// Returns { id, listed, subscribers, result }. Nothing is queued and no store is touched by the caller.</summary>
     public static async Task<JsonObject> ListDirectAsync(ITools tools, HttpClient http, string url, string? token, string node, string id, Func<DateTimeOffset> now, CancellationToken ct)

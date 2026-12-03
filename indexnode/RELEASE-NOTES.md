@@ -1,3 +1,10 @@
+## 0.13.140
+
+- **Videos added without a source** (owner 2026-12-03: "add videos from a source without adding a source"; "I don't really want to add them as sources"):
+  - `POST /v1/videos` on the check server: `{ videos: [{ id, title, duration, channelId, channelName, availability }], priority, by, from }`. Each video becomes an unclassified download entry at that priority (create-only, batched), so the classifier and the sample come next; no source is made. The source walk treats each as a one-video source of that priority, ordered by video id, so a batch from several playlists comes out mixed (copies of one drama are spread apart and the sample can catch the later ones).
+  - `indexnode videos add <url>... [--priority N]`: lists the address with this node's yt-dlp (a playlist whole, a channel's videos, or one video) and posts the videos there. No store access: safe on a runner. The phone's plugin 0.1.8 `addVideos` does the same through Medusa, and the page (ui 0.1.11.2) has an **Add videos only** button beside Add on the Sources tab.
+  - `indexnode enqueue --listing <file> [--priority N] [--dry-run]`: the same from a listing file made elsewhere (lines `url<TAB>` + the refresh listing fields), written straight to the queue from a machine with store access; no yt-dlp call.
+
 ## 0.13.139
 
 - **A singleton job no longer writes an upload-row property** (`StageMarks.DoneAsync`): the search-index and actors-index jobs use the stage name as their id, so their done mark also went to the `upload` partition as a property named after the stage; `search-index` is not a valid table property name (HTTP 400 PropertyNameInvalid after index v465). The stage partition row is written as before; the upload row only when the id is not the stage name.

@@ -109,6 +109,23 @@ public class SourceMembershipTests
     }
 
     [Fact]
+    public async Task Videos_added_by_hand_are_queued_unclassified_at_their_priority_without_a_source()
+    {   // 0.13.140 (owner 2026-12-03: "add videos from a source without adding a source"): POST /v1/videos and enqueue --listing
+        var r = await Rig.Make("ch-UCeeeeeeeeeeeeeeeeeeeeee");
+        var listed = new List<RefreshStage.Entry> { new("aaaaaaaaaa1", "UCx", "Chan", 3600, "Drama one"), new("aaaaaaaaaa2", null, null, null, "Drama two"), new("aaaaaaaaaa1", null, null), new("bad id", null, null) };
+        var a = await r.Svc.AddVideosAsync(listed, 300, "phone-1", "https://www.youtube.com/playlist?list=PLactor", default);
+        Assert.Equal((2, 2, 0), (a.Videos, a.Added, a.Existed));                                          // the repeat and the bad id are dropped
+        var e = r.Full.Read(f => f.Entry("aaaaaaaaaa1", "download"))!;
+        Assert.Equal((300, 300, "Drama one", 3600.0), (e.Priority, e.Job!.OwnPriority, e.Job.Title, e.Job.Duration));
+        Assert.Equal(Tags.Unclassified, e.State);                                                         // the classifier decides it first
+        Assert.NotNull(r.Full.Read(f => f.Entry(ClassifyJobs.Subject, "classify")));                      // and the classify singleton is there
+        Assert.Null(r.Full.Read(f => f.Entry("pl-PLactor", "refresh")));                                  // no source was made
+        var again = await r.Svc.AddVideosAsync(listed, 300, "phone-1", null, default);
+        Assert.Equal((2, 0, 2), (again.Videos, again.Added, again.Existed));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => r.Svc.AddVideosAsync(listed, 5000, "x", null, default));
+    }
+
+    [Fact]
     public async Task A_miss_is_forgotten_when_the_video_is_listed_again_before_the_second()
     {
         var r = await Rig.Make("pl-PLaaaaaaaaaaaaaaaaaaaaaa", "playlist");

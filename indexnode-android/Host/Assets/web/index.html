@@ -2,7 +2,7 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <!-- The page has its own version: CI publishes it on the rolling release when this number is new, and the app loads the newest page that is newer than the one inside it.
      Raise ui-version with every change to this file; ui-min-host is the oldest app whose bridge this page needs. -->
-<meta name="ui-version" content="0.1.11.1"><meta name="ui-min-host" content="0.1.8">
+<meta name="ui-version" content="0.1.11.2"><meta name="ui-min-host" content="0.1.8">
 <title>IndexNode</title>
 <style>
  :root{--bg:#f4f5f7;--card:#fff;--ink:#16181d;--mute:#5d6470;--line:#dfe2e8;--accent:#1f5fbf;--accent-ink:#fff;--ok:#1a7f43;--bad:#b3261e;--warn:#9a5b00;--chip:#e7eaf0;--log-bg:#11141a;--log-ink:#d5d9e0}
@@ -128,8 +128,8 @@
   <input type="search" id="srq" placeholder="Filter by name" style="margin-top:8px">
   <div class="msg" id="srmsg"></div></div></div>
  <div class="card"><h2>Add a source</h2><div class="pad">
-  <input type="url" id="sraurl" placeholder="YouTube channel or playlist address" autocomplete="off" autocapitalize="off" spellcheck="false">
-  <div class="rvb" style="margin-top:8px"><input type="number" class="pri" id="srapri" value="0" min="0" max="999" inputmode="numeric" aria-label="Priority"><button class="b real" id="sradd">Add</button></div>
+  <input type="url" id="sraurl" placeholder="YouTube channel, playlist or video address" autocomplete="off" autocapitalize="off" spellcheck="false">
+  <div class="rvb" style="margin-top:8px"><input type="number" class="pri" id="srapri" value="0" min="0" max="999" inputmode="numeric" aria-label="Priority"><button class="b real" id="sradd">Add</button><button class="b" id="sravid">Add videos only</button></div>
   <div class="msg" id="sramsg"></div></div></div>
  <div id="srlist"></div>
  <div class="pad"><button class="b" id="srmore" style="display:none;width:100%">Show more</button></div>
@@ -393,6 +393,18 @@ $('sradd').onclick=async()=>{const u=$('sraurl').value.trim(),m=$('sramsg'),p=pa
   $('sraurl').value='';await srLoad();}
  catch(e){m.className='msg bad';m.textContent='Not added: '+String(e&&e.message||e).replace(/^[A-Za-z]+Exception: /,'');}
  $('sradd').disabled=false;};
+// 0.1.11.2 (IndexNode 0.13.140, plugin 0.1.8; owner 2026-12-03: "add videos from a source without adding a source"): Medusa lists the address, the service queues each video
+// by hand at the priority given (one-video sources of that priority: a batch comes out mixed, by video id). No source is made. Needs plugin 0.1.8.
+$('sravid').onclick=async()=>{const u=$('sraurl').value.trim(),m=$('sramsg'),p=parseInt($('srapri').value,10)||0;
+ if(!/^https?:\/\/\S+$/i.test(u)){m.className='msg bad';m.textContent='Paste the address of a YouTube playlist, channel or video.';return;}
+ if(p<0||p>999){m.className='msg bad';m.textContent='Give a priority from 0 to 999.';return;}
+ if(!S||!srVer(S.pluginVersion,'0.1.8')){m.className='msg bad';m.textContent='This needs plugin 0.1.8 or newer.';return;}
+ $('sravid').disabled=$('sradd').disabled=true;m.className='msg';m.textContent='Listing it through Medusa, then queueing the videos (no source is added)…';
+ try{const r=await call('plugin',{op:'addVideos',url:u,priority:p});
+  m.className='msg ok';m.textContent=(r.name?r.name+': ':'')+r.listed+' listed, '+r.added+' added at priority '+r.priority+', '+r.existed+' already queued. They go to the classifier, then the sample.';
+  $('sraurl').value='';}
+ catch(e){m.className='msg bad';m.textContent='Not added: '+String(e&&e.message||e).replace(/^[A-Za-z]+Exception: /,'');}
+ $('sravid').disabled=$('sradd').disabled=false;};
 $('srload').onclick=srLoad; $('srmore').onclick=()=>srDraw(true); $('srq').oninput=()=>srDraw();
 for(const b of document.querySelectorAll('#t-sources .seg button[data-m]'))b.onclick=()=>{srMode=b.dataset.m;for(const o of document.querySelectorAll('#t-sources .seg button[data-m]'))o.classList.toggle('on',o===b);srDraw();};
 // 0.1.10.1: what happens after "Queue a listing" / "List on this phone" (owner, 2026-12-02: "it says that it's going to do it but then you don't really see anything else").

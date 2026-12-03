@@ -331,6 +331,25 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
             catch (Exception e) when (e is ArgumentException or ArgumentOutOfRangeException) { return Results.Json(new { error = e.Message }, statusCode: 400); }
             catch (Exception e) { Interlocked.Increment(ref failures); Log.Info("serve: add source failed: " + Redact.Sas(e.ToString())); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 500); }
         });
+        // 0.13.140 (owner 2026-12-03: "add videos from a source without adding a source"): { videos: [{ id, title?, duration?, channelId?, channelName?, availability? }], priority?, by?, from? }
+        // the lister (the phone through Medusa, a node) listed them; each becomes an unclassified download entry at that priority. No source is made.
+        app.MapPost("/v1/videos", async (HttpContext c) =>
+        {
+            if (!TokenOk(c)) return Results.Json(new { error = "unauthorized" }, statusCode: 401);
+            if (Downloads == null) return Results.Json(new { error = "this serve does not run the download service" }, statusCode: 404);
+            try
+            {
+                using var ms = new MemoryStream(); await c.Request.Body.CopyToAsync(ms, c.RequestAborted);
+                var body = JsonNode.Parse(ms.ToArray()) as JsonObject ?? throw new ArgumentException("a JSON object is needed");
+                int pri = body["priority"] is JsonValue pv && pv.TryGetValue<int>(out var pn) ? pn : 0;
+                var vids = System.Text.Json.JsonSerializer.Deserialize<List<ListedEntry>>(body["videos"]?.ToJsonString() ?? "[]", Protocol.Json) ?? [];
+                var listed = vids.Select(v => new RefreshStage.Entry(v.Id, v.ChannelId, v.ChannelName, v.Duration, v.Title, v.Availability)).ToList();
+                var r = await Downloads.AddVideosAsync(listed, pri, (string?)body["by"] is { Length: > 0 } who ? who : "app", (string?)body["from"], c.RequestAborted);
+                return Results.Json(new { videos = r.Videos, added = r.Added, existed = r.Existed, priority = pri });
+            }
+            catch (Exception e) when (e is ArgumentException or ArgumentOutOfRangeException or System.Text.Json.JsonException) { return Results.Json(new { error = e.Message }, statusCode: 400); }
+            catch (Exception e) { Interlocked.Increment(ref failures); Log.Info("serve: add videos failed: " + Redact.Sas(e.ToString())); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 500); }
+        });
         // 0.13.133 the direct listing (owner 2026-12-02): GET = what to list, POST = the whole listing, folded at once (member rows, the source's row). No queue item.
         app.MapGet("/v1/sources/{id}/listing", async (HttpContext c, string id) =>
         {

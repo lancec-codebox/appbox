@@ -685,6 +685,20 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
         return new AddedSource(job.JobId, e.Job?.Kind ?? kind, e.Job?.Name ?? job.Name!, made, SourceWalk.PriorityOf(e));
     }
 
+    public sealed record AddedVideos(int Videos, int Added, int Existed);
+    public const int MaxVideosPerAdd = 20_000;
+    /// <summary>0.13.140 (owner 2026-12-03: "add videos from a source without adding a source", from the phone): the videos a lister found (a playlist, a channel, one video) become
+    /// unclassified download entries at <paramref name="priority"/> (create-only, batched; the classifier and the sample come next). No source is made.</summary>
+    public async Task<AddedVideos> AddVideosAsync(IReadOnlyList<RefreshStage.Entry> listed, int priority, string by, string? from, CancellationToken ct)
+    {
+        if (listed.Count > MaxVideosPerAdd) throw new ArgumentException($"{listed.Count} videos in one request; at most {MaxVideosPerAdd}");
+        var jobs = ClassifyJobs.HandAdded(listed, priority);
+        await full.PollAsync(ct);
+        var made = jobs.Count == 0 ? [] : await ClassifyJobs.CreateUnclassifiedBatchAsync(full, jobs, ct);
+        Log.Info($"download service: {jobs.Count} video(s) added by hand by {by}{(from is { Length: > 0 } f ? " from " + Redact.Sas(f) : "")}: {made.Count} new, {jobs.Count - made.Count} on the queue already; priority {priority}");
+        return new AddedVideos(jobs.Count, made.Count, jobs.Count - made.Count);
+    }
+
     // ---------------------------------------------------------------- 0.13.133: a listing handed straight to the service (owner, 2026-12-02)
     /// <summary>What a lister needs to list the source itself: its kind, YouTube id and tabs. Null: no such source. A halted source is refused.</summary>
     public async Task<JobDescriptor?> ListingSpecAsync(string id, CancellationToken ct)
