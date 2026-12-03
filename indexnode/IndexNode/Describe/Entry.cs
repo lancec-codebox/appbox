@@ -335,7 +335,7 @@ public static class Entry
         if (bad.Count > 0) return (null, bad);
         var row = new JsonObject
         {
-            ["entryTitle"] = te, ["entryTitleZh"] = tz ?? "", ["entryName"] = ne ?? "", ["entryNameZh"] = nz ?? "", ["entryDescription"] = de, ["entryCast"] = castOut.ToJsonString(),
+            ["entryTitle"] = te, ["entryTitleZh"] = tz ?? "", ["entryName"] = ne ?? "", ["entryNameZh"] = nz ?? "", ["entryDescription"] = de, ["entryCast"] = castOut.ToJsonString(new System.Text.Json.JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }),
             ["entryCuesBlob"] = "", ["entryClaimsBlob"] = "entry/claims.en.json", ["entryAt"] = nowUtc, ["entryVersion"] = 2,
             ["entrySource"] = "pipeline: " + string.Join(", ", new[] { "roster", "faces", "story", "summary", "cast" }.Select(n => PromptFile.Load(n).Version)),
         };
