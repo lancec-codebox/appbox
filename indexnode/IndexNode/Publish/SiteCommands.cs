@@ -129,6 +129,21 @@ public static class SiteCommands
         if (a.Positional.FirstOrDefault() == "roster") return RosterCheck(a);
         if (a.Positional.FirstOrDefault() == "chunks") return ChunksBuild(a);
         if (a.Positional.FirstOrDefault() == "chunk-check") return ChunkCheck(a);
+        if (a.Positional.FirstOrDefault() == "face-ask")
+        {
+            var fd = a.Get("export") ?? throw new ArgumentException("describe face-ask --export <folder> [--min-samples 10]");
+            var asked = Chunks.FaceAsk(fd, a.Get("min-samples") is { } ms ? int.Parse(ms) : 10);
+            Console.WriteLine($"describe face-ask: {asked.Count} face(s) to ask about: {string.Join(", ", asked)} (chunks/face_NN.prompt.md)"); return 0;
+        }
+        if (a.Positional.FirstOrDefault() == "face-check")
+        {
+            var fd = a.Get("export") ?? throw new ArgumentException("describe face-check --export <folder> --face N [--from <reply>]"); var fn = int.Parse(a.Get("face") ?? throw new ArgumentException("--face N"));
+            var fr = Chunks.FaceCheck(fd, fn, File.ReadAllText(a.Get("from") ?? Path.Combine(fd, Chunks.Folder, $"face_{fn:D2}.reply.txt")));
+            foreach (var e in fr.Errors) Console.WriteLine("ERROR: " + e);
+            if (fr.Errors.Count > 0) return 1;
+            foreach (var x in fr.Notes) Console.WriteLine("note: " + x);
+            File.WriteAllText(Path.Combine(fd, Chunks.Folder, $"face_{fn:D2}.checked.json"), fr.Checked.ToJsonString(Roster.Pretty)); Console.Write(fr.Readable); return 0;
+        }
         if (a.Positional.FirstOrDefault() == "chunks-join") { Console.Write(Chunks.Join(a.Get("export") ?? throw new ArgumentException("describe chunks-join --export <folder>"))); return 0; }
         var local = a.Get("local") ?? (a.Get("job") != null ? null : throw new ArgumentException("describe --local <job folder> | --job <id> [--dry] [--out <file>] [--raw-dir <dir>] [--ai-... ]  (--job reads the store, writes only --out)"));
         if (local == null && a.Get("out") == null) throw new ArgumentException("describe --job <id> needs --out <file>: it never writes the store");

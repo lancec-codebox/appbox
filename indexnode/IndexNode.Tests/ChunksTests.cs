@@ -66,4 +66,25 @@ public class ChunksTests
         Assert.Equal(["Fu Lingsheng begs Chu Ruoxue to stay", "Later"], JsonNode.Parse(File.ReadAllText(Path.Combine(d, "claims.json")))!["claims"]!.AsArray().Select(c => (string)c!["claim"]!));
         Assert.Contains("=> c1 100%", text);
     }
+
+    [Fact]
+    public void A_face_the_vote_leaves_split_is_asked_about_alone_and_the_answer_replaces_the_vote()
+    {
+        var d = Folder(); Chunks.Build(d);
+        var r = Chunks.Check(d, 0, """{"v":1,"piece":0,"faces":[{"face":3,"c":"c1","cues":["o1"],"sure":"high"},{"face":7,"c":"c2","cues":["o3"],"sure":"low"}],"claims":[]}""");
+        File.WriteAllText(Path.Combine(d, Chunks.Folder, "00.checked.json"), r.Checked.ToJsonString());
+        var r1 = Chunks.Check(d, 1, """{"v":1,"piece":1,"faces":[],"claims":[]}""");
+        File.WriteAllText(Path.Combine(d, Chunks.Folder, "01.checked.json"), r1.Checked.ToJsonString());
+        Assert.Contains("UNRESOLVED", Chunks.Join(d));   // face 7: one low vote
+        Assert.Equal([7], Chunks.FaceAsk(d, minSamples: 1));   // face 3 is settled (one high vote counts 2)
+        var prompt = File.ReadAllText(Path.Combine(d, Chunks.Folder, "face_07.prompt.md"));
+        Assert.Contains("face 3 = c1 Chu Ruoxue", prompt); Assert.Contains("### Scene at 0:00:11", prompt); Assert.Contains("f 11.0 faces 3, 7", prompt); Assert.Contains("\"face\": 7", prompt);
+        var fr = Chunks.FaceCheck(d, 7, """{"face":7,"c":"c2","cues":["o2"],"sure":"high"}""");
+        Assert.Empty(fr.Errors);
+        File.WriteAllText(Path.Combine(d, Chunks.Folder, "face_07.checked.json"), fr.Checked.ToJsonString());
+        var text = Chunks.Join(d);
+        Assert.Contains("=> c2 Fu Lingsheng (tie-break, high)", text); Assert.DoesNotContain("UNRESOLVED", text);
+        var f7 = JsonNode.Parse(File.ReadAllText(Path.Combine(d, "faces.characters.json")))!["faces"]!.AsArray().OfType<JsonObject>().Single(f => (int)f["face"]! == 7);
+        Assert.Equal(("c2", true), ((string)f7["character"]!, (bool)f7["resolved"]!));
+    }
 }

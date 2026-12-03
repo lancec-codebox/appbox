@@ -195,7 +195,7 @@ public static class Chunks
         var roster = Json(Path.Combine(dir, Roster.CheckedFile));
         var names = ((JsonArray)roster["characters"]!).OfType<JsonObject>().ToDictionary(c => (string)c["id"]!, c => (string)c["en"]!);
         var screen = FacesAt(dir).SelectMany(f => f.Clusters).GroupBy(c => c).ToDictionary(g => g.Key, g => g.Count());
-        var pieces = Directory.GetFiles(Path.Combine(dir, Folder), "*.checked.json").Select(f => Json(f)).Where(x => x["faces"] != null).OrderBy(x => (int)x["piece"]!).ToList();
+        var pieces = Directory.GetFiles(Path.Combine(dir, Folder), "??.checked.json").Select(f => Json(f)).Where(x => x["faces"] != null).OrderBy(x => (int)x["piece"]!).ToList();
         var votes = new Dictionary<int, Dictionary<string, (int W, List<int> Pieces)>>();
         foreach (var pc in pieces)
             foreach (var f in ((JsonArray)pc["faces"]!).OfType<JsonObject>())
@@ -205,18 +205,21 @@ public static class Chunks
                 (int W, List<int> Pieces) cur = v.TryGetValue(c, out var e) ? e : (0, new List<int>()); cur.Pieces.Add((int)pc["piece"]!); v[c] = (cur.W + w, cur.Pieces);
             }
         var faces = new JsonArray(); var sb = new StringBuilder();
+        JsonObject? TieBreak(int face) { var f = Path.Combine(dir, Folder, $"face_{face:D2}.checked.json"); return File.Exists(f) ? Json(f) : null; }
         sb.AppendLine($"{pieces.Count} piece(s). Faces (screen samples in the whole drama), the character each was paired with in the pieces (votes: high 2, low 1):");
         foreach (var face in screen.Keys.OrderByDescending(k => screen[k]))
         {
             var v = votes.GetValueOrDefault(face) ?? [];
             var ranked = v.OrderByDescending(kv => kv.Value.W).ToList(); int total = ranked.Sum(kv => kv.Value.W);
             var win = ranked.FirstOrDefault(); var share = total == 0 ? 0 : (double)win.Value.W / total;
+            var tb = TieBreak(face);
             faces.Add(new JsonObject
             {
-                ["face"] = face, ["screen"] = screen[face], ["character"] = total == 0 ? null : win.Key, ["share"] = Math.Round(share, 2), ["votes"] = total,
+                ["face"] = face, ["screen"] = screen[face], ["character"] = tb != null ? (string?)tb["c"] : total == 0 ? null : win.Key, ["share"] = Math.Round(share, 2), ["votes"] = total,
+                ["resolved"] = tb != null || (total >= 2 && share >= MinShare), ["tieBreak"] = tb?.DeepClone(),
                 ["all"] = new JsonObject(ranked.Select(kv => KeyValuePair.Create(kv.Key, (JsonNode?)new JsonObject { ["votes"] = kv.Value.W, ["pieces"] = new JsonArray(kv.Value.Pieces.Select(x => (JsonNode?)x).ToArray()) }))),
             });
-            sb.AppendLine($"  face {face,-3} ({screen[face],4} samples): " + (total == 0 ? "never paired" : string.Join("; ", ranked.Select(kv => $"{kv.Key} {(names.TryGetValue(kv.Key, out var nm) ? nm : "?")} {kv.Value.W} (pieces {string.Join(",", kv.Value.Pieces)})"))) + (total > 0 ? $"  => {win.Key} {share:P0}" : ""));
+            sb.AppendLine($"  face {face,-3} ({screen[face],4} samples): " + (total == 0 ? "never paired" : string.Join("; ", ranked.Select(kv => $"{kv.Key} {(names.TryGetValue(kv.Key, out var nm) ? nm : "?")} {kv.Value.W} (pieces {string.Join(",", kv.Value.Pieces)})"))) + (tb != null ? $"  => {tb["c"]} {(names.TryGetValue((string)tb["c"]!, out var tn) ? tn : "?")} (tie-break, {tb["sure"]})" : total > 0 ? $"  => {win.Key} {share:P0}" + (total >= 2 && share >= MinShare ? "" : "  UNRESOLVED") : ""));
         }
         var claims = new JsonArray(pieces.SelectMany(pc => ((JsonArray)pc["claims"]!).OfType<JsonObject>().Select(c => (Piece: (int)pc["piece"]!, C: c))).OrderBy(x => (double?)x.C["at"] ?? 0)
             .Select(x => (JsonNode?)new JsonObject { ["piece"] = x.Piece, ["claim"] = (string)x.C["claim"]!, ["times"] = x.C["times"]!.DeepClone() }).ToArray());
@@ -226,6 +229,84 @@ public static class Chunks
         foreach (var c in claims.OfType<JsonObject>()) sb.AppendLine($"- [{string.Join(", ", ((JsonArray)c["times"]!).Select(x => (string)x!))}] {c["claim"]}");
         File.WriteAllText(Path.Combine(dir, "join.txt"), sb.ToString());
         return sb.ToString();
+    }
+
+    /// <summary>A face is settled by the vote when it has at least 2 votes and the winner has at least this share; otherwise the tie-breaker asks about it alone.</summary>
+    public const double MinShare = 0.75;
+
+    /// <summary>The roster as prompt lines: id | Chinese | English | names | titles | the uploader's English names | who.</summary>
+    static string RosterLines(JsonObject roster)
+    {
+        var chars = new StringBuilder();
+        foreach (var c in ((JsonArray)roster["characters"]!).OfType<JsonObject>())
+        {
+            string Al(string kind) => string.Join(", ", ((JsonArray?)c["aliases"] ?? []).Where(x => (string?)x?["kind"] == kind).Select(x => (string)x!["zh"]!));
+            var alt = string.Join(", ", ((JsonArray?)c["alt"] ?? []).Select(x => (string)x!));
+            chars.AppendLine($"- {c["id"]} | {((string?)c["zh"] is { Length: > 0 } z ? z : "-")} | {c["en"]} | names: {(Al("name") is { Length: > 0 } n ? n : "-")} | titles: {(Al("title") is { Length: > 0 } t ? t : "-")} | uploader's English: {(alt.Length > 0 ? alt : "-")} | {c["who"]}");
+        }
+        return chars.ToString().TrimEnd();
+    }
+
+    /// <summary>
+    /// The tie-breaker (owner, 2026-12-02: "We can try adding the tie breakers, if its cheap to run"): for each face the join left unresolved (fewer than 2 votes, or the winner under
+    /// <see cref="MinShare"/>) that was seen at least <paramref name="minSamples"/> times, one small prompt (chunks/face_NN.prompt.md): the scenes around the moments it was seen (8 s either side,
+    /// overlapping windows joined, at most 12 scenes spread over the drama), the faces the vote already settled, and the question who it is. Needs faces.characters.json (describe chunks-join).
+    /// </summary>
+    public static List<int> FaceAsk(string dir, int minSamples = 10)
+    {
+        var joined = Json(Path.Combine(dir, "faces.characters.json"));
+        var roster = Json(Path.Combine(dir, Roster.CheckedFile));
+        var names = ((JsonArray)roster["characters"]!).OfType<JsonObject>().ToDictionary(c => (string)c["id"]!, c => (string)c["en"]!);
+        var rows = ((JsonArray)joined["faces"]!).OfType<JsonObject>().ToList();
+        bool Settled(JsonObject f) => (int)f["votes"]! >= 2 && (double)f["share"]! >= MinShare;
+        var known = rows.Where(f => Settled(f) && (string?)f["character"] is { } c && c != "?").Select(f => $"face {f["face"]} = {f["character"]} {names.GetValueOrDefault((string)f["character"]!, "?")}").ToList();
+        var ask = rows.Where(f => !Settled(f) && (int)f["screen"]! >= minSamples).Select(f => (int)f["face"]!).ToList();
+        var cues = AllCues(dir); var faces = FacesAt(dir); var tracks = Tracks(dir); var pf = PromptFile.Load("face");
+        var sources = new List<string>();
+        if (cues.Any(c => c.Id[0] == 'o')) sources.Add("  - o: burned-in subtitles read by OCR");
+        if (cues.Any(c => c.Id[0] == 'a')) sources.Add("  - a: speech recognition (can mishear names)");
+        foreach (var t in tracks) sources.Add($"  - {t.Letter}: the uploader's {(t.Lang.StartsWith("en") ? "English" : t.Lang)} subtitles");
+        foreach (var face in ask)
+        {
+            var at = faces.Where(f => f.Clusters.Contains(face)).Select(f => f.T).ToList();
+            var wins = new List<(double A, double B)>();
+            foreach (var t in at) { if (wins.Count > 0 && t - 8 <= wins[^1].B) wins[^1] = (wins[^1].A, t + 8); else wins.Add((t - 8, t + 8)); }
+            if (wins.Count > 12) wins = Enumerable.Range(0, 12).Select(i => wins[(int)Math.Round(i * (wins.Count - 1) / 11.0)]).Distinct().ToList();
+            var sb = new StringBuilder();
+            sb.AppendLine(pf.Text("intro").TrimEnd()).AppendLine();
+            sb.AppendLine(pf.Fill("roster", ("premise", (string?)roster["premise"]?["en"] ?? ""), ("characters", RosterLines(roster))).TrimEnd()).AppendLine();
+            sb.AppendLine(pf.Fill("scenes", ("face", face.ToString()), ("samples", at.Count.ToString()), ("known", known.Count == 0 ? "none" : string.Join("; ", known)), ("sources", string.Join("\n", sources))).TrimEnd()).AppendLine();
+            foreach (var (a, b) in wins)
+            {
+                sb.AppendLine($"### Scene at {Clock(a + 8)}");
+                var entries = cues.Where(c => c.End > a && c.Start < b).Select(c => (T: c.Start, O: 1, Text: $"{c.Id} {Sec(c.Start)}-{Sec(c.End)} {c.Text}"))
+                    .Concat(faces.Where(f => f.T >= a && f.T <= b).Select(f => (T: f.T, O: 0, Text: $"f {Sec(f.T)} faces {string.Join(", ", f.Clusters)}")));
+                foreach (var e in entries.OrderBy(e => e.T).ThenBy(e => e.O)) sb.AppendLine(e.Text);
+                sb.AppendLine();
+            }
+            sb.AppendLine(pf.Fill("rules", ("face", face.ToString())).TrimEnd()).AppendLine();
+            sb.AppendLine(pf.Fill("answer", ("face", face.ToString())).TrimEnd());
+            File.WriteAllText(Path.Combine(dir, Folder, $"face_{face:D2}.prompt.md"), sb.ToString());
+        }
+        return ask;
+    }
+
+    /// <summary>Checks a tie-breaker reply for <paramref name="face"/>: the face, a roster id or "?", cues that exist, how sure. The join uses the checked answer in place of the vote.</summary>
+    public static Result FaceCheck(string dir, int face, string reply)
+    {
+        var errors = new List<string>(); var notes = new List<string>();
+        var roster = Json(Path.Combine(dir, Roster.CheckedFile));
+        var names = ((JsonArray)roster["characters"]!).OfType<JsonObject>().ToDictionary(c => (string)c["id"]!, c => (string)c["en"]!);
+        var cues = AllCues(dir).ToDictionary(c => c.Id);
+        var a = Roster.ParseReply(reply);
+        if (a == null) { errors.Add("no JSON object in the reply"); return new Result(new JsonObject(), errors, notes, ""); }
+        if ((int?)a["face"] != face) errors.Add($"face is {a["face"]}, expected {face}");
+        var c = (string?)a["c"] ?? "?"; if (c != "?" && !names.ContainsKey(c)) { notes.Add($"\"{c}\" is not in the roster: \"?\""); c = "?"; }
+        var sure = (string?)a["sure"] ?? "low"; if (!Weight.ContainsKey(sure)) sure = "low";
+        var ids = (a["cues"] as JsonArray)?.Select(x => (string?)x ?? "").Where(cues.ContainsKey).ToList() ?? [];
+        var res = new JsonObject { ["face"] = face, ["c"] = c, ["sure"] = sure, ["cues"] = new JsonArray(ids.Select(x => (JsonNode?)JsonValue.Create(x)).ToArray()), ["times"] = new JsonArray(ids.Select(x => (JsonNode?)JsonValue.Create(Clock(cues[x].Start))).ToArray()) };
+        var text = $"face {face} -> {c} {(names.TryGetValue(c, out var nm) ? nm : "not in the roster")} ({sure})\n" + string.Join("\n", ids.Select(x => $"      {x} [{Clock(cues[x].Start)}] {cues[x].Text}")) + "\n";
+        return new Result(res, errors, notes, text);
     }
 
     static string Trunc(string s, int n) => s.Length <= n ? s : s[..n] + "...";

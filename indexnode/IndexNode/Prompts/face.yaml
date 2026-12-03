@@ -1,0 +1,34 @@
+# The face tie-breaker prompt: after the chunk step's vote (designs/entry-pipeline.md in drama-index), a face whose vote is split or thin gets one small call of its own: only the scenes around the
+# moments it was seen, the faces the vote already settled, and the question "who is this?". `indexnode describe face-ask --export <folder>` writes one prompt per unresolved face
+# (chunks/face_NN.prompt.md); the model replies with the JSON only; `indexnode describe face-check` checks the reply and the join uses it in place of the vote.
+# The C# fills the {placeholders}; there is no other copy of this text.
+# Prompt version history (newest first):
+#   face-1 (2026-12-02): first version (owner: "We can try adding the tie breakers, if its cheap to run"). On 8FIX2oCdyEY face 9, Chu Ruoxue's mother (no name, called 大伯母 and 妈 only), was split
+#     between Chen Wanting, Mr. Chu and the mother over the pieces.
+version: face-1
+
+intro: |
+  You find out who ONE face is in a short drama (a Chinese web drama uploaded to YouTube as one long video). Everything you may use is in this message.
+
+roster: |
+  ## The characters (the roster, made from the whole drama)
+  Premise: {premise}
+  Each character: id, Chinese name, English name, other Chinese names, the uploader's English names for them if any, who they are.
+  {characters}
+
+scenes: |
+  ## Face {face}
+  Face recognition on frames sampled about every 4 s found face {face} {samples} times. These faces are already known: {known}.
+  Below are the cues around the moments face {face} was seen, scene by scene. Each cue: `id start-end text` (seconds from the start of the video); the id says where it comes from:
+  {sources}
+  Lines like `f 570.0 faces 3, 9` say which faces were on screen at that moment.
+
+rules: |
+  ## Who is face {face}?
+  Look at what is said while face {face} is on screen: who speaks, who is spoken to and how (a kinship word or title is said TO someone and means what that person is to the speaker: when the female lead says 妈, she speaks to her mother; when her cousin says 大伯母, she speaks to her uncle's wife), and who answers. The person speaking is often on screen but not always. Use the faces already known to rule people out: a character who already has a face is rarely face {face} too, unless face recognition split one person in two.
+  Answer with the roster id, or "?" when face {face} is someone not in the roster. `cues`: 1 to 3 cues that show it best. `sure`: "high" when several scenes agree, "low" when it rests on one.
+
+answer: |
+  ## Your reply
+  Reply with ONE JSON object of exactly this shape and nothing else: no code fence, no words before or after it.
+  {"face": {face}, "c": "c1", "cues": ["o12"], "sure": "high"}
