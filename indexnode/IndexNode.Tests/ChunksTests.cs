@@ -83,6 +83,19 @@ public class ChunksTests
     }
 
     [Fact]
+    public void The_story_prompt_has_the_whole_drama_in_one_language_with_who_is_on_screen_and_its_reply_is_checked()
+    {
+        var d = Folder();
+        Directory.CreateDirectory(Path.Combine(d, "faces"));
+        File.WriteAllText(Path.Combine(d, "faces", "checked.json"), """{"faces":[{"face":3,"c":"c1"},{"face":7,"c":"?"}]}""");
+        var md = File.ReadAllText(Story.BuildPrompt(d)).Replace("\r\n", "\n");
+        Assert.Contains("[0:00:06] (on screen: Chu Ruoxue)\n[0:00:10] Chloe, don't go\n[0:00:11] (on screen: Chu Ruoxue, someone)", md);
+        Assert.DoesNotContain("若雪，你别走", md); Assert.Contains("the uploader's English subtitles", md);
+        var r = Story.Check(d, """{"claims":[{"claim":"Fu Lingsheng begs Chu Ruoxue to stay","times":["0:00:10","0:05:00"]}]}""");
+        Assert.Empty(r.Errors); Assert.Contains(r.Notes, n => n.Contains("0:05:00")); Assert.Contains("- [0:00:10, 0:05:00] Fu Lingsheng begs", r.Readable);
+    }
+
+    [Fact]
     public void A_face_the_vote_leaves_split_is_asked_about_alone_and_the_answer_replaces_the_vote()
     {
         var d = Folder(); Chunks.Build(d);

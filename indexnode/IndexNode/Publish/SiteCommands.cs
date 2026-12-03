@@ -135,6 +135,20 @@ public static class SiteCommands
             var fs = Chunks.FacesPrompt(fd, a.Get("scenes") is { } sc ? int.Parse(sc) : 4, 6, a.Get("width") is { } w ? int.Parse(w) : 330);
             Console.WriteLine($"describe faces: {fs.Count} face(s): {string.Join(", ", fs)}; faces/prompt.json ({new FileInfo(Path.Combine(fd, "faces", "prompt.json")).Length / 1024} KB) and faces/prompt.md"); return 0;
         }
+        if (a.Positional.FirstOrDefault() == "story")
+        {
+            var sd = a.Get("export") ?? throw new ArgumentException("describe story --export <folder>");
+            var sf = Story.BuildPrompt(sd, a.Has("frames")); Console.WriteLine($"describe story: {sf} ({new FileInfo(sf).Length / 1024} KB)"); return 0;
+        }
+        if (a.Positional.FirstOrDefault() == "story-check")
+        {
+            var sd = a.Get("export") ?? throw new ArgumentException("describe story-check --export <folder> [--from <reply>]");
+            var sr = Story.Check(sd, File.ReadAllText(a.Get("from") ?? Path.Combine(sd, Story.Folder, "reply.txt")));
+            foreach (var e in sr.Errors) Console.WriteLine("ERROR: " + e);
+            if (sr.Errors.Count > 0) return 1;
+            File.WriteAllText(Path.Combine(sd, Story.Folder, "checked.json"), sr.Checked.ToJsonString(Roster.Pretty)); File.WriteAllText(Path.Combine(sd, Story.Folder, "claims.txt"), sr.Readable);
+            Console.Write(sr.Readable); foreach (var x in sr.Notes) Console.WriteLine("note: " + x); return 0;
+        }
         if (a.Positional.FirstOrDefault() == "faces-frames")
         {
             var fd = a.Get("export") ?? throw new ArgumentException("describe faces-frames --job <id> --export <folder> [--scenes 4] [--long 384]"); var fid = a.Get("job") ?? throw new ArgumentException("--job <id>");

@@ -235,7 +235,7 @@ public static class Chunks
     public const double MinShare = 0.75;
 
     /// <summary>The roster as prompt lines: id | Chinese | English | names | titles | the uploader's English names | who.</summary>
-    static string RosterLines(JsonObject roster)
+    public static string RosterLines(JsonObject roster)
     {
         var chars = new StringBuilder();
         foreach (var c in ((JsonArray)roster["characters"]!).OfType<JsonObject>())
