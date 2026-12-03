@@ -320,7 +320,19 @@ public static class SiteCommands
             Console.WriteLine($"describe export: {outDir}: {string.Join(", ", ((JsonArray)m["files"]!).Select(x => (string)x!).Where(x => x != "text.zh.txt"))}, text.zh.txt ({m["cues"]} lines, {m["textChars"]} characters), {((JsonArray)m["images"]!).Count} picture(s) (--images to add them), manifest.json; the answer goes to {m["answerFile"]} (step {step})");
             return 0;
         }
-        var from = a.Get("from") ?? throw new ArgumentException("describe ingest --job <id> --from <answer.json> [--write]");
+        if (a.Get("export") is { } exportDir)   // 0.13.138: the entry from the pipeline's step outputs, with the checks across the steps (owner)
+        {
+            var (sp, why) = Entry.FromSteps(exportDir, id, Protocol.NowUtc());
+            if (sp == null) { Console.WriteLine($"describe ingest: {id}: not written:"); foreach (var w in why) Console.WriteLine("  - " + w); return 1; }
+            Console.WriteLine($"describe ingest: {id}: the upload row gets {sp.Row.Count} entry properties:");
+            foreach (var (k, v) in sp.Row) { var t = v?.ToString() ?? ""; Console.WriteLine($"  {k,-17} {(t.Length > 110 ? t[..110] + $"... ({t.Length} characters)" : t)}"); }
+            foreach (var (name, bytes) in sp.Blobs) Console.WriteLine($"  blob videos/{id}/{name} ({bytes.Length:N0} bytes)");
+            foreach (var n in sp.Notes) Console.WriteLine("  note: " + n);
+            if (!a.Has("write")) { Console.WriteLine("dry run: nothing written (add --write to write the row and the blobs)"); return 0; }
+            var stable = MediaTables.For(raw) ?? throw new InvalidOperationException("no media table: 'indexnode config set-media-table-sas <url>' (or INDEXNODE_MEDIA_TABLE_SAS_URL)");
+            Console.WriteLine($"describe ingest: written ({await Entry.WriteAsync(raw, paths, stable, sp, ct)} request(s))"); return 0;
+        }
+        var from = a.Get("from") ?? throw new ArgumentException("describe ingest --job <id> (--export <folder> | --from <answer.json>) [--write]");
         var answer = JsonNode.Parse(File.ReadAllText(from)) as JsonObject ?? throw new ArgumentException(from + " is not a JSON object");
         double dur = video["youtube"]?["durationSeconds"] is JsonValue dsv ? (dsv.TryGetValue<double>(out var dn) ? dn : double.TryParse(dsv.ToString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var dv) ? dv : 0) : 0;   // a number, or a number written as text
         var clusters = await src.ReadAsync("cast/clusters.json", ct) is { } cb && JsonNode.Parse(cb)?["clusters"] is JsonArray ca ? ca.OfType<JsonObject>().Select(c => (int)c["id"]!).ToList() : null;

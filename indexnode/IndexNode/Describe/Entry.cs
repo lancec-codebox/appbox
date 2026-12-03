@@ -17,7 +17,7 @@ public static class Entry
     public const int V = 1;
     public const string AnswerFile = "answer.json";
     /// <summary>The <c>upload</c> row properties an entry writes (docs/media-table.md names each).</summary>
-    public static readonly string[] UploadFields = ["entryTitle", "entryTitleZh", "entryName", "entryNameZh", "entryDescription", "entryPlotOutline", "entryPlotBlob", "entryCast", "entryCuesBlob", "entrySource", "entryAt", "entryVersion"];
+    public static readonly string[] UploadFields = ["entryTitle", "entryTitleZh", "entryName", "entryNameZh", "entryDescription", "entryPlotOutline", "entryPlotBlob", "entryCast", "entryCuesBlob", "entryClaimsBlob", "entrySource", "entryAt", "entryVersion"];
     /// <summary>A table string property holds at most 32,767 characters; a plot outline over this goes to a blob (entry/plot.en.txt) instead.</summary>
     public const int TableTextMax = 32000;
     public static readonly string[] Roles = ["female lead", "male lead", "main"];
@@ -289,6 +289,61 @@ public static class Entry
         }
         if (bad.Count > 0) throw new ArgumentException("the answer is not usable:\n- " + string.Join("\n- ", bad));
         return new Plan(upload, row, blobs, notes);
+    }
+
+    /// <summary>
+    /// 0.13.138 the entry from the pipeline's step outputs in an export folder (owner, 2026-12-02: "Yes, do it": the cross-step checks folded into the entry write): roster.checked.json,
+    /// faces/checked.json, story/checked.json, summary/checked.json and cast/checked.json. The row: the titles, the official name, the description, the plot outline (a blob when too long),
+    /// the cast (role, villain, actor, character {en, zh, alt}, who, the faces the faces step paired and the first one's portrait), the claims as a blob, entryVersion 2.
+    /// Refused (the list of reasons) when a step's output is missing, the plot outline is still over its hard limit, a lead has no face, or the description does not name the female lead.
+    /// </summary>
+    public static (Plan? Plan, List<string> Bad) FromSteps(string dir, string upload, string nowUtc)
+    {
+        var bad = new List<string>(); var notes = new List<string>();
+        JsonObject? Read(string rel) { var f = Path.Combine(dir, rel); if (!File.Exists(f)) { bad.Add($"{rel} is missing (run that step and its check)"); return null; } return JsonNode.Parse(File.ReadAllText(f)) as JsonObject; }
+        var roster = Read(Roster.CheckedFile); var faces = Read(Path.Combine("faces", "checked.json")); var story = Read(Path.Combine(Story.Folder, "checked.json"));
+        var summary = Read(Path.Combine(Summary.Folder, "checked.json")); var cast = Read(Path.Combine(Cast.Folder, "checked.json"));
+        if (bad.Count > 0) return (null, bad);
+        var chars = ((JsonArray)roster!["characters"]!).OfType<JsonObject>().ToDictionary(c => (string)c["id"]!, c => c);
+        string? S(JsonNode? n) => n is JsonValue v && v.TryGetValue<string>(out var s) ? s.Trim() : null;
+        string? te = S(summary!["title"]?["en"]), tz = S(summary["title"]?["zh"]), ne = S(summary["officialName"]?["en"]), nz = S(summary["officialName"]?["zh"]), de = S(summary["description"]?["en"]), po = S(summary["plotOutline"]?["en"]);
+        if (string.IsNullOrEmpty(te)) bad.Add("summary: no title.en"); if (string.IsNullOrEmpty(de)) bad.Add("summary: no description"); if (string.IsNullOrEmpty(po)) bad.Add("summary: no plot outline");
+        if ((bool?)summary["stats"]?["needsShortening"] == true) bad.Add("summary: the plot outline is still over its hard limit (shorten it, then summary-check --plot <the shorter one>)");
+        var castOut = new JsonArray();
+        foreach (var c in ((JsonArray?)cast!["cast"] ?? []).OfType<JsonObject>())
+        {
+            var id = (string)c["c"]!; if (!chars.TryGetValue(id, out var ch)) { bad.Add($"cast: {id} is not in the roster"); continue; }
+            var fs = ((JsonArray?)c["faces"] ?? []).Select(f => (int)f!).ToList();
+            castOut.Add(new JsonObject
+            {
+                ["role"] = (string?)c["role"], ["villain"] = (bool?)c["villain"] ?? false, ["actor"] = (string?)c["actor"], ["who"] = (string?)c["who"],
+                ["character"] = new JsonObject { ["en"] = (string?)ch["en"], ["zh"] = (string?)ch["zh"], ["alt"] = ((JsonArray?)ch["alt"] ?? []).DeepClone() },
+                ["cluster"] = fs.Count > 0 ? fs[0] : null, ["faces"] = new JsonArray(fs.Select(f => (JsonNode?)f).ToArray()), ["portrait"] = fs.Count > 0 ? $"cast/portrait_{fs[0]}.jpg" : null,
+            });
+        }
+        // across the steps: both leads, each with a face; the description names the female lead
+        foreach (var r in new[] { "female lead", "male lead" })
+        {
+            var leads = castOut.OfType<JsonObject>().Where(x => (string?)x["role"] == r).ToList();
+            if (leads.Count == 0) bad.Add($"cast: no {r}");
+            foreach (var l in leads) if (l["cluster"] == null) bad.Add($"cast: the {r} {l["character"]?["en"]} has no face (the faces step paired none with them)");
+        }
+        var fl = castOut.OfType<JsonObject>().FirstOrDefault(x => (string?)x["role"] == "female lead");
+        if (fl != null && de != null && (string?)fl["character"]?["en"] is { Length: > 0 } fn && !de.Contains(fn, StringComparison.OrdinalIgnoreCase)) bad.Add($"description: does not name the female lead {fn}");
+        var claims = (JsonArray?)story!["claims"] ?? [];
+        if (claims.Count == 0) bad.Add("story: no claims");
+        if (bad.Count > 0) return (null, bad);
+        var row = new JsonObject
+        {
+            ["entryTitle"] = te, ["entryTitleZh"] = tz ?? "", ["entryName"] = ne ?? "", ["entryNameZh"] = nz ?? "", ["entryDescription"] = de, ["entryCast"] = castOut.ToJsonString(),
+            ["entryCuesBlob"] = "", ["entryClaimsBlob"] = "entry/claims.en.json", ["entryAt"] = nowUtc, ["entryVersion"] = 2,
+            ["entrySource"] = "pipeline: " + string.Join(", ", new[] { "roster", "faces", "story", "summary", "cast" }.Select(n => PromptFile.Load(n).Version)),
+        };
+        var blobs = new Dictionary<string, byte[]> { ["entry/claims.en.json"] = Encoding.UTF8.GetBytes(new JsonObject { ["v"] = 1, ["claims"] = claims.DeepClone() }.ToJsonString()) };
+        if (po!.Length <= TableTextMax) { row["entryPlotOutline"] = po; row["entryPlotBlob"] = ""; }
+        else { blobs["entry/plot.en.txt"] = Encoding.UTF8.GetBytes(po); row["entryPlotOutline"] = ""; row["entryPlotBlob"] = "entry/plot.en.txt"; notes.Add($"plot outline is {po.Length} characters: it goes to the blob entry/plot.en.txt"); }
+        notes.Add($"{castOut.Count} cast member(s), {claims.Count} claim(s) to the blob entry/claims.en.json");
+        return (new Plan(upload, row, blobs, notes), bad);
     }
 
     /// <summary>

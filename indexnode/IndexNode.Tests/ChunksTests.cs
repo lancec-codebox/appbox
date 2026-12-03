@@ -143,6 +143,29 @@ public class ChunksTests
     }
 
     [Fact]
+    public void The_entry_comes_from_the_step_outputs_and_is_refused_until_the_steps_agree()
+    {
+        var d = Folder();
+        var (none, why) = Entry.FromSteps(d, "up1", "2026-12-03T00:00:00Z");
+        Assert.Null(none); Assert.Contains(why, w => w.Contains("faces") && w.Contains("missing"));
+        File.WriteAllText(Path.Combine(d, Roster.CheckedFile), """{"premise":{"en":"p"},"characters":[{"id":"c1","zh":"楚若雪","en":"Chu Ruoxue","alt":["Chloe"]},{"id":"c2","zh":"傅凌声","en":"Fu Lingsheng","alt":[]}]}""");
+        foreach (var f in new[] { "faces", Story.Folder, Summary.Folder, Cast.Folder }) Directory.CreateDirectory(Path.Combine(d, f));
+        File.WriteAllText(Path.Combine(d, "faces", "checked.json"), """{"faces":[{"face":3,"c":"c1"}]}""");
+        File.WriteAllText(Path.Combine(d, Story.Folder, "checked.json"), """{"claims":[{"claim":"Fu Lingsheng sets 99 conditions","times":["0:00:10"]}]}""");
+        File.WriteAllText(Path.Combine(d, Summary.Folder, "checked.json"), """{"title":{"en":"A Title","zh":"标题"},"officialName":null,"description":{"en":"A woman wakes up as Chu Ruoxue."},"plotOutline":{"en":"The story."},"stats":{"needsShortening":false}}""");
+        File.WriteAllText(Path.Combine(d, Cast.Folder, "checked.json"), """{"cast":[{"c":"c1","role":"female lead","villain":false,"actor":"Lin Junyi","who":"the heroine","faces":[3]},{"c":"c2","role":"male lead","villain":false,"actor":null,"who":"her husband","faces":[]}]}""");
+        var (p1, w1) = Entry.FromSteps(d, "up1", "2026-12-03T00:00:00Z");
+        Assert.Null(p1); Assert.Equal(["cast: the male lead Fu Lingsheng has no face (the faces step paired none with them)"], w1);   // across the steps: a lead without a face stops the write
+        File.WriteAllText(Path.Combine(d, Cast.Folder, "checked.json"), """{"cast":[{"c":"c1","role":"female lead","villain":false,"actor":"Lin Junyi","who":"the heroine","faces":[3]},{"c":"c2","role":"male lead","villain":false,"actor":null,"who":"her husband","faces":[7]}]}""");
+        var (p2, w2) = Entry.FromSteps(d, "up1", "2026-12-03T00:00:00Z");
+        Assert.Empty(w2);
+        Assert.Equal(("A Title", 2, "entry/claims.en.json"), ((string)p2!.Row["entryTitle"]!, (int)p2.Row["entryVersion"]!, (string)p2.Row["entryClaimsBlob"]!));
+        var c = JsonNode.Parse((string)p2.Row["entryCast"]!)!.AsArray();
+        Assert.Equal(("female lead", 3, "cast/portrait_3.jpg", "Chloe"), ((string)c[0]!["role"]!, (int)c[0]!["cluster"]!, (string)c[0]!["portrait"]!, (string)c[0]!["character"]!["alt"]![0]!));
+        Assert.True(p2.Blobs.ContainsKey("entry/claims.en.json")); Assert.StartsWith("pipeline: roster-", (string)p2.Row["entrySource"]!);
+    }
+
+    [Fact]
     public void A_face_the_vote_leaves_split_is_asked_about_alone_and_the_answer_replaces_the_vote()
     {
         var d = Folder(); Chunks.Build(d);
