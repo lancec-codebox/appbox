@@ -8,6 +8,7 @@ public static class MediaCommand
         if (a.Positional.FirstOrDefault() == "selftest") return await SelfTestAsync(a);
         if (a.Positional.FirstOrDefault() == "verify") return await VerifyAsync(a);
         if (a.Positional.FirstOrDefault() == "reflat") return await ReflatAsync(a);
+        if (a.Positional.FirstOrDefault() == "youtube-repair") return await YoutubeRepairAsync(a);
         if (a.Positional.FirstOrDefault() != "import") throw new ArgumentException("media import [--out-local <dir> | --from-local <dir>] | media selftest | media verify [--limit N] | media reflat --section ai [--dry-run]");
         var (_, store, paths, http) = Commands.Open(a); using var _h = http;
         var table = MediaTables.For(store);
@@ -87,5 +88,76 @@ public static class MediaCommand
         Console.WriteLine(SeqBlobs.ReportText(p).Split('\n')[0]);
         if (outDir == null) throw new ArgumentException("seq renumber --out-local <dir> (plan) then --from-local <dir> (apply, with the queue drained and no live leases)");
         SeqBlobs.WriteLocal(p, outDir); Console.WriteLine($"plan written to {outDir}"); return 0;
+    }
+    /// <summary>
+    /// 0.13.141 "media youtube-repair [--dry-run] [--per-minute 150] [--limit N] [--hydrate]" (owner 2026-12-03: "whatever youtube derived data should be in the video.json and table entry";
+    /// "I thought we already got all of the YouTube details"): no YouTube call. Every upload row whose youtube section or title is missing:
+    ///   - its video.json has the youtube metadata (a sample-only upload: the runner nodes wrote video.json without the table): the row gets the youtube section and its flat fields (one batch merge per 100 rows);
+    ///   - its video.json has only the url and duration: the section is rebuilt from the stored info.json (download.zip's, else sample/info.json) with VideoJson.YoutubeFrom, the download stage's own code,
+    ///     adding only the keys the section lacks, through VideoJson.UpdateAsync (video.json, the aggregate and the row, as every writer does). A ghosted download.zip is skipped unless --hydrate.
+    /// A row that had titleFrom "listing" (the listing fill of 2026-12-03) gets titleFrom "youtube".
+    /// </summary>
+    static async Task<int> YoutubeRepairAsync(Args a)
+    {
+        var (_, store, paths, http) = Commands.Open(a); using var _h = http;
+        var table = MediaTables.For(store) ?? throw new InvalidOperationException("media youtube-repair needs the media table (config set-media-table-sas or INDEXNODE_MEDIA_TABLE_SAS_URL)");
+        bool dry = a.Has("dry-run"), hydrate = a.Has("hydrate"); int per = a.Get("per-minute") is { } pm ? int.Parse(pm) : 150; int limit = a.Get("limit") is { } lm ? int.Parse(lm) : int.MaxValue;
+        var ct = CancellationToken.None; var yt = MediaRecords.Prop("youtube");
+        var rows = await table.QueryAsync($"PartitionKey eq '{MediaTables.Upload}'", [yt, "title", "titleFrom"], ct);
+        static bool HasTitle(string? sec) { try { return sec != null && System.Text.Json.Nodes.JsonNode.Parse(sec) is System.Text.Json.Nodes.JsonObject o && o["title"] != null; } catch (System.Text.Json.JsonException) { return false; } }
+        var need = rows.Where(r => !HasTitle(r.Str(yt)) || r.Str("title") == null).Take(limit).ToList();
+        Console.WriteLine($"{rows.Count} upload row(s); {need.Count} without the youtube metadata{(dry ? " (dry run: nothing written)" : "")}");
+        int tableOnly = 0, fromZip = 0, fromSample = 0, ghosts = 0, noDoc = 0, noInfo = 0, failed = 0, n = 0; var batch = new List<(string, System.Text.Json.Nodes.JsonObject)>();
+        var gap = TimeSpan.FromMinutes(1) / Math.Max(1, per); var last = DateTime.UtcNow;
+        async Task Pace(int ops) { var due = last + gap * ops; var w = due - DateTime.UtcNow; if (w > TimeSpan.Zero) await Task.Delay(w); last = DateTime.UtcNow; }
+        async Task Flush() { if (batch.Count == 0) return; if (!dry) { await Pace(1); await table.BatchInsertOrMergeAsync(MediaTables.Upload, batch.ToList(), ct); } batch.Clear(); }
+        foreach (var r in need)
+        {
+            var id = r.RowKey; n++;
+            try
+            {
+                await Pace(1); var doc = await VideoJson.ReadBlobAsync(store, paths, id, ct, fresh: true);
+                if (doc == null) { noDoc++; continue; }
+                var y = doc.Root["youtube"] as System.Text.Json.Nodes.JsonObject;
+                if (y?["title"] != null)
+                {   // the metadata is in video.json: the row gets that section (and its flat fields) only
+                    var props = MediaRecords.Props(doc.Root, ["youtube"]); if (r.Str("titleFrom") != null) props["titleFrom"] = "youtube";
+                    batch.Add((id, props)); tableOnly++; if (batch.Count >= 100) await Flush(); continue;
+                }
+                System.Text.Json.Nodes.JsonObject? info = null; string? from = null;
+                var zipName = paths.Video(id, "download.zip");
+                await Pace(1); var h = await store.HeadAsync(zipName, ct);
+                if (h != null && (h.Size >= ZipOpen.MinZip || hydrate))
+                {
+                    await Pace(3); var zh = await ZipOpen.HeadReadableAsync(store, zipName, ct, mustBeZip: false);
+                    if (zh != null && zh.Size >= ZipOpen.MinZip)
+                    {
+                        var src = new BlobZipSource(store, zipName, zh.Size, zh.ETag, zh.Metadata.GetValueOrDefault("idx_sha256"));
+                        var e = (await ZipFormat.ReadDirectoryAsync(src, ct, 4096)).FirstOrDefault(x => x.Name == "info.json");
+                        if (e != null && e.Size < 64 * 1024 * 1024) { info = System.Text.Json.Nodes.JsonNode.Parse(await ZipFormat.ReadMemberAsync(src, e, ct)) as System.Text.Json.Nodes.JsonObject; from = "zip"; }
+                    }
+                }
+                else if (h != null) ghosts++;
+                if (info == null) { await Pace(1); if (await store.GetAsync(paths.Video(id, "sample/info.json"), ct) is { } sc) { info = System.Text.Json.Nodes.JsonNode.Parse(sc.Data) as System.Text.Json.Nodes.JsonObject; from = "sample"; } }
+                if (info == null) { noInfo++; continue; }
+                var fresh = VideoJson.YoutubeFrom(info, id, (string?)y?["url"], (double?)y?["durationSeconds"], (string?)doc.Root["download"]?["audioLanguage"]);
+                if (from == "zip") fromZip++; else fromSample++;
+                if (dry) continue;
+                await Pace(4);
+                await VideoJson.UpdateAsync(store, paths, id, root =>
+                {
+                    var cur = root["youtube"] as System.Text.Json.Nodes.JsonObject ?? new System.Text.Json.Nodes.JsonObject();
+                    foreach (var kv in fresh) if (!cur.ContainsKey(kv.Key)) cur[kv.Key] = kv.Value?.DeepClone();
+                    root["youtube"] = cur;
+                }, ct);
+                if (r.Str("titleFrom") != null) batch.Add((id, new System.Text.Json.Nodes.JsonObject { ["titleFrom"] = "youtube" }));
+                if (batch.Count >= 100) await Flush();
+            }
+            catch (Exception e) when (e is not OperationCanceledException) { failed++; Console.WriteLine($"  {id}: {e.Message}"); }
+            if (n % 200 == 0) Console.WriteLine($"{n}/{need.Count}: table only {tableOnly}, from download.zip {fromZip}, from sample/info.json {fromSample}, ghosts skipped {ghosts}, no video.json {noDoc}, no info.json {noInfo}, failed {failed}");
+        }
+        await Flush();
+        Console.WriteLine($"youtube-repair: {need.Count} row(s): {(dry ? "would write " : "")}table only {tableOnly}, rebuilt from download.zip {fromZip}, from sample/info.json {fromSample}; ghosted download.zip skipped {ghosts}{(hydrate ? "" : " (--hydrate reads them)")}, no video.json {noDoc}, no info.json {noInfo}, failed {failed}");
+        return failed > 0 ? 1 : 0;
     }
 }

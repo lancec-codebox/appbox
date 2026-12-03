@@ -126,6 +126,7 @@ public static class Program
         indexnode queue rebuild-snapshot [--dry-run]   (0.13.35: replays the sealed log segments and puts back the done entries an older snapshot compaction dropped; writes only if the snapshot is unchanged)
         indexnode control media-table-read on|off   (0.13.37: default off; readers use video.json and the aggregate; writes stay dual when a table is configured)
         indexnode media reflat --section ai [--dry-run]   (0.13.115: a section's flat query fields re-derived from each row's own s_<section>, only the differing ones merged, batches of 100; no blob)
+        indexnode media youtube-repair [--dry-run] [--per-minute 150] [--limit N] [--hydrate] [--storage-max N]   (0.13.141: rows without the youtube metadata get it from video.json, or video.json and the row get it from the stored info.json; no YouTube call)
         indexnode media selftest | media verify [--limit N]   (0.13.37: selftest: the table's calls against a scratch partition, then cleanup; verify: read-only, row against video.json section by section)
         indexnode control ai-dramas on|off
         indexnode region [--stages a,b]   (0.13.17: read-only: what this machine detects (IMDS, placement, env), control.json's region, and whether a node here could run the region-only stages)
