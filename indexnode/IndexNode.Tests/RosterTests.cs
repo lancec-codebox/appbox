@@ -9,7 +9,7 @@ public class RosterTests
     static async Task<string> Export()
     {
         var d = Directory.CreateTempSubdirectory("rosterjob").FullName;
-        File.WriteAllText(Path.Combine(d, "info.json"), """{"title":"穿书女配","duration":600,"description":""}""");
+        File.WriteAllText(Path.Combine(d, "info.json"), """{"title":"穿书女配","duration":600,"description":"💃 FL：Lin Junyi/林君怡\n🕴 ML：Li Yutong/李昱潼"}""");
         Directory.CreateDirectory(Path.Combine(d, "asr"));
         File.WriteAllText(Path.Combine(d, "asr", Transcribe.ModelName + ".zh.vtt"), "WEBVTT\n\n00:00:01.000 --> 00:00:03.000\n楚小姐，傅总到了\n\n00:00:05.000 --> 00:00:07.000\n弱雪，你别走\n\n00:01:00.000 --> 00:01:02.000\n傅凌声，我不嫁\n");
         Directory.CreateDirectory(Path.Combine(d, "subs"));
@@ -71,7 +71,7 @@ public class RosterTests
         Assert.Empty(r.Errors);
         var c = r.Roster["characters"]![0]!;
         Assert.Equal(["Chloe"], ((JsonArray)c["alt"]!).Select(x => (string)x!)); Assert.Equal(["楚小姐"], ((JsonArray)c["aliases"]!).Select(x => (string)x!)); Assert.Equal(["弱雪"], ((JsonArray)c["variants"]!).Select(x => (string)x!));
-        Assert.Contains(r.Notes, n => n.Contains("\"Lin Junyi\" removed")); Assert.Contains(r.Notes, n => n.Contains("\"老板\" removed"));
+        Assert.Contains(r.Notes, n => n.Contains("\"Lin Junyi\" removed (an actor's name"));   // the description credits her: "FL：Lin Junyi/林君怡" (a fullwidth colon) Assert.Contains(r.Notes, n => n.Contains("\"老板\" removed"));
     }
 
     [Fact]

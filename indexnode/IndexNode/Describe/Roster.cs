@@ -149,6 +149,8 @@ public static class Roster
             if (bad.Count > 0) notes.Add($"{what}: time(s) not at a line: {string.Join(", ", bad)}");
             return ts;
         }
+        var actors = Entry.ActorCredits(description);   // "FL：Lin Junyi/林君怡": the actors, never a character's name
+        bool IsActor(string n) => actors.Any(x => x.Equals(n, StringComparison.OrdinalIgnoreCase));
         bool InEnglish(string n) => subsEn.Any(l => Regex.IsMatch(l.Text, @"\b" + Regex.Escape(n) + @"\b", RegexOptions.IgnoreCase)) || Regex.IsMatch(description, @"\b" + Regex.Escape(n) + @"\b", RegexOptions.IgnoreCase);
         var premise = S(a["premise"]?["en"]);
         if (premise.Length == 0) errors.Add("premise.en is empty"); else if (HasHan(premise)) errors.Add("premise.en has Chinese");
@@ -168,7 +170,8 @@ public static class Roster
             List<string> alt = Strings(c["alt"]), aliases = Strings(c["aliases"]), variants = Strings(c["variants"]);
             foreach (var x in alt.Where(HasHan)) errors.Add($"{label}: alt \"{x}\" has Chinese (alt is the uploader's other names, e.g. English)");
             // an other name the uploader's English and the description never use is not one (the first answer gave the ACTORS' names from the YouTube title); the same as the pinyin adds nothing
-            foreach (var x in alt.Where(x => !HasHan(x) && (!InEnglish(x) || x.Equals(en, StringComparison.OrdinalIgnoreCase))).ToList()) { alt.Remove(x); notes.Add($"{label}: alt \"{x}\" removed ({(x.Equals(en, StringComparison.OrdinalIgnoreCase) ? "the same as en" : "not in the uploader's English or the description")})"); }
+            foreach (var x in alt.Where(x => !HasHan(x) && (IsActor(x) || !InEnglish(x) || x.Equals(en, StringComparison.OrdinalIgnoreCase))).ToList()) { alt.Remove(x); notes.Add($"{label}: alt \"{x}\" removed ({(IsActor(x) ? "an actor's name in the description's credits" : x.Equals(en, StringComparison.OrdinalIgnoreCase) ? "the same as en" : "not in the uploader's English or the description")})"); }
+            foreach (var x in aliases.Where(IsActor).ToList()) { aliases.Remove(x); notes.Add($"{label}: alias \"{x}\" removed (an actor's name in the description's credits)"); }
             foreach (var x in aliases.Where(AddressWords.Contains).ToList()) { aliases.Remove(x); notes.Add($"{label}: alias \"{x}\" removed (said to many people)"); }
             foreach (var x in variants.Where(x => aliases.Contains(x) || x == zh).ToList()) variants.Remove(x);
             foreach (var x in aliases.Concat(variants).Where(x => !HasHan(x))) notes.Add($"{label}: alias/variant \"{x}\" has no Chinese");

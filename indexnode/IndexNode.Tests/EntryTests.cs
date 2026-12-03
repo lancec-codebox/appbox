@@ -62,6 +62,14 @@ public class EntryTests
     }
 
     [Fact]
+    public void Patterns_see_fullwidth_and_other_variant_punctuation_as_the_plain_kind_and_credits_are_read_from_role_lines()
+    {
+        Assert.Equal("FL:Lin Junyi/林君怡 - A&B(x),y", Entry.Fold("ＦＬ：Lin Junyi／林君怡 — Ａ＆Ｂ（x）、y"));
+        Assert.Equal(["Lin Junyi", "林君怡", "Li Yutong", "李昱潼", "尤洋", "胡家豪"], Entry.ActorCredits("🎬 劇名：黑千金\n💃 FL：Lin Junyi/林君怡\n🕴 ML: Li Yutong / 李昱潼\n主演 — 尤洋、胡家豪\n#短劇"));
+        Assert.Equal(["ＭＬ：胡家豪"], Entry.CommentsNamingActors(["ＭＬ：胡家豪", "男主帥"]));   // a comment written with fullwidth letters and colon
+    }
+
+    [Fact]
     public async Task Comments_that_name_the_actors_go_to_the_export_and_questions_do_not()
     {
         Assert.Equal(["ML : Bo/Bai ChengJun 柏程俊 &   FL : You Yang 尤洋", "女主：黎晟萱", "FL - You Yang", "男主 —胡家豪"],

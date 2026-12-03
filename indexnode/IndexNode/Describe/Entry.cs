@@ -26,6 +26,14 @@ public static class Entry
     /// <summary>One stored comment: its id, the id of the comment it answers ("root" for a top-level one), its text.</summary>
     public sealed record Comment(string Id, string Parent, string Text);
 
+    /// <summary>
+    /// Text as patterns see it (owner, 2026-12-02: "What is this character '：' ... we need to account for it as an alternative to a normal colon"; "Might be other ones as well"): NFKC turns
+    /// fullwidth letters, digits and punctuation into the plain ones (ＦＬ：→FL:, ／, ＆, （）, the ideographic space), every dash form becomes '-' and the list comma 、 a ','. Only for matching:
+    /// what is kept or shown is the original text.
+    /// </summary>
+    public static string Fold(string s) => Dashes.Replace(s.Normalize(System.Text.NormalizationForm.FormKC), "-").Replace('、', ',');
+    static readonly System.Text.RegularExpressions.Regex Dashes = new(@"[\u2010-\u2015\u2212\uFE58\uFE63]", System.Text.RegularExpressions.RegexOptions.Compiled);
+
     // a role: the leads, the second leads and the villains (owner, 2026-12-02: "We can also include second lead / villain names")
     const string RoleWord = @"(?:\b(?:FL|ML|SFL|SML|2FL|2ML|FL2|ML2)\b|second (?:male |female )?lead|villain(?:ess)?|女主角?|男主角?|女一|男一|女二|男二|女配|男配|反派|主演|演员|演員|\bcast\b)";
     static readonly System.Text.RegularExpressions.Regex NamesActor = new(RoleWord + @"\s*[:：\-–—－]\s*(?![吗嗎呢？?什谁誰哪])[\p{IsCJKUnifiedIdeographs}A-Za-z][\p{IsCJKUnifiedIdeographs}A-Za-z .·]{1,30}", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
@@ -47,12 +55,31 @@ public static class Entry
         {
             if (res.Count >= max) break;
             if (string.IsNullOrWhiteSpace(c.Text)) continue;
-            if (NamesActor.IsMatch(c.Text)) { if (seen.Add(One(c.Text))) res.Add(One(c.Text)); continue; }
-            if (c.Parent == "root" && AsksName.IsMatch(c.Text) && replies.TryGetValue(c.Id, out var rs) && rs.Count > 0 && seen.Add("Q: " + One(c.Text)))
+            var folded = Fold(c.Text);
+            if (NamesActor.IsMatch(folded)) { if (seen.Add(One(c.Text))) res.Add(One(c.Text)); continue; }
+            if (c.Parent == "root" && AsksName.IsMatch(folded) && replies.TryGetValue(c.Id, out var rs) && rs.Count > 0 && seen.Add("Q: " + One(c.Text)))
                 res.Add("Q: " + One(c.Text) + "\n" + string.Join("\n", rs.Take(6).Select(r => "  reply: " + One(r.Text))));
         }
         return res;
     }
+    /// <summary>
+    /// The actors a text credits on a role line ("💃 FL：Lin Junyi/林君怡", "主演 — 尤洋、胡家豪"): the names after a role word and a colon or dash, split at / , & | and "and".
+    /// From the uploader's description these are the ACTORS: the roster check uses them to refuse an actor's name given as a character's other name.
+    /// </summary>
+    public static List<string> ActorCredits(string? text)
+    {
+        var res = new List<string>();
+        foreach (var line in Fold(text ?? "").Split('\n'))
+            foreach (System.Text.RegularExpressions.Match m in CreditLine.Matches(line))
+                foreach (var part in System.Text.RegularExpressions.Regex.Split(m.Groups[1].Value, @"\s*(?:[/,&|;]|\band\b|和|及)\s*"))
+                {
+                    var n = System.Text.RegularExpressions.Regex.Replace(part, @"[^\p{IsCJKUnifiedIdeographs}A-Za-z .·'-]", "").Trim(' ', '.', '-');
+                    if (n.Length >= 2 && n.Length <= 30 && !res.Contains(n)) res.Add(n);
+                }
+        return res;
+    }
+    static readonly System.Text.RegularExpressions.Regex CreditLine = new(RoleWord + @"\s*[:\-]\s*([^\n#]{2,80})", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+
     /// <summary>The same over plain texts (no replies known).</summary>
     public static List<string> CommentsNamingActors(IEnumerable<string> texts, int max = 20) => CommentsNamingActors(texts.Select((t, i) => new Comment("c" + i, "root", t)).ToList(), max);
 
