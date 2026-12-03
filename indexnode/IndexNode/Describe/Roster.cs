@@ -41,25 +41,27 @@ public static class Roster
     public static List<string> Rows(IReadOnlyList<ShapeCue> ours, IReadOnlyList<(string Lang, IReadOnlyList<ShapeCue> Cues)> tracks)
     {
         var rows = new List<(double T, int Order, string[] Cols)>(); var n = 1 + tracks.Count; int order = 0;
-        var used = tracks.Select(t => new bool[t.Cues.Count]).ToArray();
-        foreach (var c in ours)
-        {
-            var cols = new string[n]; cols[0] = One(c.Text);
-            for (int k = 0; k < tracks.Count; k++)
-            {
-                var hits = new List<string>();
-                for (int j = 0; j < tracks[k].Cues.Count; j++)
-                {
-                    var u = tracks[k].Cues[j]; var mid = (u.Start + u.End) / 2;
-                    if (!used[k][j] && mid >= c.Start - 0.5 && mid <= c.End + 0.5) { used[k][j] = true; hits.Add(One(u.Text)); }
-                }
-                cols[k + 1] = string.Join(" ", hits);
-            }
-            rows.Add((c.Start, order++, cols));
-        }
+        // each uploader line goes beside the one of our lines its middle falls inside, else the nearest within 0.5 s (8FIX2oCdyEY: two English lines landed on one line when matched the other way round)
+        var beside = ours.Select(_ => new List<string>[tracks.Count]).ToArray();
+        var alone = new List<(double T, int K, string Text)>();
         for (int k = 0; k < tracks.Count; k++)
-            for (int j = 0; j < tracks[k].Cues.Count; j++)
-                if (!used[k][j]) { var cols = new string[n]; cols[k + 1] = One(tracks[k].Cues[j].Text); rows.Add((tracks[k].Cues[j].Start, order++, cols)); }
+            foreach (var u in tracks[k].Cues)
+            {
+                var mid = (u.Start + u.End) / 2; int best = -1; double bestD = double.MaxValue;
+                for (int i = 0; i < ours.Count; i++)
+                {
+                    var dd = mid < ours[i].Start ? ours[i].Start - mid : mid > ours[i].End ? mid - ours[i].End : 0;
+                    if (dd < bestD) { bestD = dd; best = i; }
+                }
+                if (best >= 0 && bestD <= 0.5) (beside[best][k] ??= []).Add(One(u.Text)); else alone.Add((u.Start, k, One(u.Text)));
+            }
+        for (int i = 0; i < ours.Count; i++)
+        {
+            var cols = new string[n]; cols[0] = One(ours[i].Text);
+            for (int k = 0; k < tracks.Count; k++) cols[k + 1] = beside[i][k] is { } b ? string.Join(" ", b) : "";
+            rows.Add((ours[i].Start, order++, cols));
+        }
+        foreach (var (t, k, text) in alone) { var cols = new string[n]; cols[k + 1] = text; rows.Add((t, order++, cols)); }
         return rows.OrderBy(r => r.T).ThenBy(r => r.Order).Select(r => $"[{Clock(r.T)}] " + string.Join(" | ", r.Cols.Select(x => string.IsNullOrEmpty(x) ? "-" : x))).ToList();
     }
 
