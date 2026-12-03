@@ -108,7 +108,27 @@ public class ChunksTests
         Assert.Contains("The twist", desc);   // a claim counts by its first time (0:01:00 is in the opening)
         var r = Summary.Check("""{"plotOutline":{"en":"Too short."}}""", """{"description":{"en":"One. Two."},"title":{"en":"A Villainess Rewrites Her Fate","zh":"恶毒女配改写命运"},"officialName":{"zh":"黑千金","en":"The Dark Heiress"}}""");
         Assert.Empty(r.Errors); Assert.Contains(r.Notes, n => n.Contains("words (300 to 900)"));
+        Assert.Equal(["Han (1)", "Fu (2)"], Summary.BareSurnames("A safer partner than Han. Mr. Fu likes Fu Lingsheng's plan; Fu agrees. Fu's choice.", ["Han Yichen", "Fu Lingsheng", "Mr. Fu"]));   // "Mr. Fu" and "Fu Lingsheng" are fine
         Assert.Equal("黑千金", (string)r.Checked["officialName"]!["zh"]!); Assert.Contains("A Villainess Rewrites Her Fate", r.Readable);
+    }
+
+    [Fact]
+    public void The_cast_gets_presence_numbers_and_an_actor_survives_only_when_the_uploader_named_them()
+    {
+        var d = Folder();
+        File.WriteAllText(Path.Combine(d, "manifest.json"), """{"upload":"up1","durationSeconds":1500,"youtube":{"description":"💃 FL：Lin Junyi/林君怡"},"credits":[]}""");
+        Directory.CreateDirectory(Path.Combine(d, "faces"));
+        File.WriteAllText(Path.Combine(d, "faces", "checked.json"), """{"faces":[{"face":3,"c":"c1"},{"face":7,"c":"c2"}]}""");
+        Directory.CreateDirectory(Path.Combine(d, Story.Folder));
+        File.WriteAllText(Path.Combine(d, Story.Folder, "checked.json"), """{"claims":[{"claim":"Fu Lingsheng sets 99 conditions and Chu Ruoxue agrees","times":["0:00:10"]}]}""");
+        var prompt = File.ReadAllText(Cast.BuildPrompt(d));
+        Assert.Contains("- c1 | 楚若雪 | Chu Ruoxue | the heroine | face on screen in 2 frames, named in 0 lines, in 1 facts", prompt); Assert.Contains("FL：Lin Junyi/林君怡", prompt);
+        var r = Cast.Check(d, """{"cast":[{"c":"c1","role":"female lead","villain":false,"actor":"Lin Junyi","who":"the heroine"},{"c":"c2","role":"male lead","villain":false,"actor":"Li Yutong","who":"her fiance"},{"c":"c9","role":"main"}]}""");
+        Assert.Empty(r.Errors);
+        var cast = ((JsonArray)r.Checked["cast"]!).OfType<JsonObject>().ToList();
+        Assert.Equal("Lin Junyi", (string)cast[0]["actor"]!); Assert.Null(cast[1]["actor"]);   // Li Yutong is not in the uploader's words here
+        Assert.Contains(r.Notes, n => n.Contains("\"Li Yutong\" is not in the uploader")); Assert.Contains(r.Notes, n => n.Contains("\"c9\" is not in the roster"));
+        Assert.Contains("female lead", r.Readable); Assert.Contains("actor Lin Junyi", r.Readable);
     }
 
     [Fact]

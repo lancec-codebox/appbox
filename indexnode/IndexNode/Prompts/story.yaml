@@ -3,8 +3,9 @@
 # an English track, else our Chinese); the model replies with the JSON only; `indexnode describe story-check` checks the times.
 # The C# fills the {placeholders}; there is no other copy of this text.
 # Prompt version history (newest first):
+#   story-2 (2026-12-02): full names, never a surname alone (owner: "mindful for first and last name").
 #   story-1 (2026-12-02): first version (owner: "Let's try a whole text call"). The claims of the 10-minute pieces (chunk-4) swapped who did what (who set the 99 conditions, who throws the party).
-version: story-1
+version: story-2
 
 intro: |
   You write down what happens in ONE short drama (a Chinese web drama uploaded to YouTube as one long video), as a list of facts in story order. Later steps write the plot summary and the description from your list alone, so it must be complete and exactly right. Everything you may use is in this message.
@@ -20,7 +21,7 @@ lines: |
 
 rules: |
   ## What to write
-  **claims**: 30 to 60 short statements in story order, the whole story to its ending (spoilers are wanted here). Each says who does what to whom, what someone learns, decides, plans, hides or reveals, and why when the drama says why ("Zhou Chuan set the fire himself and then 'rescued' Lin Xia, to win her family's backing"). Use the characters' English names from the list above. Before you write a claim, make sure of who says and does what in the lines it rests on: never give one person's words or deeds to another. Include every turn of the story: hidden identities and when they come out, betrayals, the reasons behind them, who ends up with whom, what happens to the villains.
+  **claims**: 30 to 60 short statements in story order, the whole story to its ending (spoilers are wanted here). Each says who does what to whom, what someone learns, decides, plans, hides or reveals, and why when the drama says why ("Zhou Chuan set the fire himself and then 'rescued' Lin Xia, to win her family's backing"). Use the characters' English names from the list above. Name people by their FULL name as the character list writes it (Han Yichen, Fu Lingsheng), every time: never the surname alone ("Han", "Fu"), which reads oddly in English and is ambiguous when relatives share it; a title and surname (Mr. Fu) only for a character the list itself calls that way. Before you write a claim, make sure of who says and does what in the lines it rests on: never give one person's words or deeds to another. Include every turn of the story: hidden identities and when they come out, betrayals, the reasons behind them, who ends up with whom, what happens to the villains.
   Each claim with `times`: 1 to 3 times copied exactly from the lines (`h:mm:ss`) that show it.
 
 answer: |

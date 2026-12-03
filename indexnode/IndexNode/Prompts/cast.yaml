@@ -1,0 +1,42 @@
+# The cast prompt (designs/entry-pipeline.md in drama-index): roles for the characters of ONE drama: the leads, the second leads, the villains, the main cast; actor names only from the uploader's
+# words; one line on who each is. `indexnode describe cast --export <folder>` builds it from the roster, the story claims and numbers code worked out (how often each face is on screen, how many lines
+# name each character, how many claims mention them); the model replies with the JSON only; `indexnode describe cast-check` checks it.
+# The C# fills the {placeholders}; there is no other copy of this text.
+# Prompt version history (newest first):
+#   cast-1 (2026-12-02): first version (owner: "there is also roles assignment (i.e. M/L lead, villain (sometimes called second FL/ML), main cast)"). Roles were left out of the roster on purpose
+#     (owner: "I don't think we need to ascribe roles in roster"): a roster-4 run made the novel's male lead the drama's male lead.
+version: cast-1
+
+intro: |
+  You write the cast list of ONE short drama (a Chinese web drama uploaded to YouTube as one long video) for its catalogue entry. Work only from what is in this message. Name people by their FULL name as the character list writes it (Han Yichen, Fu Lingsheng), every time: never the surname alone ("Han", "Fu"), which reads oddly in English and is ambiguous when relatives share it; a title and surname (Mr. Fu) only for a character the list itself calls that way.
+
+characters: |
+  ## The characters
+  Premise: {premise}
+  Each: id | Chinese name | English name | who (from an earlier step) | how present the character is: face on screen in N sampled frames (about one every 4 s; "-" when no face was matched), named in N lines, in N of the facts below.
+  {characters}
+
+claims: |
+  ## What happens
+  {count} facts in story order:
+  {claims}
+
+credits: |
+  ## The uploader's words (for actor names only)
+  The uploader's description:
+  {description}
+  Credits read from the video: {credits}
+  Viewer comments that name the actors: {comments}
+
+rules: |
+  ## What to write
+  For EVERY character above:
+  - `role`: exactly one of "female lead", "male lead", "second female lead", "second male lead", "main", "supporting", "minor". The leads are the pair THIS drama's story is built around (whom the story follows and who ends up together), not whoever a novel inside the story calls its lead. Second leads are the leads' rivals in love or the other couple. "main": others whose own actions drive the story; "supporting": recurring; "minor": a scene or two. Use the presence numbers as a guide, the story as the judge.
+  - `villain`: true when the character works against the leads as an antagonist (a second lead can be a villain), else false.
+  - `actor`: the actor's name only when the uploader's description, the credits or the comments give it for this role (lines like "FL：..." or "ML：..." name the actors of the female and male lead), written as given; else null. Never guess an actor.
+  - `who`: ONE short English line: who the character is to the leads and why it matters in the story, without the ending.
+
+answer: |
+  ## Your reply
+  Reply with ONE JSON object of exactly this shape and nothing else: no code fence, no words before or after it.
+  {"cast": [{"c": "c1", "role": "female lead", "villain": false, "actor": null, "who": "..."}]}

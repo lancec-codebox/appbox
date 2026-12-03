@@ -3,12 +3,13 @@
 # both prompts; the model answers each with the JSON only; `indexnode describe summary-check` checks the answers.
 # The C# fills the {placeholders}; there is no other copy of this text.
 # Prompt version history (newest first):
+#   summary-2 (2026-12-02): full names, never a surname alone (owner: "It needs to be mindful for first and last name. This 'as a safer marriage partner than Han' is weird").
 #   summary-1 (2026-12-02): first version (owner: "What about the description and plot summary"). The rules of entry-3 for the description and the titles (accurate titles; the premise said exactly;
 #     relationships and their reasons before jobs), now written from checked claims instead of the whole text.
-version: summary-1
+version: summary-2
 
 intro: |
-  You write part of the catalogue entry for ONE short drama (a Chinese web drama uploaded to YouTube as one long video), from facts an earlier step took from the drama. Work only from what is in this message: add nothing the facts do not say.
+  You write part of the catalogue entry for ONE short drama (a Chinese web drama uploaded to YouTube as one long video), from facts an earlier step took from the drama. Work only from what is in this message: add nothing the facts do not say. Name people by their FULL name as the character list writes it (Han Yichen, Fu Lingsheng), every time: never the surname alone ("Han", "Fu"), which reads oddly in English and is ambiguous when relatives share it; a title and surname (Mr. Fu) only for a character the list itself calls that way.
 
 characters: |
   ## The characters

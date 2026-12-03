@@ -1,0 +1,102 @@
+using System.Text;
+using System.Text.Json.Nodes;
+
+namespace IndexNode;
+
+/// <summary>
+/// 0.13.138 the cast step (owner, 2026-12-02: "there is also roles assignment (i.e. M/L lead, villain (sometimes called second FL/ML), main cast)"): one prompt with the roster, the story claims and
+/// numbers code worked out per character (face samples on screen from the faces step, lines that name them, claims that mention them), plus the uploader's description, credits and the comments
+/// naming actors. The answer: per character a role, villain or not, an actor only from the uploader's words, one line on who they are. Writes cast/prompt.md; <see cref="Check"/> checks an answer.
+/// </summary>
+public static class Cast
+{
+    public const string Folder = "cast";
+    public static readonly string[] Roles = ["female lead", "male lead", "second female lead", "second male lead", "main", "supporting", "minor"];
+
+    static JsonObject Json(string f) => JsonNode.Parse(File.ReadAllText(f)) as JsonObject ?? throw new ArgumentException(f + " is not a JSON object");
+
+    /// <summary>Per roster id: face samples on screen, the faces, named lines, claims that mention the character.</summary>
+    public static Dictionary<string, (int Screen, List<int> Faces, int Lines, int Claims)> Presence(string dir)
+    {
+        var roster = Json(Path.Combine(dir, Roster.CheckedFile));
+        var chars = ((JsonArray)roster["characters"]!).OfType<JsonObject>().ToList();
+        var samples = Chunks.FacesAt(dir).SelectMany(f => f.Clusters).GroupBy(c => c).ToDictionary(g => g.Key, g => g.Count());
+        var map = Path.Combine(dir, "faces", "checked.json");
+        var faceOf = File.Exists(map) ? ((JsonArray?)Json(map)["faces"] ?? []).OfType<JsonObject>().Select(f => ((int)f["face"]!, (string)f["c"]!)).ToList() : [];
+        var claims = File.Exists(Path.Combine(dir, Story.Folder, "checked.json")) ? Summary.Claims(dir).Select(c => c.Text).ToList() : [];
+        var res = new Dictionary<string, (int, List<int>, int, int)>();
+        foreach (var c in chars)
+        {
+            var id = (string)c["id"]!; var en = (string?)c["en"] ?? ""; var zh = (string?)c["zh"] ?? "";
+            var faces = faceOf.Where(x => x.Item2 == id).Select(x => x.Item1).ToList();
+            int lines = (int?)c["named"]?["textLines"] ?? 0;
+            int inClaims = en.Length == 0 ? 0 : claims.Count(t => t.Contains(en, StringComparison.OrdinalIgnoreCase) || (zh.Length > 0 && t.Contains(zh)));
+            res[id] = (faces.Sum(f => samples.GetValueOrDefault(f)), faces, lines, inClaims);
+        }
+        return res;
+    }
+
+    static (string Description, string Credits, string Comments) Words(string dir)
+    {
+        var m = Json(Path.Combine(dir, "manifest.json"));
+        var desc = ((string?)m["youtube"]?["description"] ?? "").Trim();
+        var credits = string.Join(" | ", ((JsonArray?)m["credits"] ?? []).Select(x => (string?)x ?? ""));
+        var cf = Path.Combine(dir, "comments.txt");
+        return (desc, credits, File.Exists(cf) ? File.ReadAllText(cf).Trim() : "");
+    }
+
+    public static string BuildPrompt(string dir)
+    {
+        var roster = Json(Path.Combine(dir, Roster.CheckedFile)); var pres = Presence(dir);
+        var claims = File.Exists(Path.Combine(dir, Story.Folder, "checked.json")) ? Summary.Claims(dir) : [];
+        var (desc, credits, comments) = Words(dir);
+        var pf = PromptFile.Load("cast"); var sb = new StringBuilder();
+        var lines = ((JsonArray)roster["characters"]!).OfType<JsonObject>().Select(c =>
+        {
+            var p = pres[(string)c["id"]!];
+            return $"- {c["id"]} | {((string?)c["zh"] is { Length: > 0 } z ? z : "-")} | {c["en"]} | {c["who"]} | face on screen in {(p.Faces.Count == 0 ? "-" : p.Screen.ToString())} frames, named in {p.Lines} lines, in {p.Claims} facts";
+        });
+        sb.AppendLine(pf.Text("intro").TrimEnd()).AppendLine();
+        sb.AppendLine(pf.Fill("characters", ("premise", (string?)roster["premise"]?["en"] ?? ""), ("characters", string.Join("\n", lines))).TrimEnd()).AppendLine();
+        sb.AppendLine(pf.Fill("claims", ("count", claims.Count.ToString()), ("claims", string.Join("\n", claims.Select(c => $"- {c.Text}")))).TrimEnd()).AppendLine();
+        sb.AppendLine(pf.Fill("credits", ("description", desc.Length == 0 ? "(none)" : desc), ("credits", credits.Length == 0 ? "none" : credits), ("comments", comments.Length == 0 ? "none" : "\n" + comments)).TrimEnd()).AppendLine();
+        sb.AppendLine(pf.Text("rules").TrimEnd()).AppendLine();
+        sb.AppendLine(pf.Text("answer").TrimEnd());
+        Directory.CreateDirectory(Path.Combine(dir, Folder));
+        var file = Path.Combine(dir, Folder, "prompt.md"); File.WriteAllText(file, sb.ToString());
+        return file;
+    }
+
+    /// <summary>Checks an answer: roster ids, roles, an actor only when the uploader's words have the name (folded: fullwidth and plain alike), one entry per character; a readable table.</summary>
+    public static Chunks.Result Check(string dir, string reply)
+    {
+        var errors = new List<string>(); var notes = new List<string>();
+        var roster = Json(Path.Combine(dir, Roster.CheckedFile));
+        var chars = ((JsonArray)roster["characters"]!).OfType<JsonObject>().ToDictionary(c => (string)c["id"]!, c => c);
+        var pres = Presence(dir); var (desc, credits, comments) = Words(dir);
+        var words = Entry.Fold(desc + "\n" + credits + "\n" + comments).ToLowerInvariant();
+        var a = Roster.ParseReply(reply);
+        if (a == null) { errors.Add("no JSON object in the reply"); return new Chunks.Result(new JsonObject(), errors, notes, ""); }
+        var cast = new JsonArray(); var seen = new HashSet<string>(); var sb = new StringBuilder();
+        foreach (var x in (a["cast"] as JsonArray)?.OfType<JsonObject>() ?? [])
+        {
+            var id = (string?)x["c"] ?? "";
+            if (!chars.ContainsKey(id)) { notes.Add($"\"{id}\" is not in the roster: dropped"); continue; }
+            if (!seen.Add(id)) { notes.Add($"{id}: twice: the first kept"); continue; }
+            var role = (string?)x["role"] ?? ""; if (!Roles.Contains(role)) { notes.Add($"{id}: role \"{role}\" is not one of {string.Join(", ", Roles)}: minor"); role = "minor"; }
+            var villain = x["villain"] is JsonValue vv && vv.TryGetValue<bool>(out var vb) && vb;
+            var actor = ((string?)x["actor"])?.Trim();
+            if (actor is { Length: > 0 } && !words.Contains(Entry.Fold(actor).ToLowerInvariant())) { notes.Add($"{id}: actor \"{actor}\" is not in the uploader's description, credits or comments: dropped"); actor = null; }
+            if (actor is { Length: 0 }) actor = null;
+            var p = pres[id];
+            cast.Add(new JsonObject { ["c"] = id, ["zh"] = (string?)chars[id]["zh"], ["en"] = (string?)chars[id]["en"], ["role"] = role, ["villain"] = villain, ["actor"] = actor, ["who"] = ((string?)x["who"] ?? "").Trim(),
+                ["faces"] = new JsonArray(p.Faces.Select(f => (JsonNode?)f).ToArray()), ["screen"] = p.Screen });
+        }
+        foreach (var id in chars.Keys.Where(k => !seen.Contains(k))) notes.Add($"{id} {chars[id]["en"]}: no role given");
+        foreach (var r in new[] { "female lead", "male lead" }) { var n = cast.Count(c => (string?)c!["role"] == r); if (n == 0) notes.Add($"no {r}"); else if (n > 2) notes.Add($"{n} characters are {r}"); }
+        var order = Roles.Select((r, i) => (r, i)).ToDictionary(x => x.r, x => x.i);
+        foreach (var c in cast.OfType<JsonObject>().OrderBy(c => order[(string)c["role"]!]).ThenByDescending(c => (int)c["screen"]!))
+            sb.AppendLine($"{c["role"],-18} {((bool)c["villain"]! ? "villain" : ""),-7} {c["zh"]} {c["en"],-26} {((string?)c["actor"] is { } ac ? "actor " + ac : ""),-28} faces {(((JsonArray)c["faces"]!).Count == 0 ? "-" : string.Join(",", ((JsonArray)c["faces"]!).Select(f => (int)f!)))} | {c["who"]}");
+        return new Chunks.Result(new JsonObject { ["v"] = 1, ["cast"] = cast }, errors, notes, sb.ToString());
+    }
+}

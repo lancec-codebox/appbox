@@ -135,6 +135,20 @@ public static class SiteCommands
             var fs = Chunks.FacesPrompt(fd, a.Get("scenes") is { } sc ? int.Parse(sc) : 4, 6, a.Get("width") is { } w ? int.Parse(w) : 330);
             Console.WriteLine($"describe faces: {fs.Count} face(s): {string.Join(", ", fs)}; faces/prompt.json ({new FileInfo(Path.Combine(fd, "faces", "prompt.json")).Length / 1024} KB) and faces/prompt.md"); return 0;
         }
+        if (a.Positional.FirstOrDefault() == "cast")
+        {
+            var cd = a.Get("export") ?? throw new ArgumentException("describe cast --export <folder>   (after the roster, faces and story steps)");
+            var cf = Cast.BuildPrompt(cd); Console.WriteLine($"describe cast: {cf} ({new FileInfo(cf).Length / 1024} KB)"); return 0;
+        }
+        if (a.Positional.FirstOrDefault() == "cast-check")
+        {
+            var cd = a.Get("export") ?? throw new ArgumentException("describe cast-check --export <folder> [--from <reply>]");
+            var cr = Cast.Check(cd, File.ReadAllText(a.Get("from") ?? Path.Combine(cd, Cast.Folder, "reply.txt")));
+            foreach (var e in cr.Errors) Console.WriteLine("ERROR: " + e);
+            if (cr.Errors.Count > 0) return 1;
+            File.WriteAllText(Path.Combine(cd, Cast.Folder, "checked.json"), cr.Checked.ToJsonString(Roster.Pretty)); File.WriteAllText(Path.Combine(cd, Cast.Folder, "cast.txt"), cr.Readable);
+            Console.Write(cr.Readable); foreach (var x in cr.Notes) Console.WriteLine("note: " + x); return 0;
+        }
         if (a.Positional.FirstOrDefault() == "summary")
         {
             var sd = a.Get("export") ?? throw new ArgumentException("describe summary --export <folder>   (after describe story-check)");
@@ -143,7 +157,7 @@ public static class SiteCommands
         if (a.Positional.FirstOrDefault() == "summary-check")
         {
             var sd = a.Get("export") ?? throw new ArgumentException("describe summary-check --export <folder> [--plot <reply>] [--desc <reply>]");
-            var sr = Summary.Check(File.ReadAllText(a.Get("plot") ?? Path.Combine(sd, Summary.Folder, "plot.reply.txt")), File.ReadAllText(a.Get("desc") ?? Path.Combine(sd, Summary.Folder, "description.reply.txt")));
+            var sr = Summary.Check(File.ReadAllText(a.Get("plot") ?? Path.Combine(sd, Summary.Folder, "plot.reply.txt")), File.ReadAllText(a.Get("desc") ?? Path.Combine(sd, Summary.Folder, "description.reply.txt")), (JsonNode.Parse(File.ReadAllText(Path.Combine(sd, Roster.CheckedFile)))?["characters"] as JsonArray ?? []).Select(c => (string?)c?["en"] ?? ""));
             foreach (var e in sr.Errors) Console.WriteLine("ERROR: " + e);
             if (sr.Errors.Count > 0) return 1;
             File.WriteAllText(Path.Combine(sd, Summary.Folder, "checked.json"), sr.Checked.ToJsonString(Roster.Pretty)); File.WriteAllText(Path.Combine(sd, Summary.Folder, "entry.txt"), sr.Readable);
