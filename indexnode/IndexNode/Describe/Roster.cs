@@ -24,6 +24,9 @@ public static class Roster
         "大伯", "大伯母", "伯父", "女儿", "儿子", "侄女", "侄子", "boss", "兄弟", "美女", "帅哥", "小可爱",
     ];
 
+    /// <summary>A title or its translation is not another name (roster-2 on 8FIX2oCdyEY: "Miss Chu", "Young Master Fu", "Mrs. Fu", "Old Mr. Fu").</summary>
+    static readonly Regex TitleWord = new(@"\b(?:Miss|Mr|Mrs|Ms|Master|Young|Old|Madam|Madame|Sir|Boss|Uncle|Aunt|Auntie|Grandpa|Grandma|Brother|Sister|President|CEO|Dr|Doctor|Secretary|Lady|Lord|Manager|Director|Chairman)\b\.?", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
     public static JsonObject Example(string upload) => new()
     {
         ["v"] = Entry.V, ["upload"] = upload, ["source"] = "",
@@ -38,7 +41,8 @@ public static class Roster
     /// The lines: ours, each with the uploader's lines whose middle falls inside it (±0.5 s) beside it; an uploader line that falls beside none of ours gets a row of its own at its time.
     /// Columns: our Chinese, then one per uploader track. A track that is shifted (designs: misaligned subtitles) pairs wrongly here; the roster only needs the names, and the chunk step aligns first.
     /// </summary>
-    public static List<string> Rows(IReadOnlyList<ShapeCue> ours, IReadOnlyList<(string Lang, IReadOnlyList<ShapeCue> Cues)> tracks)
+    /// <param name="heard">Per line of ours: true when it came from speech recognition (marked "~"); null when all of them did (nothing to tell apart).</param>
+    public static List<string> Rows(IReadOnlyList<ShapeCue> ours, IReadOnlyList<(string Lang, IReadOnlyList<ShapeCue> Cues)> tracks, bool[]? heard = null)
     {
         var rows = new List<(double T, int Order, string[] Cols)>(); var n = 1 + tracks.Count; int order = 0;
         // each uploader line goes beside the one of our lines its middle falls inside, else the nearest within 0.5 s (8FIX2oCdyEY: two English lines landed on one line when matched the other way round)
@@ -57,7 +61,7 @@ public static class Roster
             }
         for (int i = 0; i < ours.Count; i++)
         {
-            var cols = new string[n]; cols[0] = One(ours[i].Text);
+            var cols = new string[n]; cols[0] = (heard != null && heard[i] ? "~" : "") + One(ours[i].Text);
             for (int k = 0; k < tracks.Count; k++) cols[k + 1] = beside[i][k] is { } b ? string.Join(" ", b) : "";
             rows.Add((ours[i].Start, order++, cols));
         }
@@ -92,9 +96,9 @@ public static class Roster
     }
 
     /// <summary>The whole prompt: intro, the evidence, the lines, the name candidates, the rules, the answer's shape. One message; the model replies with the JSON only.</summary>
-    public static string FullPrompt(PromptFile pf, Dictionary<string, string> inputs, IReadOnlyList<ShapeCue> ours, IReadOnlyList<(string Lang, IReadOnlyList<ShapeCue> Cues)> tracks, string upload)
+    public static string FullPrompt(PromptFile pf, Dictionary<string, string> inputs, IReadOnlyList<ShapeCue> ours, IReadOnlyList<(string Lang, IReadOnlyList<ShapeCue> Cues)> tracks, string upload, bool[]? heard = null)
     {
-        var rows = Rows(ours, tracks);
+        var rows = Rows(ours, tracks, heard);
         var cols = new List<string> { "our Chinese" }; cols.AddRange(tracks.Select(t => $"the uploader's {(t.Lang.StartsWith("en") ? "English" : t.Lang.StartsWith("zh") ? "Chinese" : t.Lang)} subtitles"));
         var v = new Dictionary<string, string>(inputs) { ["cueCount"] = rows.Count.ToString(), ["columns"] = string.Join(", ", cols) };
         var c = Candidates(ours.Select(x => x.Text).Concat(tracks.Where(t => t.Lang.StartsWith("zh")).SelectMany(t => t.Cues.Select(x => x.Text))), tracks.Where(t => t.Lang.StartsWith("en")).SelectMany(t => t.Cues.Select(x => x.Text)));
@@ -170,8 +174,10 @@ public static class Roster
             List<string> alt = Strings(c["alt"]), aliases = Strings(c["aliases"]), variants = Strings(c["variants"]);
             foreach (var x in alt.Where(HasHan)) errors.Add($"{label}: alt \"{x}\" has Chinese (alt is the uploader's other names, e.g. English)");
             // an other name the uploader's English and the description never use is not one (the first answer gave the ACTORS' names from the YouTube title); the same as the pinyin adds nothing
+            foreach (var x in alt.Where(x => TitleWord.IsMatch(x)).ToList()) { alt.Remove(x); notes.Add($"{label}: alt \"{x}\" removed (a title, not another name)"); }
             foreach (var x in alt.Where(x => !HasHan(x) && (IsActor(x) || !InEnglish(x) || x.Equals(en, StringComparison.OrdinalIgnoreCase))).ToList()) { alt.Remove(x); notes.Add($"{label}: alt \"{x}\" removed ({(IsActor(x) ? "an actor's name in the description's credits" : x.Equals(en, StringComparison.OrdinalIgnoreCase) ? "the same as en" : "not in the uploader's English or the description")})"); }
             foreach (var x in aliases.Where(IsActor).ToList()) { aliases.Remove(x); notes.Add($"{label}: alias \"{x}\" removed (an actor's name in the description's credits)"); }
+            if (AddressWords.Contains(zh)) { notes.Add($"{label}: zh \"{zh}\" is a form of address, not a name: cleared"); zh = ""; }
             foreach (var x in aliases.Where(AddressWords.Contains).ToList()) { aliases.Remove(x); notes.Add($"{label}: alias \"{x}\" removed (said to many people)"); }
             foreach (var x in variants.Where(x => aliases.Contains(x) || x == zh).ToList()) variants.Remove(x);
             foreach (var x in aliases.Concat(variants).Where(x => !HasHan(x))) notes.Add($"{label}: alias/variant \"{x}\" has no Chinese");

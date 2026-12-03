@@ -192,7 +192,7 @@ public static class SiteCommands
         {
             var outDir = a.Get("out") ?? throw new ArgumentException("describe export --job <id> --out <folder>");
             var step = a.Get("step") ?? "entry";
-            var m = await Entry.ExportAsync(src, video, outDir, ct, async u => (string?)(await VideoOf(u))?["youtube"]?["title"], a.Has("images"), step);
+            var m = await Entry.ExportAsync(src, video, outDir, ct, async u => (string?)(await VideoOf(u))?["youtube"]?["title"], a.Has("images"), step, a.Get("hide")?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
             Console.WriteLine($"describe export: {outDir}: {string.Join(", ", ((JsonArray)m["files"]!).Select(x => (string)x!).Where(x => x != "text.zh.txt"))}, text.zh.txt ({m["cues"]} lines, {m["textChars"]} characters), {((JsonArray)m["images"]!).Count} picture(s) (--images to add them), manifest.json; the answer goes to {m["answerFile"]} (step {step})");
             return 0;
         }

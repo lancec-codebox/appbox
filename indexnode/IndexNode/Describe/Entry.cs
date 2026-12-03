@@ -111,8 +111,9 @@ public static class Entry
 
     /// <summary>Writes the export folder for one upload; returns the manifest. <paramref name="video"/> is the upload's video.json (null: what info.json says).</summary>
     /// <param name="withImages">Also copy the pictures (thumbnail, face contact sheets) into images/ for whoever wants them; the prompt never asks for them (owner, 2026-12-02: "Haiku should not have to look at the images").</param>
-    public static async Task<JsonObject> ExportAsync(IJobSource src, JsonObject? video, string outDir, CancellationToken ct, Func<string, Task<string?>>? otherTitle = null, bool withImages = false, string step = "entry")
+    public static async Task<JsonObject> ExportAsync(IJobSource src, JsonObject? video, string outDir, CancellationToken ct, Func<string, Task<string?>>? otherTitle = null, bool withImages = false, string step = "entry", IReadOnlyCollection<string>? hide = null)
     {
+        if (hide is { Count: > 0 }) src = new HidingJob(src, hide);   // owner: "simulate the case where we don't have burn-in subs or downloaded captions"
         if (step is not ("entry" or "roster")) throw new ArgumentException($"step \"{step}\": entry or roster");
         Directory.CreateDirectory(outDir);
         var images = withImages ? Path.Combine(outDir, "images") : Path.Combine(Path.GetTempPath(), "indexnode", "entry-" + Guid.NewGuid().ToString("N")[..8]);
@@ -132,6 +133,14 @@ public static class Entry
                 tracks.Add((lang, sc));
                 subs.Add($"`{name}` ({lang}, {sc.Count} lines" + (lang != label ? $"; labelled {label} by the uploader" : "") + ")");
             }
+        // our transcript (speech recognition) as its own file: in the text track it only fills the gaps between burned-in lines (owner: "Where does the transcription appear?")
+        var ocrCues = DescribeJob.TextCues(await src.ReadAsync("ocr/subs.zh.vtt", ct));
+        var asrCues = DescribeJob.TextCues(await src.ReadAsync("asr/" + Transcribe.ModelName + ".zh.vtt", ct));
+        if (asrCues.Count > 0)
+        {
+            File.WriteAllText(Path.Combine(outDir, "asr.zh.txt"), string.Join('\n', asrCues.Select(c => $"[{Clock(c.Start)}] {c.Text.Replace('\n', ' ')}")) + "\n");
+            File.WriteAllText(Path.Combine(outDir, "cues.asr.json"), new JsonArray(asrCues.Select(c => (JsonNode)new JsonObject { ["start"] = Math.Round(c.Start, 2), ["end"] = Math.Round(c.End, 2), ["zh"] = c.Text }).ToArray()).ToJsonString(Pretty));
+        }
         var allComments = await CommentsAsync(src, ct); var naming = CommentsNamingActors(allComments);
         if (naming.Count > 0) File.WriteAllText(Path.Combine(outDir, "comments.txt"), string.Join("\n", naming) + "\n");
         string ytTitle = (string?)yt?["title"] ?? d.Title, channel = (string?)yt?["channel"] ?? "", ytDesc = (string?)yt?["description"] ?? d.Description;
@@ -150,10 +159,11 @@ public static class Entry
             var inputs = new Dictionary<string, string>
             {
                 ["upload"] = src.JobId, ["youtubeTitle"] = ytTitle, ["channel"] = channel.Length > 0 ? channel : "(unknown)", ["youtubeDescription"] = string.IsNullOrWhiteSpace(ytDesc) ? "(none)" : ytDesc.Trim(),
-                ["duration"] = $"{Clock(d.Duration)} ({d.Duration:0} s)", ["credits"] = d.Credits.Count == 0 ? "none" : string.Join(" | ", d.Credits), ["textSource"] = d.TextSource,
+                ["duration"] = $"{Clock(d.Duration)} ({d.Duration:0} s)", ["credits"] = d.Credits.Count == 0 ? "none" : string.Join(" | ", d.Credits),
+                ["textSource"] = ocrCues.Count > 0 ? "burned-in subtitles read by OCR; a line that starts with ~ is from speech recognition, where no subtitle was on screen" : "speech recognition only (no subtitles were on screen), so names may be misheard",
                 ["comments"] = naming.Count == 0 ? "none" : "\n" + string.Join("\n", naming.Select(n => "  " + n.Replace("\n", "\n  "))),
             };
-            File.WriteAllText(Path.Combine(outDir, Roster.PromptFileName), Roster.FullPrompt(pf, inputs, d.Cues, tracks, src.JobId));
+            File.WriteAllText(Path.Combine(outDir, Roster.PromptFileName), Roster.FullPrompt(pf, inputs, d.Cues, tracks, src.JobId, ocrCues.Count == 0 ? null : d.Cues.Select(c => !ocrCues.Any(o => Math.Min(o.End, c.End) - Math.Max(o.Start, c.Start) > 0.1)).ToArray()));
         }
         else
         {
@@ -187,7 +197,7 @@ public static class Entry
         {
             ["v"] = V, ["kind"] = step == "roster" ? "roster-export" : "entry-export", ["step"] = step, ["upload"] = src.JobId, ["promptVersion"] = pf.Version, ["at"] = Protocol.NowUtc(),
             ["youtube"] = new JsonObject { ["title"] = ytTitle, ["channel"] = channel, ["url"] = (string?)yt?["url"] ?? $"https://www.youtube.com/watch?v={src.JobId}", ["uploadDate"] = (string?)yt?["uploadDate"], ["description"] = ytDesc },
-            ["otherUploads"] = others, ["durationSeconds"] = Math.Round(d.Duration, 1), ["textSource"] = d.TextSource, ["cues"] = d.Cues.Count, ["textChars"] = d.Cues.Sum(c => c.Text.Length), ["comments"] = allComments.Count, ["commentsNamingActors"] = naming.Count, ["subs"] = new JsonArray(subs.Select(x => (JsonNode?)JsonValue.Create(x)).ToArray()),
+            ["otherUploads"] = others, ["durationSeconds"] = Math.Round(d.Duration, 1), ["textSource"] = d.TextSource, ["cues"] = d.Cues.Count, ["ocrCues"] = ocrCues.Count, ["asrCues"] = asrCues.Count, ["hidden"] = new JsonArray((hide ?? []).Select(h => (JsonNode?)JsonValue.Create(h)).ToArray()), ["textChars"] = d.Cues.Sum(c => c.Text.Length), ["comments"] = allComments.Count, ["commentsNamingActors"] = naming.Count, ["subs"] = new JsonArray(subs.Select(x => (JsonNode?)JsonValue.Create(x)).ToArray()),
             ["credits"] = new JsonArray(d.Credits.Select(c => (JsonNode?)JsonValue.Create(c)).ToArray()),
             ["clusters"] = new JsonArray(d.Clusters.Select(c => (JsonNode?)new JsonObject { ["id"] = c.Id, ["screenSeconds"] = Math.Round(c.ScreenSeconds, 1), ["first"] = Math.Round(c.FirstSeen, 1), ["masked"] = c.Masked, ["sheet"] = withImages && d.Sheets.ContainsKey(c.Id) ? $"images/sheet_{c.Id}.jpg" : null }).ToArray()),
             ["images"] = new JsonArray(pics.Select(p => (JsonNode?)JsonValue.Create(p)).ToArray()),
@@ -195,6 +205,15 @@ public static class Entry
         };
         File.WriteAllText(Path.Combine(outDir, "manifest.json"), manifest.ToJsonString(Pretty));
         return manifest;
+    }
+
+    /// <summary>A job with some of its files hidden (a folder, or one file): the export then sees the upload as one that never had them, e.g. --hide ocr/subs.zh.vtt,subs: no burned-in subtitles and no uploader captions.</summary>
+    public sealed class HidingJob(IJobSource inner, IReadOnlyCollection<string> hide) : IJobSource
+    {
+        public string JobId => inner.JobId;
+        bool Hidden(string f) => hide.Any(h => f == h.TrimEnd('/') || f.StartsWith(h.TrimEnd('/') + "/", StringComparison.Ordinal));
+        public Task<byte[]?> ReadAsync(string file, CancellationToken ct) => Hidden(file) ? Task.FromResult<byte[]?>(null) : inner.ReadAsync(file, ct);
+        public async Task<IReadOnlyList<string>> ListAsync(string folder, CancellationToken ct) => Hidden(folder.TrimEnd('/')) ? [] : (await inner.ListAsync(folder, ct)).Where(f => !Hidden(f)).ToList();
     }
 
     /// <summary>What an answer would write: the upload row's properties, and the blobs (store-relative to the upload's folder) with their bytes.</summary>
