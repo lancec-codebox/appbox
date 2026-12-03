@@ -34,7 +34,7 @@ plotAnswer: |
 
 shorten: |
   ## Shorten this plot outline
-  This plot outline of ONE short drama has {words} words; the most it may have is {hard}. Shorten it by about {percent}%, to about {target} words. Keep the whole story in order to its ending, every main character, every relationship and its reason (who chases, saves, betrays or marries whom, and why), and the characters' full names. Cut side events, repeated points and detail first. Add nothing that is not already in it.
+  This plot outline of ONE short drama has {words} words; the most it may have is {hard}. Shorten it by about {percent}%, to about {target} words. Keep the whole story in order to its ending, every main character, every relationship and its reason (who chases, saves, betrays or marries whom, and why), and every person's FULL name every time it appears (Han Yichen, Fu Lingsheng: never the surname alone, even in a shorter sentence). Cut side events, repeated points and detail first. Add nothing that is not already in it.
 
   {plot}
 
