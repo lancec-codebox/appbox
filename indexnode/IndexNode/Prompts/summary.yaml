@@ -3,12 +3,14 @@
 # both prompts; the model answers each with the JSON only; `indexnode describe summary-check` checks the answers.
 # The C# fills the {placeholders}; there is no other copy of this text.
 # Prompt version history (newest first):
+#   summary-4 (2026-12-02): owner: "Maybe just tell it to half it. Maybe percentages are hard to gauge. Or ... mark each sentence with a importance marker ... filtering out enough to be under the soft
+#     limit and pass that along with the full summary ... emit the reduced summary with details filled in": `shorten` halves; `rank` + `rewrite` are the marked way (asked for 37% shorter, Luna cut 15%).
 #   summary-3 (2026-12-02): a soft and a hard limit for the plot outline (owner: "We should have a soft and hard limit for the plot summary. We give the model the soft limit but the hard limit is
 #     where we force further summarization"): the prompt asks for at most {soft} words; over the hard limit the outline goes back with `shorten` (by a percentage, to about the soft limit).
 #   summary-2 (2026-12-02): full names, never a surname alone (owner: "It needs to be mindful for first and last name. This 'as a safer marriage partner than Han' is weird").
 #   summary-1 (2026-12-02): first version (owner: "What about the description and plot summary"). The rules of entry-3 for the description and the titles (accurate titles; the premise said exactly;
 #     relationships and their reasons before jobs), now written from checked claims instead of the whole text.
-version: summary-3
+version: summary-4
 
 intro: |
   You write part of the catalogue entry for ONE short drama (a Chinese web drama uploaded to YouTube as one long video), from facts an earlier step took from the drama. Work only from what is in this message: add nothing the facts do not say. Name people by their FULL name as the character list writes it (Han Yichen, Fu Lingsheng), every time: never the surname alone ("Han", "Fu"), which reads oddly in English and is ambiguous when relatives share it; a title and surname (Mr. Fu) only for a character the list itself calls that way.
@@ -34,9 +36,29 @@ plotAnswer: |
 
 shorten: |
   ## Shorten this plot outline
-  This plot outline of ONE short drama has {words} words; the most it may have is {hard}. Shorten it by about {percent}%, to about {target} words. Keep the whole story in order to its ending, every main character, every relationship and its reason (who chases, saves, betrays or marries whom, and why), and every person's FULL name every time it appears (Han Yichen, Fu Lingsheng: never the surname alone, even in a shorter sentence). Cut side events, repeated points and detail first. Add nothing that is not already in it.
+  This plot outline of ONE short drama has {words} words; it is too long. Cut it to HALF its length: about {target} words. Keep the whole story in order to its ending, every main character, every relationship and its reason (who chases, saves, betrays or marries whom, and why), and every person's FULL name every time it appears (Han Yichen, Fu Lingsheng: never the surname alone, even in a shorter sentence). Cut side events, repeated points and detail first. Add nothing that is not already in it.
 
   {plot}
+
+  Reply with ONE JSON object of exactly this shape and nothing else: {"plotOutline": {"en": "..."}}
+
+rank: |
+  ## How much each sentence matters
+  Below is the plot outline of ONE short drama, split into {count} numbered sentences. For each sentence say how much the story needs it: 1 = the story cannot be followed without it (the premise, the main relationships and their reasons, the turning points, the ending); 2 = it helps; 3 = a detail or side event that can go.
+
+  {sentences}
+
+  Reply with ONE JSON object of exactly this shape and nothing else, one number per sentence in order: {"importance": [1, 3, 2]}
+
+rewrite: |
+  ## Write the shorter plot outline
+  Below are a plot outline of ONE short drama ({words} words) and the sentences chosen to keep from it ({keptWords} words). Write the shorter outline from the kept sentences, in their order: you may join and reword them and add the few words from the full outline that make it read smoothly (who someone is, why something happens), but no event the kept sentences leave out. At most {soft} words, plain paragraphs, every person's FULL name every time (never the surname alone).
+
+  The full outline:
+  {plot}
+
+  The sentences to keep:
+  {kept}
 
   Reply with ONE JSON object of exactly this shape and nothing else: {"plotOutline": {"en": "..."}}
 

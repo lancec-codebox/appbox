@@ -112,7 +112,14 @@ public class ChunksTests
         var longPlot = string.Join(" ", Enumerable.Repeat("word", 1103));
         var lr = Summary.Check("{\"plotOutline\":{\"en\":\"" + longPlot + "\"}}", """{"description":{"en":"One. Two."},"title":{"en":"T","zh":"标题"}}""");
         Assert.True((bool)lr.Checked["stats"]!["needsShortening"]!); Assert.Contains(lr.Notes, n => n.Contains("over the hard limit 1000"));
-        Assert.Contains("has 1103 words; the most it may have is 1000. Shorten it by about 37%, to about 700 words", Summary.ShortenPrompt(longPlot));
+        Assert.Contains("has 1103 words; it is too long. Cut it to HALF its length: about 551 words", Summary.ShortenPrompt(longPlot));
+        // the marked way: sentences numbered, kept by importance under the soft limit, the important ones always
+        var outline = "Mr. Fu sets up the date. Chu Ruoxue agrees to 99 conditions! A long side event about a vineyard and an island happens here.\nThey marry in the end.";
+        Assert.Equal(["Mr. Fu sets up the date.", "Chu Ruoxue agrees to 99 conditions!", "A long side event about a vineyard and an island happens here.", "They marry in the end."], Summary.Sentences(outline));
+        Assert.Contains("2. Chu Ruoxue agrees to 99 conditions!", Summary.RankPrompt(outline));
+        var (kept, kw) = Summary.Keep(outline, """{"importance":[2,1,3,1]}""", soft: 17);
+        Assert.Equal(["Mr. Fu sets up the date.", "Chu Ruoxue agrees to 99 conditions!", "They marry in the end."], kept); Assert.Equal(17, kw);
+        Assert.Contains("- They marry in the end.", Summary.RewritePrompt(outline, kept, 17));
         Assert.Equal("黑千金", (string)r.Checked["officialName"]!["zh"]!); Assert.Contains("A Villainess Rewrites Her Fate", r.Readable);
     }
 

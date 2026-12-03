@@ -154,13 +154,25 @@ public static class SiteCommands
             var sd = a.Get("export") ?? throw new ArgumentException("describe summary --export <folder>   (after describe story-check)");
             var (pf, df) = Summary.BuildPrompts(sd, 1.0 / 3, a.Get("soft") is { } sw ? int.Parse(sw) : Summary.SoftWords); Console.WriteLine($"describe summary: {pf} ({new FileInfo(pf).Length / 1024} KB), {df} ({new FileInfo(df).Length / 1024} KB)"); return 0;
         }
+        if (a.Positional.FirstOrDefault() == "summary-keep")
+        {
+            var sd = a.Get("export") ?? throw new ArgumentException("describe summary-keep --export <folder> [--plot <reply>] [--rank <reply>] [--soft 700]");
+            var plot = (string?)Roster.ParseReply(File.ReadAllText(a.Get("plot") ?? Path.Combine(sd, Summary.Folder, "plot.reply.txt")))?["plotOutline"]?["en"] ?? throw new ArgumentException("no plotOutline in the plot answer");
+            int soft = a.Get("soft") is { } sw3 ? int.Parse(sw3) : Summary.SoftWords;
+            var (kept, words) = Summary.Keep(plot, File.ReadAllText(a.Get("rank") ?? Path.Combine(sd, Summary.Folder, "plot.rank.reply.txt")), soft);
+            File.WriteAllText(Path.Combine(sd, Summary.Folder, "plot.rewrite.prompt.md"), Summary.RewritePrompt(plot, kept, soft));
+            Console.WriteLine($"describe summary-keep: kept {kept.Count} of {Summary.Sentences(plot).Count} sentences, {words} of {Summary.Words(plot)} words; summary/plot.rewrite.prompt.md"); return 0;
+        }
         if (a.Positional.FirstOrDefault() == "summary-check")
         {
             var sd = a.Get("export") ?? throw new ArgumentException("describe summary-check --export <folder> [--plot <reply>] [--desc <reply>]");
             int soft = a.Get("soft") is { } sw2 ? int.Parse(sw2) : Summary.SoftWords, hard = a.Get("hard") is { } hw ? int.Parse(hw) : Summary.HardWords;
             var sr = Summary.Check(File.ReadAllText(a.Get("plot") ?? Path.Combine(sd, Summary.Folder, "plot.reply.txt")), File.ReadAllText(a.Get("desc") ?? Path.Combine(sd, Summary.Folder, "description.reply.txt")), soft, hard);
             if (sr.Errors.Count == 0 && (bool?)sr.Checked["stats"]?["needsShortening"] == true)   // over the hard limit: the outline goes back to be shortened (owner)
-                File.WriteAllText(Path.Combine(sd, Summary.Folder, "plot.shorten.prompt.md"), Summary.ShortenPrompt((string)sr.Checked["plotOutline"]!["en"]!, soft, hard));
+            {
+                File.WriteAllText(Path.Combine(sd, Summary.Folder, "plot.shorten.prompt.md"), Summary.ShortenPrompt((string)sr.Checked["plotOutline"]!["en"]!, soft, hard));   // the plain way: halve it
+                File.WriteAllText(Path.Combine(sd, Summary.Folder, "plot.rank.prompt.md"), Summary.RankPrompt((string)sr.Checked["plotOutline"]!["en"]!));   // the marked way, step 1 (then describe summary-keep)
+            }
             foreach (var e in sr.Errors) Console.WriteLine("ERROR: " + e);
             if (sr.Errors.Count > 0) return 1;
             File.WriteAllText(Path.Combine(sd, Summary.Folder, "checked.json"), sr.Checked.ToJsonString(Roster.Pretty)); File.WriteAllText(Path.Combine(sd, Summary.Folder, "entry.txt"), sr.Readable);

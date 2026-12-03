@@ -52,9 +52,40 @@ public static class Summary
     /// <summary>The prompt that sends an outline over the hard limit back: shorten by the percentage that brings it to about the soft limit.</summary>
     public static string ShortenPrompt(string plot, int soft = SoftWords, int hard = HardWords)
     {
-        int words = Words(plot); int percent = (int)Math.Round((1 - (double)soft / Math.Max(1, words)) * 100);
-        return PromptFile.Load("summary").Fill("shorten", ("words", words.ToString()), ("hard", hard.ToString()), ("percent", Math.Max(5, percent).ToString()), ("target", soft.ToString()), ("plot", plot)).TrimEnd() + "\n";
+        int words = Words(plot);
+        return PromptFile.Load("summary").Fill("shorten", ("words", words.ToString()), ("target", (words / 2).ToString()), ("plot", plot)).TrimEnd() + "\n";   // owner: "just tell it to half it"
     }
+
+    /// <summary>The outline's sentences, in order (a split after . ! ? and a space, not after Mr. Mrs. Ms. Dr.; paragraph breaks too).</summary>
+    public static List<string> Sentences(string text) =>
+        Regex.Split(text.Trim(), @"(?<=(?<!\b(?:Mr|Mrs|Ms|Dr|St))[.!?][""”’]?)\s+|\n+").Select(x => x.Trim()).Where(x => x.Length > 0).ToList();
+
+    /// <summary>Step 1 of the marked way: the numbered sentences; the model answers with one importance (1 to 3) per sentence.</summary>
+    public static string RankPrompt(string plot)
+    {
+        var ss = Sentences(plot);
+        return PromptFile.Load("summary").Fill("rank", ("count", ss.Count.ToString()), ("sentences", string.Join("\n", ss.Select((x, i) => $"{i + 1}. {x}")))).TrimEnd() + "\n";
+    }
+
+    /// <summary>
+    /// Step 2 of the marked way: keep sentences, most important first (1, then 2, then 3), each level in story order, while the kept words stay at or under <paramref name="soft"/>; the importance-1
+    /// sentences are always kept. Returns the kept sentences in story order and their words.
+    /// </summary>
+    public static (List<string> Kept, int Words) Keep(string plot, string rankReply, int soft = SoftWords)
+    {
+        var ss = Sentences(plot);
+        var imp = (Roster.ParseReply(rankReply)?["importance"] as JsonArray)?.Select(x => x is JsonValue v && v.TryGetValue<int>(out var n) ? n : 2).ToList() ?? [];
+        while (imp.Count < ss.Count) imp.Add(2);
+        var keep = new bool[ss.Count]; int total = 0;
+        foreach (var level in new[] { 1, 2, 3 })
+            for (int i = 0; i < ss.Count; i++)
+                if (imp[i] == level) { var w = Words(ss[i]); if (level == 1 || total + w <= soft) { keep[i] = true; total += w; } }
+        return (ss.Where((x, i) => keep[i]).ToList(), total);
+    }
+
+    /// <summary>Step 3 of the marked way: the full outline and the kept sentences; the model writes the shorter outline from the kept ones, with the connecting detail.</summary>
+    public static string RewritePrompt(string plot, List<string> kept, int soft = SoftWords) =>
+        PromptFile.Load("summary").Fill("rewrite", ("words", Words(plot).ToString()), ("keptWords", Words(string.Join(" ", kept)).ToString()), ("soft", soft.ToString()), ("plot", plot), ("kept", string.Join("\n", kept.Select(k => "- " + k)))).TrimEnd() + "\n";
 
     public static Chunks.Result Check(string plotReply, string descReply, int soft = SoftWords, int hard = HardWords)
     {
