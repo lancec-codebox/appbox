@@ -15,7 +15,6 @@ namespace IndexNode;
 public static class Roster
 {
     public const string AnswerFile = "roster.json", PromptFileName = "roster.prompt.md", CheckedFile = "roster.checked.json";
-    public static readonly string[] Roles = ["female lead", "male lead", "second female lead", "second male lead", "villain", "family", "support", "minor"];
 
     /// <summary>Words said to many people, or whose meaning depends on who speaks: never an alias (a speaker label from them would be wrong). From the first answers on 8FIX2oCdyEY.</summary>
     public static readonly HashSet<string> AddressWords = [
@@ -31,7 +30,7 @@ public static class Roster
     {
         ["v"] = Entry.V, ["upload"] = upload, ["source"] = "",
         ["premise"] = new JsonObject { ["en"] = "", ["times"] = new JsonArray("0:00:00") },
-        ["characters"] = new JsonArray(new JsonObject { ["id"] = "c1", ["role"] = "female lead", ["zh"] = "", ["en"] = "", ["alt"] = new JsonArray(), ["aliases"] = new JsonArray(), ["variants"] = new JsonArray(), ["who"] = "", ["times"] = new JsonArray("0:00:00") }),
+        ["characters"] = new JsonArray(new JsonObject { ["id"] = "c1", ["zh"] = "", ["en"] = "", ["alt"] = new JsonArray(), ["aliases"] = new JsonArray(), ["variants"] = new JsonArray(), ["who"] = "", ["times"] = new JsonArray("0:00:00") }),
     };
 
     static string Clock(double s) { int t = (int)Math.Max(0, s); return $"{t / 3600}:{t / 60 % 60:D2}:{t % 60:D2}"; }
@@ -167,7 +166,6 @@ public static class Roster
         {
             var c = chars[i]; var id = S(c["id"]); var want = "c" + (i + 1); var label = $"{want} {S(c["en"])}";
             if (id != want) errors.Add($"character {i + 1}: id \"{id}\", expected \"{want}\"");
-            var role = S(c["role"]); if (!Roles.Contains(role)) errors.Add($"{label}: role \"{role}\" is not one of {string.Join(", ", Roles)}");
             string zh = S(c["zh"]), en = S(c["en"]);
             if (zh.Length > 0 && !HasHan(zh)) errors.Add($"{label}: zh \"{zh}\" has no Chinese");
             if (en.Length == 0) errors.Add($"{label}: en is empty"); else if (HasHan(en)) errors.Add($"{label}: en \"{en}\" has Chinese");
@@ -194,11 +192,10 @@ public static class Roster
             if (zh.Length > 0 && lines == 0 && zhSubs == 0) notes.Add($"{label}: \"{zh}\" and its aliases are in no line of the text");
             outChars.Add(new JsonObject
             {
-                ["id"] = want, ["role"] = role, ["zh"] = zh, ["en"] = en, ["alt"] = Arr(alt), ["aliases"] = Arr(aliases), ["variants"] = Arr(variants), ["who"] = who, ["times"] = Arr(times),
+                ["id"] = want, ["zh"] = zh, ["en"] = en, ["alt"] = Arr(alt), ["aliases"] = Arr(aliases), ["variants"] = Arr(variants), ["who"] = who, ["times"] = Arr(times),
                 ["named"] = new JsonObject { ["textLines"] = lines, ["uploaderZhLines"] = zhSubs, ["uploaderEnLines"] = altLines },
             });
         }
-        foreach (var r in new[] { "female lead", "male lead" }) if (!outChars.Any(c => (string?)c!["role"] == r)) notes.Add($"no {r}");
         var roster = new JsonObject
         {
             ["v"] = Entry.V, ["kind"] = "roster", ["upload"] = upload, ["source"] = S(a["source"]), ["promptVersion"] = (string?)manifest["promptVersion"],
@@ -218,7 +215,7 @@ public static class Roster
         {
             string L(string k) => string.Join("/", ((JsonArray)c[k]!).Select(x => (string)x!));
             var n = c["named"]!;
-            sb.AppendLine($"{c["id"],-4} {c["role"],-18} {c["zh"]} {c["en"]}" + (L("alt") is { Length: > 0 } al ? $" (alt {al})" : "") + (L("aliases") is { Length: > 0 } ak ? $" aka {ak}" : "") + (L("variants") is { Length: > 0 } va ? $" variants {va}" : "")
+            sb.AppendLine($"{c["id"],-4} {c["zh"]} {c["en"]}" + (L("alt") is { Length: > 0 } al ? $" (alt {al})" : "") + (L("aliases") is { Length: > 0 } ak ? $" aka {ak}" : "") + (L("variants") is { Length: > 0 } va ? $" variants {va}" : "")
                 + $" | named in {n["textLines"]} lines" + ((int)n["uploaderEnLines"]! > 0 ? $", alt in {n["uploaderEnLines"]} English lines" : "") + $" | {c["who"]}");
         }
         return sb.ToString();

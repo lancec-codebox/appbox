@@ -18,15 +18,15 @@ public class RosterTests
         File.WriteAllText(Path.Combine(d, "subs", "zh-Hant.vtt"), "WEBVTT\n\n00:00:05.000 --> 00:00:07.000\nChloe, don't go, I am begging you to stay here\n\n00:00:30.000 --> 00:00:31.000\nThe car is here, Chloe\n");   // an English track the uploader labelled zh-Hant (8FIX2oCdyEY)
         var outDir = Path.Combine(Directory.CreateTempSubdirectory("rosterout").FullName, "r");
         var m = await Entry.ExportAsync(new LocalJob(d, "up1"), null, outDir, default, step: "roster", hide: hide);
-        Assert.Equal(("roster-export", "roster-4", "roster.json"), ((string)m["kind"]!, (string)m["promptVersion"]!, (string)m["answerFile"]!));
+        Assert.Equal(("roster-export", "roster-5", "roster.json"), ((string)m["kind"]!, (string)m["promptVersion"]!, (string)m["answerFile"]!));
         return outDir;
     }
 
     static JsonObject Answer() => JsonNode.Parse("""
         {"v":1,"upload":"up1","source":"test","premise":{"en":"A woman wakes up as Chu Ruoxue, the novel's villainess.","times":["0:00:01"]},
          "characters":[
-          {"id":"c1","role":"female lead","zh":"楚若雪","en":"Chu Ruoxue","alt":["Chloe"],"aliases":["楚小姐"],"variants":["弱雪"],"who":"the villainess the heroine wakes up as","times":["0:00:01","0:00:05"]},
-          {"id":"c2","role":"male lead","zh":"傅凌声","en":"Fu Lingsheng","alt":[],"aliases":["傅总"],"variants":[],"who":"her arranged fiance","times":["0:01:00"]}]}
+          {"id":"c1","zh":"楚若雪","en":"Chu Ruoxue","alt":["Chloe"],"aliases":["楚小姐"],"variants":["弱雪"],"who":"the villainess the heroine wakes up as","times":["0:00:01","0:00:05"]},
+          {"id":"c2","zh":"傅凌声","en":"Fu Lingsheng","alt":[],"aliases":["傅总"],"variants":[],"who":"her arranged fiance","times":["0:01:00"]}]}
         """)!.AsObject();
 
     [Fact]
@@ -92,13 +92,13 @@ public class RosterTests
     }
 
     [Fact]
-    public async Task Ids_out_of_order_unknown_roles_Chinese_in_English_a_shared_alias_and_times_not_in_the_text_are_reported()
+    public async Task Ids_out_of_order_Chinese_in_English_a_shared_alias_and_times_not_in_the_text_are_reported()
     {
         var dir = await Export();
         var a = Answer(); var c = (JsonArray)a["characters"]!;
-        c[1]!["id"] = "c3"; c[1]!["role"] = "hero"; c[1]!["en"] = "傅 Lingsheng"; ((JsonArray)c[1]!["aliases"]!).Add("楚小姐"); ((JsonArray)c[1]!["times"]!).Add("0:09:59");
+        c[1]!["id"] = "c3"; c[1]!["en"] = "傅 Lingsheng"; ((JsonArray)c[1]!["aliases"]!).Add("楚小姐"); ((JsonArray)c[1]!["times"]!).Add("0:09:59");
         var r = Roster.Check(a, dir);
-        Assert.Contains(r.Errors, e => e.Contains("expected \"c2\"")); Assert.Contains(r.Errors, e => e.Contains("role \"hero\""));
+        Assert.Contains(r.Errors, e => e.Contains("expected \"c2\""));
         Assert.Contains(r.Errors, e => e.Contains("has Chinese")); Assert.Contains(r.Errors, e => e.Contains("\"楚小姐\" also belongs to c1"));
         Assert.Contains(r.Notes, n => n.Contains("0:09:59"));
     }
