@@ -48,12 +48,13 @@ public static class Summary
     public static List<string> BareSurnames(string text, IEnumerable<string> names)
     {
         var res = new List<string>();
-        foreach (var n in names.Where(n => n.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length >= 2).Distinct())
+        var full = names.Select(n => n.Split(' ', StringSplitOptions.RemoveEmptyEntries)).Where(p => p.Length >= 2 && char.IsUpper(p[0][0]) && !p[0].EndsWith('.')).ToList();
+        foreach (var sur in full.Select(p => p[0]).Distinct())
         {
-            var parts = n.Split(' ', StringSplitOptions.RemoveEmptyEntries); var sur = parts[0];
-            if (!char.IsUpper(sur[0]) || sur.EndsWith('.')) continue;
-            var k = Regex.Matches(text, $@"(?<!\b(?:Mr|Mrs|Ms|Miss|Madam|Old|Master)\.?\s)\b{Regex.Escape(sur)}\b(?!\s+{Regex.Escape(parts[1])})(?!['’]s\s+{Regex.Escape(parts[1])})").Count;
-            if (k > 0 && !res.Any(r => r.StartsWith(sur + " "))) res.Add($"{sur} ({k})");
+            // fine after the surname: any roster given name with this surname, or a word that makes it the family's name ("the Chu family", "Fu Corporation")
+            var after = string.Join("|", full.Where(p => p[0] == sur).Select(p => Regex.Escape(p[1])).Append("family|families|Group|Corporation|Company|house|home|household|fortune|estate|clan|Corp"));
+            var k = Regex.Matches(text, $@"(?<!\b(?:Mr|Mrs|Ms|Miss|Madam|Old|Master)\.?\s)\b{Regex.Escape(sur)}\b(?!['’]?s?\s+(?:{after})\b)").Count;
+            if (k > 0) res.Add($"{sur} ({k})");
         }
         return res;
     }
