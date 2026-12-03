@@ -43,6 +43,17 @@ public class StageMarksTests
     }
 
     [Fact]
+    public async Task A_singleton_job_writes_its_stage_partition_but_no_upload_row()
+    {
+        // search-index and actors-index run as one job whose id is the stage name: no upload, and "search-index" is no valid property name (HTTP 400, 2026-12-03)
+        var t = new FakeMediaTable();
+        await StageMarks.DoneAsync(t, "search-index", "search-index", 1, "full", "proc-27", 1, Srv, default);
+        Assert.Equal(1, (int)(await t.GetAsync("stage-search-index", "search-index", null, default))!.Props["v"]!);
+        Assert.Null(await t.GetAsync("upload", "search-index", null, default));
+        Assert.Equal(1, t.InsertOrMerges);
+    }
+
+    [Fact]
     public async Task A_v2_run_that_fails_leaves_v1_in_the_stage_partition_and_in_the_upload_property()
     {
         var s = new FakeStore { ServerClock = () => Srv }; var t = new FakeMediaTable(); MediaTables.Attach(s, t);

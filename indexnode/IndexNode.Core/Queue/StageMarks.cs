@@ -48,7 +48,8 @@ public static class StageMarks
     {
         if (table == null) return;
         await Retry(c => table.InsertOrMergeAsync(Partition(stage), id, Done(version, mode, node, epoch, at), c), stage, id, "done", ct);
-        await Retry(c => table.InsertOrMergeAsync(MediaTables.Upload, id, new JsonObject { [stage] = StoredJson(version, mode, node, at) }, c), stage, id, "done (upload row)", ct);
+        // 0.13.138: a singleton job (search-index, actors-index: its id is the stage name) is no upload: no upload row (the property name "search-index" was refused, HTTP 400, 2026-12-03)
+        if (id != stage) await Retry(c => table.InsertOrMergeAsync(MediaTables.Upload, id, new JsonObject { [stage] = StoredJson(version, mode, node, at) }, c), stage, id, "done (upload row)", ct);
     }
 
     /// <summary>The whole mark (its retries and the HTTP client's own) is given this long, then dropped: a dead table never holds a step or a node's shutdown.</summary>
