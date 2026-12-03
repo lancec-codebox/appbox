@@ -5,11 +5,11 @@ using System.Text.RegularExpressions;
 namespace IndexNode;
 
 /// <summary>
-/// 0.13.138 step 1 of the entry pipeline (design: drama-index designs/entry-pipeline.md; owner, 2026-12-02: "During the chunks step, we should be generating the reconciled dual language subtitles with
-/// attempted speaker attribution"; "the reconciliation should be able to create lines"; "use the existing line from the subs if its accurate to save on output tokens"): the drama in pieces of about
-/// 10 minutes, each with about 90 s of context on both sides. <see cref="Build"/> writes one whole prompt per piece from the export folder (every source's cues with ids: o = burned-in OCR,
-/// a = speech recognition, u/v/w = the uploader's tracks) and the checked roster; a model answers each with compact rows and claims; <see cref="Check"/> expands the rows into lines (time, Chinese,
-/// English, speaker) and checks them. Only local files: no store read.
+/// 0.13.138 step 1 of the entry pipeline (design: drama-index designs/entry-pipeline.md): the drama in pieces of about 10 minutes, each with about 90 s of context on both sides.
+/// <see cref="Build"/> writes one whole prompt per piece from the export folder (every source's cues with ids: o = burned-in OCR, a = speech recognition, u/v/w = the uploader's tracks) and the
+/// checked roster. chunk-2 (owner, 2026-12-02: "we should not conflate translation into this"; "what we want is figuring out ... which of the cast members corresponds to the people that we see
+/// in the roles, and then ... the plot summary"): the model labels the existing cues with speakers as runs (the burned-in cues when there are any, else the recognition segments) and writes claims;
+/// <see cref="Check"/> expands the runs into each character's speaking times. The bilingual lines of chunk-1 are the on-demand translation (commit c6faf78). Only local files: no store read.
 /// </summary>
 public static class Chunks
 {
@@ -55,6 +55,9 @@ public static class Chunks
         return res;
     }
 
+    static char BaseOf(List<Cue> cues) => cues.Any(c => c.Id[0] == 'o') ? 'o' : 'a';
+    static int Num(string id) => int.TryParse(id[1..], out var n) ? n : -1;
+
     static JsonObject Json(string file) => JsonNode.Parse(File.ReadAllText(file)) as JsonObject ?? throw new ArgumentException(file + " is not a JSON object");
 
     /// <summary>Writes chunks/NN.prompt.md for every piece and chunks/pieces.json; needs the export folder's cue files and roster.checked.json.</summary>
@@ -67,6 +70,7 @@ public static class Chunks
         var duration = (double?)manifest["durationSeconds"] ?? throw new ArgumentException("manifest.json has no durationSeconds");
         var cues = AllCues(dir); var tracks = Tracks(dir);
         var pf = PromptFile.Load("chunk");
+        var baseLetter = BaseOf(cues);   // the cues to label: burned-in when there are any, else speech recognition
         var chars = new StringBuilder();
         foreach (var c in ((JsonArray)roster["characters"]!).OfType<JsonObject>())
         {
@@ -90,19 +94,22 @@ public static class Chunks
             sb.AppendLine(pf.Fill("cues", ("pieceStart", Sec(p.Start)), ("pieceEnd", Sec(p.End)), ("coreStart", Sec(p.CoreStart)), ("coreEnd", Sec(p.CoreEnd)), ("sources", string.Join("\n", sources))).TrimEnd()).AppendLine();
             foreach (var c in mine) sb.AppendLine($"{c.Id} {Sec(c.Start)}-{Sec(c.End)} {c.Text}");
             sb.AppendLine();
-            sb.AppendLine(pf.Fill("rules", ("coreStart", Sec(p.CoreStart)), ("coreEnd", Sec(p.CoreEnd))).TrimEnd()).AppendLine();
-            sb.AppendLine(pf.Fill("answer", ("piece", p.N.ToString())).TrimEnd());
+            sb.AppendLine(pf.Fill("rules", ("coreStart", Sec(p.CoreStart)), ("coreEnd", Sec(p.CoreEnd)), ("base", baseLetter.ToString())).TrimEnd()).AppendLine();
+            sb.AppendLine(pf.Fill("answer", ("piece", p.N.ToString()), ("base", baseLetter.ToString())).TrimEnd());
             var file = Path.Combine(dir, Folder, $"{p.N:D2}.prompt.md");
             File.WriteAllText(file, sb.ToString());
             index.Add(new JsonObject { ["piece"] = p.N, ["start"] = p.Start, ["end"] = p.End, ["coreStart"] = p.CoreStart, ["coreEnd"] = p.CoreEnd, ["cues"] = mine.Count, ["promptChars"] = sb.Length });
         }
-        File.WriteAllText(Path.Combine(dir, Folder, "pieces.json"), new JsonObject { ["v"] = 1, ["promptVersion"] = pf.Version, ["minutes"] = minutes, ["overlap"] = overlap, ["pieces"] = index }.ToJsonString(Roster.Pretty));
+        File.WriteAllText(Path.Combine(dir, Folder, "pieces.json"), new JsonObject { ["v"] = 1, ["promptVersion"] = pf.Version, ["base"] = baseLetter.ToString(), ["minutes"] = minutes, ["overlap"] = overlap, ["pieces"] = index }.ToJsonString(Roster.Pretty));
         return pieces;
     }
 
     public sealed record Result(JsonObject Checked, List<string> Errors, List<string> Notes, string Readable);
 
-    /// <summary>Expands and checks a model's reply for piece <paramref name="n"/>: the rows become lines (time, Chinese, English, speaker, the cues they came from), the claims get their times.</summary>
+    /// <summary>
+    /// Expands and checks a model's reply for piece <paramref name="n"/>: the speaker runs become labelled cues (time, text, speaker) for the cues of the core; cues in no run are not speech.
+    /// Reported: conflicts (a cue in two runs with different speakers), the core's base cues no run labels, how much of what speech recognition heard falls on labelled cues, each speaker's lines and seconds.
+    /// </summary>
     public static Result Check(string dir, int n, string reply)
     {
         var errors = new List<string>(); var notes = new List<string>();
@@ -113,89 +120,70 @@ public static class Chunks
         var rchars = ((JsonArray)roster["characters"]!).OfType<JsonObject>().ToList();
         var ids = rchars.Select(c => (string)c["id"]!).ToHashSet();
         var names = rchars.ToDictionary(c => (string)c["id"]!, c => (string)c["en"]!);
-        // the uploader's other names for a character, swapped for ours in kept uploader lines (owner: our English uses the romanized Chinese names)
-        var swaps = rchars.SelectMany(c => ((JsonArray?)c["alt"] ?? []).Select(x => ((string)x!, (string)c["en"]!))).Where(x => !x.Item1.Equals(x.Item2, StringComparison.OrdinalIgnoreCase)).OrderByDescending(x => x.Item1.Length).ToList();
-        string Swap(string en) { foreach (var (a, b) in swaps) en = Regex.Replace(en, @"\b" + Regex.Escape(a) + @"\b", b, RegexOptions.IgnoreCase); return en; }
-        var all = AllCues(dir);
+        var all = AllCues(dir); var baseLetter = ((string?)idx["base"] ?? BaseOf(all).ToString())[0];
         var cues = all.Where(c => c.End > p.Start && c.Start < p.End).ToDictionary(c => c.Id);
+        var basis = cues.Values.Where(c => c.Id[0] == baseLetter).OrderBy(c => Num(c.Id)).ToList();
+        var pos = basis.Select((c, i) => (c.Id, i)).ToDictionary(x => x.Id, x => x.i);
         var a = Roster.ParseReply(reply);
         if (a == null) { errors.Add("no JSON object in the reply"); return new Result(new JsonObject(), errors, notes, ""); }
         if ((int?)a["piece"] != n) notes.Add($"piece is {a["piece"]}, expected {n}");
-        List<string> Ids(JsonNode? x) => x is JsonArray arr ? arr.Select(i => (string?)i ?? "").Where(i => i.Length > 0).ToList() : x is JsonValue v && v.TryGetValue<string>(out var one) ? [one] : [];
-        var lines = new List<JsonObject>(); int kOnly = 0, kWithE = 0, full = 0, outside = 0, unknownIds = 0;
-        var rows = (a["lines"] as JsonArray)?.OfType<JsonObject>().ToList() ?? [];
-        if (rows.Count == 0) errors.Add("no lines");
-        for (int i = 0; i < rows.Count; i++)
+        var label = new string?[basis.Count]; int conflicts = 0, badRuns = 0;
+        var runs = (a["runs"] as JsonArray) ?? [];
+        if (runs.Count == 0) errors.Add("no runs");
+        foreach (var r in runs)
         {
-            var r = rows[i]; var label = $"line {i + 1}";
-            var s = (string?)r["s"] ?? "?"; if (s != "?" && !ids.Contains(s)) { notes.Add($"{label}: speaker \"{s}\" is not in the roster: \"?\""); s = "?"; }
-            double start, end; string zh; List<string> from; string? en = (string?)r["en"]; List<string>? enFrom = null; string form;
-            if (r["k"] != null)
-            {
-                from = Ids(r["k"]); var bad = from.Where(x => !cues.ContainsKey(x)).ToList();
-                if (bad.Count > 0) { unknownIds += bad.Count; notes.Add($"{label}: cue(s) not in this piece: {string.Join(", ", bad)}"); from = from.Except(bad).ToList(); }
-                if (from.Count == 0) { notes.Add($"{label}: no usable cue: dropped"); continue; }
-                var ks = from.Select(x => cues[x]).ToList();
-                start = ks.Min(c => c.Start); end = ks.Max(c => c.End); zh = string.Join("", ks.Where(c => c.Id[0] is 'o' or 'a' || HasHan(c.Text)).Select(c => c.Text));
-                form = "k";
-            }
-            else if (r["t"] is JsonArray t && t.Count == 2)
-            {
-                start = (double)t[0]!; end = (double)t[1]!; zh = (string?)r["zh"] ?? ""; from = Ids(r["from"]); form = "t";
-                var bad = from.Where(x => !cues.ContainsKey(x)).ToList(); if (bad.Count > 0) { unknownIds += bad.Count; notes.Add($"{label}: from cue(s) not in this piece: {string.Join(", ", bad)}"); }
-                if (end < start) { notes.Add($"{label}: ends before it starts: swapped"); (start, end) = (end, start); }
-            }
-            else { notes.Add($"{label}: neither \"k\" nor \"t\": dropped"); continue; }
-            if (r["e"] != null)
-            {
-                enFrom = Ids(r["e"]); var bad = enFrom.Where(x => !cues.ContainsKey(x) || x[0] is 'o' or 'a').ToList();
-                if (bad.Count > 0) { unknownIds += bad.Count; notes.Add($"{label}: \"e\" cue(s) not an uploader cue of this piece: {string.Join(", ", bad)}"); enFrom = enFrom.Except(bad).ToList(); }
-                if (enFrom.Count > 0) en = Swap(string.Join(" ", enFrom.Select(x => cues[x].Text)));
-            }
-            if (form == "k") { if (enFrom is { Count: > 0 }) kWithE++; else kOnly++; } else full++;
-            if (start < p.CoreStart - 1 || start > p.CoreEnd + 1) { outside++; continue; }   // context: another piece writes it
-            if (string.IsNullOrWhiteSpace(en)) notes.Add($"{label} ({Sec(start)}): no English");
-            else if (HasHan(en)) notes.Add($"{label} ({Sec(start)}): Chinese in the English");
-            if (string.IsNullOrWhiteSpace(zh)) notes.Add($"{label} ({Sec(start)}): no Chinese");
-            lines.Add(new JsonObject
-            {
-                ["start"] = Math.Round(start, 2), ["end"] = Math.Round(end, 2), ["zh"] = zh, ["en"] = en ?? "", ["speaker"] = s, ["from"] = new JsonArray(from.Select(x => (JsonNode?)JsonValue.Create(x)).ToArray()),
-                ["enFrom"] = enFrom is { Count: > 0 } ? new JsonArray(enFrom.Select(x => (JsonNode?)JsonValue.Create(x)).ToArray()) : null, ["form"] = form,
-            });
+            string? sp, from, to;
+            if (r is JsonArray ra && ra.Count >= 2) { sp = (string?)ra[0]; from = (string?)ra[1]; to = ra.Count > 2 ? (string?)ra[2] : from; }
+            else if (r is JsonObject ro) { sp = (string?)ro["s"]; from = (string?)ro["from"]; to = (string?)ro["to"] ?? from; }
+            else { badRuns++; continue; }
+            sp ??= "?"; if (sp != "?" && !ids.Contains(sp)) { notes.Add($"run {from}-{to}: speaker \"{sp}\" is not in the roster: \"?\""); sp = "?"; }
+            if (from == null || to == null || !pos.TryGetValue(from, out var i1) || !pos.TryGetValue(to, out var i2)) { badRuns++; notes.Add($"run {from}-{to}: not {baseLetter} cues of this piece"); continue; }
+            if (i2 < i1) (i1, i2) = (i2, i1);
+            for (int k = i1; k <= i2; k++) { if (label[k] != null && label[k] != sp) conflicts++; label[k] = sp; }
         }
-        if (outside > 0) notes.Add($"{outside} line(s) start outside {Sec(p.CoreStart)}-{Sec(p.CoreEnd)} s: left to the next or previous piece");
-        lines = lines.OrderBy(l => (double)l["start"]!).ToList();
-        int overlaps = 0; for (int i = 1; i < lines.Count; i++) if ((double)lines[i]["start"]! < (double)lines[i - 1]["end"]! - 0.2) overlaps++;
-        if (overlaps > 0) notes.Add($"{overlaps} line(s) overlap the one before by more than 0.2 s");
-        // how much of what speech recognition heard in the core the lines cover (by time); recognition cues no line covers are listed (music, noise, or speech left out)
+        if (conflicts > 0) notes.Add($"{conflicts} cue(s) in two runs with different speakers (the later run kept)");
+        bool InCore(Cue c) => c.Start >= p.CoreStart - 0.5 && c.Start < p.CoreEnd;
+        var lines = new List<(Cue Cue, string Speaker)>(); var unlabelled = new List<Cue>();
+        for (int k = 0; k < basis.Count; k++) if (InCore(basis[k])) { if (label[k] != null) lines.Add((basis[k], label[k]!)); else unlabelled.Add(basis[k]); }
+        // how much of what speech recognition heard in the core falls on labelled cues (by time): the rest is speech left out, or noise
         var coreAsr = cues.Values.Where(c => c.Id[0] == 'a' && (c.Start + c.End) / 2 >= p.CoreStart && (c.Start + c.End) / 2 < p.CoreEnd).ToList();
-        bool Covered(Cue c) => lines.Any(l => Math.Min((double)l["end"]!, c.End) - Math.Max((double)l["start"]!, c.Start) >= 0.5 * (c.End - c.Start));
-        var uncovered = coreAsr.Where(c => !Covered(c)).ToList();
+        double Overlap(Cue c) => lines.Sum(l => Math.Max(0, Math.Min(l.Cue.End, c.End) - Math.Max(l.Cue.Start, c.Start)));
+        var uncovered = baseLetter == 'a' ? coreAsr.Where(c => !lines.Any(l => l.Cue.Id == c.Id)).ToList() : coreAsr.Where(c => Overlap(c) < 0.3 * (c.End - c.Start)).ToList();
         double total = coreAsr.Sum(c => c.End - c.Start), cov = total <= 0 ? 1 : 1 - uncovered.Sum(c => c.End - c.Start) / total;
-        var coreOcr = cues.Values.Where(c => c.Id[0] == 'o' && c.Start >= p.CoreStart && c.Start < p.CoreEnd).ToList();
-        var unusedOcr = coreOcr.Where(c => !lines.Any(l => ((JsonArray)l["from"]!).Any(x => (string?)x == c.Id)) && !Covered(c)).ToList();
         var claims = new JsonArray();
         foreach (var c in (a["claims"] as JsonArray)?.OfType<JsonObject>() ?? [])
         {
-            var cid = Ids(c["cues"]); var ok = cid.Where(cues.ContainsKey).ToList();
+            var cid = (c["cues"] as JsonArray)?.Select(x => (string?)x ?? "").Where(x => x.Length > 0).ToList() ?? []; var ok = cid.Where(cues.ContainsKey).ToList();
             if (ok.Count < cid.Count) notes.Add($"claim \"{Trunc((string?)c["claim"] ?? "", 50)}\": cue(s) not in this piece: {string.Join(", ", cid.Except(ok))}");
             claims.Add(new JsonObject { ["claim"] = (string?)c["claim"] ?? "", ["cues"] = new JsonArray(ok.Select(x => (JsonNode?)JsonValue.Create(x)).ToArray()), ["times"] = new JsonArray(ok.Select(x => (JsonNode?)JsonValue.Create(Clock(cues[x].Start))).ToArray()) });
         }
         if (claims.Count == 0) notes.Add("no claims");
-        var spoken = lines.GroupBy(l => (string)l["speaker"]!).OrderByDescending(g => g.Count()).Select(g => $"{g.Key} {g.Count()}");
+        var bySpeaker = lines.GroupBy(l => l.Speaker).OrderByDescending(g => g.Count()).ToList();
         var stats = new JsonObject
         {
-            ["lines"] = lines.Count, ["kept"] = kOnly, ["keptWithUploaderEnglish"] = kWithE, ["written"] = full, ["unknownSpeaker"] = lines.Count(l => (string)l["speaker"]! == "?"),
-            ["speechCoverage"] = Math.Round(cov, 3), ["uncoveredSpeech"] = new JsonArray(uncovered.Select(c => (JsonNode?)JsonValue.Create(c.Id)).ToArray()),
-            ["unusedOcr"] = new JsonArray(unusedOcr.Select(c => (JsonNode?)JsonValue.Create(c.Id)).ToArray()), ["unknownIds"] = unknownIds, ["speakers"] = string.Join(", ", spoken),
+            ["base"] = baseLetter.ToString(), ["baseCues"] = lines.Count + unlabelled.Count, ["labelled"] = lines.Count, ["unknownSpeaker"] = lines.Count(l => l.Speaker == "?"), ["notSpeech"] = unlabelled.Count,
+            ["conflicts"] = conflicts, ["badRuns"] = badRuns, ["runs"] = runs.Count, ["speechCoverage"] = Math.Round(cov, 3),
+            ["uncoveredSpeech"] = new JsonArray(uncovered.Select(c => (JsonNode?)JsonValue.Create(c.Id)).ToArray()),
+            ["speakers"] = new JsonObject(bySpeaker.Select(g => KeyValuePair.Create(g.Key, (JsonNode?)new JsonObject { ["lines"] = g.Count(), ["seconds"] = Math.Round(g.Sum(l => l.Cue.End - l.Cue.Start), 1) }))),
         };
-        var res = new JsonObject { ["v"] = 1, ["piece"] = n, ["core"] = new JsonArray(p.CoreStart, p.CoreEnd), ["lines"] = new JsonArray(lines.Select(l => (JsonNode?)l).ToArray()), ["claims"] = claims, ["stats"] = stats };
+        var res = new JsonObject
+        {
+            ["v"] = 1, ["piece"] = n, ["core"] = new JsonArray(p.CoreStart, p.CoreEnd),
+            ["lines"] = new JsonArray(lines.Select(l => (JsonNode?)new JsonObject { ["id"] = l.Cue.Id, ["start"] = Math.Round(l.Cue.Start, 2), ["end"] = Math.Round(l.Cue.End, 2), ["text"] = l.Cue.Text, ["speaker"] = l.Speaker }).ToArray()),
+            ["notSpeech"] = new JsonArray(unlabelled.Select(c => (JsonNode?)JsonValue.Create(c.Id)).ToArray()), ["claims"] = claims, ["stats"] = stats,
+        };
+        // for a person's review: every base cue of the core in order with its speaker ("--": not speech) and, for reading, the uploader's English at that time
+        var english = cues.Values.Where(c => c.Id[0] is 'u' or 'v' or 'w').ToList();
         var sb = new StringBuilder();
-        foreach (var l in lines) { var sp = (string)l["speaker"]!; sb.AppendLine($"[{Clock((double)l["start"]!)}] {sp,-3} {(names.TryGetValue(sp, out var nm) ? nm : "?"),-14} | {l["zh"]} | {l["en"]}"); }
+        foreach (var c in basis.Where(InCore))
+        {
+            var sp = lines.FirstOrDefault(l => l.Cue.Id == c.Id).Speaker; var mid = (c.Start + c.End) / 2;
+            var en = string.Join(" ", english.Where(u => (u.Start + u.End) / 2 >= c.Start - 0.3 && (u.Start + u.End) / 2 <= c.End + 0.3).Select(u => u.Text));
+            sb.AppendLine($"[{Clock(c.Start)}] {c.Id,-5} {sp ?? "--",-3} {(sp != null && names.TryGetValue(sp, out var nm) ? nm : sp == "?" ? "?" : ""),-14} | {c.Text}" + (en.Length > 0 ? $" | {en}" : ""));
+        }
         sb.AppendLine().AppendLine("Claims:");
         foreach (var c in claims.OfType<JsonObject>()) sb.AppendLine($"- {c["claim"]} [{string.Join(", ", ((JsonArray)c["times"]!).Select(x => (string)x!))}]");
-        if (uncovered.Count > 0) { sb.AppendLine().AppendLine("Speech recognition no line covers:"); foreach (var c in uncovered) sb.AppendLine($"  {c.Id} [{Clock(c.Start)}] {c.Text}"); }
-        if (unusedOcr.Count > 0) { sb.AppendLine().AppendLine("Burned-in text no line uses:"); foreach (var c in unusedOcr) sb.AppendLine($"  {c.Id} [{Clock(c.Start)}] {c.Text}"); }
+        if (uncovered.Count > 0) { sb.AppendLine().AppendLine("Speech recognition heard, on no labelled cue:"); foreach (var c in uncovered) sb.AppendLine($"  {c.Id} [{Clock(c.Start)}] {c.Text}"); }
         return new Result(res, errors, notes, sb.ToString());
     }
 
