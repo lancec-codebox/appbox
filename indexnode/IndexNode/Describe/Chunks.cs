@@ -327,6 +327,8 @@ public static class Chunks
         var seen = faces.SelectMany(f => f.Clusters).GroupBy(c => c).OrderByDescending(g => g.Count()).ThenBy(g => g.Key).Select(g => (Face: g.Key, N: g.Count())).ToList();
         var pf = PromptFile.Load("faces");
         var outDir = Path.Combine(dir, "faces"); Directory.CreateDirectory(outDir);
+        // full scenes (owner: "show the full scene ... with the face bounding box"): frames/index.json from describe faces-frames; then a frame per scene instead of the crops sheet
+        var frameIndex = File.Exists(Path.Combine(dir, "frames", "index.json")) ? ((JsonNode.Parse(File.ReadAllText(Path.Combine(dir, "frames", "index.json"))) as JsonArray) ?? []).OfType<JsonObject>().ToDictionary(x => ((int)x["face"]!, Math.Round((double)x["t"]!, 1)), x => (string)x["file"]!) : null;
         var blocks = new JsonArray(); var text = new StringBuilder(); var md = new StringBuilder();
         void Flush() { if (text.Length > 0) { blocks.Add(new JsonObject { ["type"] = "text", ["text"] = text.ToString() }); md.Append(text); text.Clear(); } }
         text.AppendLine(pf.Text("intro").TrimEnd()).AppendLine();
@@ -336,7 +338,7 @@ public static class Chunks
         {
             text.AppendLine(pf.Fill("face", ("face", face.ToString()), ("samples", n.ToString())).TrimEnd());
             var sheet = Path.Combine(dir, "images", $"sheet_{face}.jpg");
-            if (File.Exists(sheet))
+            if (frameIndex == null && File.Exists(sheet))
             {
                 var small = Path.Combine(outDir, $"sheet_{face}.jpg");
                 using (var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(ffmpeg, ["-hide_banner", "-loglevel", "error", "-y", "-i", sheet, "-vf", $"scale={imageWidth}:-2", "-q:v", "5", small]) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true })!)
@@ -344,11 +346,13 @@ public static class Chunks
                 Flush(); blocks.Add(new JsonObject { ["type"] = "image", ["path"] = $"sheet_{face}.jpg" });   // relative to prompt.json md.AppendLine($"[image faces/sheet_{face}.jpg]");
             }
             var at = faces.Where(f => f.Clusters.Contains(face)).Select(f => f.T).ToList();
-            var pick = at.Count <= scenes ? at : Enumerable.Range(0, scenes).Select(i => at[(int)Math.Round(i * (at.Count - 1) / (double)(scenes - 1))]).Distinct().ToList();
-            var wins = new List<(double A, double B)>();
-            foreach (var t in pick) { if (wins.Count > 0 && t - window <= wins[^1].B) wins[^1] = (wins[^1].A, t + window); else wins.Add((t - window, t + window)); }
-            foreach (var (a, b) in wins)
+            var pick = ScenePicks(at, scenes);
+            var wins = new List<(double A, double B, double? Frame)>();
+            if (frameIndex != null) wins = pick.Select(t => (t - window, t + window, (double?)t)).ToList();   // a picture per scene: no joining
+            else foreach (var t in pick) { if (wins.Count > 0 && t - window <= wins[^1].B) wins[^1] = (wins[^1].A, t + window, null); else wins.Add((t - window, t + window, null)); }
+            foreach (var (a, b, fr) in wins)
             {
+                if (fr is { } ft && frameIndex!.TryGetValue((face, Math.Round(ft, 1)), out var file)) { Flush(); blocks.Add(new JsonObject { ["type"] = "image", ["path"] = $"../frames/{file}" }); md.AppendLine($"[image frames/{file}: face {face} boxed in red at {Clock(ft)}]"); }
                 var rows = lines.Where(c => c.Start >= a && c.Start < b).Select(c => (T: c.Start, O: 1, Line: $"[{Clock(c.Start)}] {c.Text}"))
                     .Concat(faces.Where(f => f.T >= a && f.T < b).Select(f => (T: f.T, O: 0, Line: $"[{Clock(f.T)}] (faces {string.Join(", ", f.Clusters)})")));
                 foreach (var r in rows.OrderBy(r => r.T).ThenBy(r => r.O)) text.AppendLine(r.Line);
@@ -363,6 +367,9 @@ public static class Chunks
         File.WriteAllText(Path.Combine(outDir, "prompt.md"), md.ToString());
         return seen.Select(s => s.Face).ToList();
     }
+
+    /// <summary>Up to <paramref name="scenes"/> moments spread evenly over a face's sample times (all of them when there are few).</summary>
+    public static List<double> ScenePicks(List<double> at, int scenes) => at.Count <= scenes ? at : Enumerable.Range(0, scenes).Select(i => at[(int)Math.Round(i * (at.Count - 1) / (double)(scenes - 1))]).Distinct().ToList();
 
     /// <summary>Checks the faces call's reply: each pairing a face seen in the drama, a roster id or "?"; one per face. Returns the pairings (faces/checked.json is written by the command) and a table.</summary>
     public static Result FacesCheck(string dir, string reply)

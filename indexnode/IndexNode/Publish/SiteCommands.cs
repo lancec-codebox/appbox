@@ -135,6 +135,13 @@ public static class SiteCommands
             var fs = Chunks.FacesPrompt(fd, a.Get("scenes") is { } sc ? int.Parse(sc) : 4, 6, a.Get("width") is { } w ? int.Parse(w) : 330);
             Console.WriteLine($"describe faces: {fs.Count} face(s): {string.Join(", ", fs)}; faces/prompt.json ({new FileInfo(Path.Combine(fd, "faces", "prompt.json")).Length / 1024} KB) and faces/prompt.md"); return 0;
         }
+        if (a.Positional.FirstOrDefault() == "faces-frames")
+        {
+            var fd = a.Get("export") ?? throw new ArgumentException("describe faces-frames --job <id> --export <folder> [--scenes 4] [--long 384]"); var fid = a.Get("job") ?? throw new ArgumentException("--job <id>");
+            var fcfg = NodeConfig.Load(); if (string.IsNullOrEmpty(fcfg.Sas)) throw new InvalidOperationException("no SAS: run 'indexnode config set-sas <url>' or set INDEXNODE_SAS_URL");
+            var n = await FaceFrames.ExportAsync(new RestStore(Commands.NewHttp(), fcfg.Sas), new Paths(a.Get("prefix") ?? "index/"), fid, fd, a.Get("scenes") is { } sc ? int.Parse(sc) : 4, a.Get("long") is { } lg ? int.Parse(lg) : 384, CancellationToken.None);
+            Console.WriteLine($"describe faces-frames: {n} frame(s) with the face boxed in {Path.Combine(fd, "frames")}"); return 0;
+        }
         if (a.Positional.FirstOrDefault() == "faces-check")
         {
             var fd = a.Get("export") ?? throw new ArgumentException("describe faces-check --export <folder> [--from <reply>]");
