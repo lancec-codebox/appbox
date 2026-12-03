@@ -161,7 +161,7 @@ public class ChunksTests
         Assert.Empty(w2);
         Assert.Equal(("A Title", 2, "entry/claims.en.json"), ((string)p2!.Row["entryTitle"]!, (int)p2.Row["entryVersion"]!, (string)p2.Row["entryClaimsBlob"]!));
         var c = JsonNode.Parse((string)p2.Row["entryCast"]!)!.AsArray();
-        Assert.Equal(("female lead", 3, "cast/portrait_3.jpg", "Chloe"), ((string)c[0]!["role"]!, (int)c[0]!["cluster"]!, (string)c[0]!["portrait"]!, (string)c[0]!["character"]!["alt"]![0]!));
+        Assert.Equal(("female lead", 3, "Chloe"), ((string)c[0]!["role"]!, (int)c[0]!["cluster"]!, (string)c[0]!["character"]!["alt"]![0]!)); Assert.Null(c[0]!["portrait"]);   // no portrait in the entry (owner): the site takes the cast stage's
         Assert.True(p2.Blobs.ContainsKey("entry/claims.en.json")); Assert.StartsWith("pipeline: roster-", (string)p2.Row["entrySource"]!);
     }
 

@@ -294,7 +294,7 @@ public static class Entry
     /// <summary>
     /// 0.13.138 the entry from the pipeline's step outputs in an export folder (owner, 2026-12-02: "Yes, do it": the cross-step checks folded into the entry write): roster.checked.json,
     /// faces/checked.json, story/checked.json, summary/checked.json and cast/checked.json. The row: the titles, the official name, the description, the plot outline (a blob when too long),
-    /// the cast (role, villain, actor, character {en, zh, alt}, who, the faces the faces step paired and the first one's portrait), the claims as a blob, entryVersion 2.
+    /// the cast (role, villain, actor, character {en, zh, alt}, who, the faces the faces step paired; no portrait: the site takes cast/portrait_<face>.jpg, the cast stage's pick from the face detection, owner 2026-12-02 "Drop it"), the claims as a blob, entryVersion 2.
     /// Refused (the list of reasons) when a step's output is missing, the plot outline is still over its hard limit, a lead has no face, or the description does not name the female lead.
     /// </summary>
     public static (Plan? Plan, List<string> Bad) FromSteps(string dir, string upload, string nowUtc)
@@ -318,7 +318,7 @@ public static class Entry
             {
                 ["role"] = (string?)c["role"], ["villain"] = (bool?)c["villain"] ?? false, ["actor"] = (string?)c["actor"], ["who"] = (string?)c["who"],
                 ["character"] = new JsonObject { ["en"] = (string?)ch["en"], ["zh"] = (string?)ch["zh"], ["alt"] = ((JsonArray?)ch["alt"] ?? []).DeepClone() },
-                ["cluster"] = fs.Count > 0 ? fs[0] : null, ["faces"] = new JsonArray(fs.Select(f => (JsonNode?)f).ToArray()), ["portrait"] = fs.Count > 0 ? $"cast/portrait_{fs[0]}.jpg" : null,
+                ["cluster"] = fs.Count > 0 ? fs[0] : null, ["faces"] = new JsonArray(fs.Select(f => (JsonNode?)f).ToArray()),
             });
         }
         // across the steps: both leads, each with a face; the description names the female lead

@@ -121,7 +121,7 @@ Written only by `indexnode describe ingest --job <id> --from <answer.json> --wri
 | `entryCast` | JSON array, the cast: `{role, cluster, character {en, zh}, actor, who, speaks, face, portrait}`; roles female lead, male lead, main; `cluster` matched from `speaks` (the times the character speaks) against the face times, with the evidence in `face` and the cast step's portrait |
 | `entryCuesBlob` | `entry/cues.en.json` when the answer carried English cues (`[{start, end, en}]`) |
 | `entryClaimsBlob` | `entry/claims.en.json`: the story step's claims (`{v, claims: [{claim, times}]}`), entries written from the pipeline (`--export`) |
-| `entrySource`, `entryAt`, `entryVersion` | who wrote the answer (e.g. "haiku subagent", "owner"; for the pipeline "pipeline: " and the five prompt versions), when it was ingested (server time), the format: 1 (one answer), 2 (the pipeline: `entryCast` items also carry `villain`, `faces`, and roles second female/male lead, supporting, minor) |
+| `entrySource`, `entryAt`, `entryVersion` | who wrote the answer (e.g. "haiku subagent", "owner"; for the pipeline "pipeline: " and the five prompt versions), when it was ingested (server time), the format: 1 (one answer), 2 (the pipeline: `entryCast` items carry `role`, `villain`, `actor`, `character {en, zh, alt}`, `who`, `cluster`, `faces` and no `portrait`: the picture is the cast stage's `cast/portrait_<face>.jpg`; roles also second female/male lead, supporting, minor) |
 
 ## `upload` row: takedowns (0.13.117)
 
