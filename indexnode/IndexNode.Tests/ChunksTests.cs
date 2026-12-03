@@ -41,29 +41,29 @@ public class ChunksTests
         Assert.Contains("between 0.0 s and 600.0 s", p0); Assert.DoesNotContain("700.0", p0); Assert.DoesNotContain("{coreStart}", p0);
         Assert.Contains("o5 700.0-702.0 你别走", File.ReadAllText(Path.Combine(d, Chunks.Folder, "01.prompt.md")));
         Assert.Contains("f 11.0 faces 3, 7", p0); Assert.True(p0.IndexOf("o2 10.0") < p0.IndexOf("f 11.0") && p0.IndexOf("f 11.0") < p0.IndexOf("o3 12.0")); Assert.Contains("faces were on screen", p0);   // the sampled faces in time order among the cues
-        Assert.Contains("label the o cues", p0); Assert.Contains("[\"c2\",\"o4\",\"o9\"]", p0);   // burned-in text is there: its cues are labelled
-        File.Delete(Path.Combine(d, "cues.ocr.json")); Chunks.Build(d);
-        Assert.Contains("label the a cues", File.ReadAllText(Path.Combine(d, Chunks.Folder, "00.prompt.md")));   // speech recognition only
+        Assert.Contains("Who is who: the faces", p0); Assert.Contains("\"piece\": 0, \"faces\"", p0);
     }
 
     [Fact]
-    public void Speaker_runs_become_labelled_cues_and_the_check_reports_what_is_off()
+    public void Face_pairings_are_checked_per_piece_and_joined_into_one_vote_per_face()
     {
         var d = Folder(); Chunks.Build(d);
-        var reply = """
-            {"v":1,"piece":0,"runs":[["c1","o1","o1"],["c2","o2","o3"],["c9","o5","o5"]],
+        var r = Chunks.Check(d, 0, """
+            {"v":1,"piece":0,"faces":[{"face":3,"c":"c1","cues":["o1","o2"],"sure":"high"},{"face":7,"c":"c2","cues":["o3"],"sure":"low"},{"face":9,"c":"c1","cues":["o1"],"sure":"high"},{"face":3,"c":"c2","cues":[],"sure":"low"}],
              "claims":[{"claim":"Fu Lingsheng begs Chu Ruoxue to stay","cues":["o2","zz9"]}]}
-            """;
-        var r = Chunks.Check(d, 0, reply);
+            """);
         Assert.Empty(r.Errors);
-        var lines = ((JsonArray)r.Checked["lines"]!).OfType<JsonObject>().ToList();
-        Assert.Equal([("o1", "c1"), ("o2", "c2"), ("o3", "c2")], lines.Select(l => ((string)l["id"]!, (string)l["speaker"]!)));
-        Assert.Equal(["o4"], ((JsonArray)r.Checked["notSpeech"]!).Select(x => (string)x!));   // 未完待续: in no run
-        var stats = r.Checked["stats"]!;
-        Assert.Equal(["a3"], ((JsonArray)stats["uncoveredSpeech"]!).Select(x => (string)x!));   // 啦啦啦 falls on no labelled cue
-        Assert.Equal((2, 4.0), ((int)stats["speakers"]!["c2"]!["lines"]!, (double)stats["speakers"]!["c2"]!["seconds"]!));
-        Assert.Contains(r.Notes, x => x.Contains("o5-o5: not o cues of this piece")); Assert.Contains(r.Notes, x => x.Contains("zz9"));
-        Assert.Equal(["0:00:10"], ((JsonArray)r.Checked["claims"]![0]!["times"]!).Select(x => (string)x!));
-        Assert.Contains("Fu Lingsheng", r.Readable); Assert.Contains("| 若雪，你别走 | Chloe, don't go", r.Readable); Assert.Contains("o4    --", r.Readable); Assert.Contains("f3,7", r.Readable);
+        var faces = ((JsonArray)r.Checked["faces"]!).OfType<JsonObject>().ToList();
+        Assert.Equal([(3, "c1", 2), (7, "c2", 1)], faces.Select(f => ((int)f["face"]!, (string)f["c"]!, (int)f["seen"]!)));   // face 3 seen at 6 s and 11 s
+        Assert.Contains(r.Notes, x => x.Contains("face 9: not seen")); Assert.Contains(r.Notes, x => x.Contains("face 3: paired twice")); Assert.Contains(r.Notes, x => x.Contains("zz9"));
+        Assert.Contains("face 3   -> c1  Chu Ruoxue", r.Readable); Assert.Contains("o2 [0:00:10] 若雪，你别走 (Chloe, don't go)", r.Readable);
+        File.WriteAllText(Path.Combine(d, Chunks.Folder, "00.checked.json"), r.Checked.ToJsonString());
+        var r1 = Chunks.Check(d, 1, """{"v":1,"piece":1,"faces":[],"claims":[{"claim":"Later","cues":["o5"]}]}""");
+        File.WriteAllText(Path.Combine(d, Chunks.Folder, "01.checked.json"), r1.Checked.ToJsonString());
+        var text = Chunks.Join(d);
+        var joined = JsonNode.Parse(File.ReadAllText(Path.Combine(d, "faces.characters.json")))!["faces"]!.AsArray().OfType<JsonObject>().ToList();
+        Assert.Equal(("c1", 1.0, 2), ((string)joined.Single(f => (int)f["face"]! == 3)["character"]!, (double)joined.Single(f => (int)f["face"]! == 3)["share"]!, (int)joined.Single(f => (int)f["face"]! == 3)["votes"]!));
+        Assert.Equal(["Fu Lingsheng begs Chu Ruoxue to stay", "Later"], JsonNode.Parse(File.ReadAllText(Path.Combine(d, "claims.json")))!["claims"]!.AsArray().Select(c => (string)c!["claim"]!));
+        Assert.Contains("=> c1 100%", text);
     }
 }

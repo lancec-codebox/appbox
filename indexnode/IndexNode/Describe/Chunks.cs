@@ -7,9 +7,9 @@ namespace IndexNode;
 /// <summary>
 /// 0.13.138 step 1 of the entry pipeline (design: drama-index designs/entry-pipeline.md): the drama in pieces of about 10 minutes, each with about 90 s of context on both sides.
 /// <see cref="Build"/> writes one whole prompt per piece from the export folder (every source's cues with ids: o = burned-in OCR, a = speech recognition, u/v/w = the uploader's tracks) and the
-/// checked roster. chunk-2 (owner, 2026-12-02: "we should not conflate translation into this"; "what we want is figuring out ... which of the cast members corresponds to the people that we see
-/// in the roles, and then ... the plot summary"): the model labels the existing cues with speakers as runs (the burned-in cues when there are any, else the recognition segments) and writes claims;
-/// <see cref="Check"/> expands the runs into each character's speaking times. The bilingual lines of chunk-1 are the on-demand translation (commit c6faf78). Only local files: no store read.
+/// checked roster and the faces on screen. chunk-4 (owner, 2026-12-02: "we should just have a bunch of pairings of faces to characters and plot claims or something. There would be no more
+/// lines"): per piece the model says which character each face is (with the cues that show it) and writes claims; <see cref="Check"/> checks a piece, <see cref="Join"/> turns all pieces into
+/// one vote per face and one list of claims. Earlier: chunk-1 bilingual lines (the on-demand translation, commit c6faf78), chunk-2/3 a speaker per line (commit acb6542). Only local files.
 /// </summary>
 public static class Chunks
 {
@@ -78,7 +78,6 @@ public static class Chunks
         var duration = (double?)manifest["durationSeconds"] ?? throw new ArgumentException("manifest.json has no durationSeconds");
         var cues = AllCues(dir); var tracks = Tracks(dir);
         var pf = PromptFile.Load("chunk");
-        var baseLetter = BaseOf(cues);   // the cues to label: burned-in when there are any, else speech recognition
         var chars = new StringBuilder();
         foreach (var c in ((JsonArray)roster["characters"]!).OfType<JsonObject>())
         {
@@ -107,21 +106,23 @@ public static class Chunks
                 .Concat(faces.Where(f => f.T >= p.Start && f.T < p.End).Select(f => (T: f.T, Order: 0, Text: $"f {Sec(f.T)} faces {string.Join(", ", f.Clusters)}")));
             foreach (var e in entries.OrderBy(e => e.T).ThenBy(e => e.Order)) sb.AppendLine(e.Text);
             sb.AppendLine();
-            sb.AppendLine(pf.Fill("rules", ("coreStart", Sec(p.CoreStart)), ("coreEnd", Sec(p.CoreEnd)), ("base", baseLetter.ToString())).TrimEnd()).AppendLine();
-            sb.AppendLine(pf.Fill("answer", ("piece", p.N.ToString()), ("base", baseLetter.ToString())).TrimEnd());
+            sb.AppendLine(pf.Fill("rules", ("coreStart", Sec(p.CoreStart)), ("coreEnd", Sec(p.CoreEnd))).TrimEnd()).AppendLine();
+            sb.AppendLine(pf.Fill("answer", ("piece", p.N.ToString())).TrimEnd());
             var file = Path.Combine(dir, Folder, $"{p.N:D2}.prompt.md");
             File.WriteAllText(file, sb.ToString());
             index.Add(new JsonObject { ["piece"] = p.N, ["start"] = p.Start, ["end"] = p.End, ["coreStart"] = p.CoreStart, ["coreEnd"] = p.CoreEnd, ["cues"] = mine.Count, ["promptChars"] = sb.Length });
         }
-        File.WriteAllText(Path.Combine(dir, Folder, "pieces.json"), new JsonObject { ["v"] = 1, ["promptVersion"] = pf.Version, ["base"] = baseLetter.ToString(), ["minutes"] = minutes, ["overlap"] = overlap, ["pieces"] = index }.ToJsonString(Roster.Pretty));
+        File.WriteAllText(Path.Combine(dir, Folder, "pieces.json"), new JsonObject { ["v"] = 1, ["promptVersion"] = pf.Version, ["minutes"] = minutes, ["overlap"] = overlap, ["pieces"] = index }.ToJsonString(Roster.Pretty));
         return pieces;
     }
 
     public sealed record Result(JsonObject Checked, List<string> Errors, List<string> Notes, string Readable);
 
+    static readonly Dictionary<string, int> Weight = new() { ["high"] = 2, ["low"] = 1 };
+
     /// <summary>
-    /// Expands and checks a model's reply for piece <paramref name="n"/>: the speaker runs become labelled cues (time, text, speaker) for the cues of the core; cues in no run are not speech.
-    /// Reported: conflicts (a cue in two runs with different speakers), the core's base cues no run labels, how much of what speech recognition heard falls on labelled cues, each speaker's lines and seconds.
+    /// Checks a model's reply for piece <paramref name="n"/>: each pairing (a face, a roster id or "?", the cues that show it, how sure) must name a face seen in the piece's core, a roster id and cues
+    /// of this piece. Reported for review: the pairings with their cues' text, the core's faces nobody paired (with how often they were seen), the claims with their times.
     /// </summary>
     public static Result Check(string dir, int n, string reply)
     {
@@ -130,75 +131,101 @@ public static class Chunks
         var pj = ((JsonArray)idx["pieces"]!).OfType<JsonObject>().FirstOrDefault(x => (int)x["piece"]! == n) ?? throw new ArgumentException($"no piece {n}");
         var p = new Piece(n, (double)pj["start"]!, (double)pj["end"]!, (double)pj["coreStart"]!, (double)pj["coreEnd"]!);
         var roster = Json(Path.Combine(dir, Roster.CheckedFile));
-        var rchars = ((JsonArray)roster["characters"]!).OfType<JsonObject>().ToList();
-        var ids = rchars.Select(c => (string)c["id"]!).ToHashSet();
-        var names = rchars.ToDictionary(c => (string)c["id"]!, c => (string)c["en"]!);
-        var all = AllCues(dir); var baseLetter = ((string?)idx["base"] ?? BaseOf(all).ToString())[0];
-        var cues = all.Where(c => c.End > p.Start && c.Start < p.End).ToDictionary(c => c.Id);
-        var basis = cues.Values.Where(c => c.Id[0] == baseLetter).OrderBy(c => Num(c.Id)).ToList();
-        var pos = basis.Select((c, i) => (c.Id, i)).ToDictionary(x => x.Id, x => x.i);
+        var names = ((JsonArray)roster["characters"]!).OfType<JsonObject>().ToDictionary(c => (string)c["id"]!, c => (string)c["en"]!);
+        var cues = AllCues(dir).Where(c => c.End > p.Start && c.Start < p.End).ToDictionary(c => c.Id);
+        var seen = FacesAt(dir).Where(f => f.T >= p.CoreStart && f.T < p.CoreEnd).SelectMany(f => f.Clusters).GroupBy(c => c).ToDictionary(g => g.Key, g => g.Count());
         var a = Roster.ParseReply(reply);
         if (a == null) { errors.Add("no JSON object in the reply"); return new Result(new JsonObject(), errors, notes, ""); }
         if ((int?)a["piece"] != n) notes.Add($"piece is {a["piece"]}, expected {n}");
-        var label = new string?[basis.Count]; int conflicts = 0, badRuns = 0;
-        var runs = (a["runs"] as JsonArray) ?? [];
-        if (runs.Count == 0) errors.Add("no runs");
-        foreach (var r in runs)
+        List<string> Ids(JsonNode? x, string what)
         {
-            string? sp, from, to;
-            if (r is JsonArray ra && ra.Count >= 2) { sp = (string?)ra[0]; from = (string?)ra[1]; to = ra.Count > 2 ? (string?)ra[2] : from; }
-            else if (r is JsonObject ro) { sp = (string?)ro["s"]; from = (string?)ro["from"]; to = (string?)ro["to"] ?? from; }
-            else { badRuns++; continue; }
-            sp ??= "?"; if (sp != "?" && !ids.Contains(sp)) { notes.Add($"run {from}-{to}: speaker \"{sp}\" is not in the roster: \"?\""); sp = "?"; }
-            if (from == null || to == null || !pos.TryGetValue(from, out var i1) || !pos.TryGetValue(to, out var i2)) { badRuns++; notes.Add($"run {from}-{to}: not {baseLetter} cues of this piece"); continue; }
-            if (i2 < i1) (i1, i2) = (i2, i1);
-            for (int k = i1; k <= i2; k++) { if (label[k] != null && label[k] != sp) conflicts++; label[k] = sp; }
+            var ids = (x as JsonArray)?.Select(i => (string?)i ?? "").Where(i => i.Length > 0).ToList() ?? []; var ok = ids.Where(cues.ContainsKey).ToList();
+            if (ok.Count < ids.Count) notes.Add($"{what}: cue(s) not in this piece: {string.Join(", ", ids.Except(ok))}");
+            return ok;
         }
-        if (conflicts > 0) notes.Add($"{conflicts} cue(s) in two runs with different speakers (the later run kept)");
-        bool InCore(Cue c) => c.Start >= p.CoreStart - 0.5 && c.Start < p.CoreEnd;
-        var lines = new List<(Cue Cue, string Speaker)>(); var unlabelled = new List<Cue>();
-        for (int k = 0; k < basis.Count; k++) if (InCore(basis[k])) { if (label[k] != null) lines.Add((basis[k], label[k]!)); else unlabelled.Add(basis[k]); }
-        // how much of what speech recognition heard in the core falls on labelled cues (by time): the rest is speech left out, or noise
-        var coreAsr = cues.Values.Where(c => c.Id[0] == 'a' && (c.Start + c.End) / 2 >= p.CoreStart && (c.Start + c.End) / 2 < p.CoreEnd).ToList();
-        double Overlap(Cue c) => lines.Sum(l => Math.Max(0, Math.Min(l.Cue.End, c.End) - Math.Max(l.Cue.Start, c.Start)));
-        var uncovered = baseLetter == 'a' ? coreAsr.Where(c => !lines.Any(l => l.Cue.Id == c.Id)).ToList() : coreAsr.Where(c => Overlap(c) < 0.3 * (c.End - c.Start)).ToList();
-        double total = coreAsr.Sum(c => c.End - c.Start), cov = total <= 0 ? 1 : 1 - uncovered.Sum(c => c.End - c.Start) / total;
+        var pairs = new JsonArray(); var paired = new HashSet<int>();
+        foreach (var f in (a["faces"] as JsonArray)?.OfType<JsonObject>() ?? [])
+        {
+            if (f["face"] is not JsonValue fv || !fv.TryGetValue<int>(out var face)) { notes.Add("a pairing without a face number: dropped"); continue; }
+            var c = (string?)f["c"] ?? "?"; var sure = (string?)f["sure"] ?? "low";
+            if (!seen.ContainsKey(face)) { notes.Add($"face {face}: not seen in this piece's core: dropped"); continue; }
+            if (c != "?" && !names.ContainsKey(c)) { notes.Add($"face {face}: \"{c}\" is not in the roster: \"?\""); c = "?"; }
+            if (!Weight.ContainsKey(sure)) { notes.Add($"face {face}: sure \"{sure}\" (high or low): low"); sure = "low"; }
+            if (!paired.Add(face)) { notes.Add($"face {face}: paired twice: the first kept"); continue; }
+            var ids = Ids(f["cues"], $"face {face}");
+            pairs.Add(new JsonObject { ["face"] = face, ["c"] = c, ["sure"] = sure, ["seen"] = seen[face], ["cues"] = new JsonArray(ids.Select(x => (JsonNode?)JsonValue.Create(x)).ToArray()), ["times"] = new JsonArray(ids.Select(x => (JsonNode?)JsonValue.Create(Clock(cues[x].Start))).ToArray()) });
+        }
+        if (pairs.Count == 0) notes.Add("no face paired");
         var claims = new JsonArray();
         foreach (var c in (a["claims"] as JsonArray)?.OfType<JsonObject>() ?? [])
         {
-            var cid = (c["cues"] as JsonArray)?.Select(x => (string?)x ?? "").Where(x => x.Length > 0).ToList() ?? []; var ok = cid.Where(cues.ContainsKey).ToList();
-            if (ok.Count < cid.Count) notes.Add($"claim \"{Trunc((string?)c["claim"] ?? "", 50)}\": cue(s) not in this piece: {string.Join(", ", cid.Except(ok))}");
-            claims.Add(new JsonObject { ["claim"] = (string?)c["claim"] ?? "", ["cues"] = new JsonArray(ok.Select(x => (JsonNode?)JsonValue.Create(x)).ToArray()), ["times"] = new JsonArray(ok.Select(x => (JsonNode?)JsonValue.Create(Clock(cues[x].Start))).ToArray()) });
+            var ids = Ids(c["cues"], $"claim \"{Trunc((string?)c["claim"] ?? "", 50)}\"");
+            claims.Add(new JsonObject { ["claim"] = (string?)c["claim"] ?? "", ["cues"] = new JsonArray(ids.Select(x => (JsonNode?)JsonValue.Create(x)).ToArray()), ["times"] = new JsonArray(ids.Select(x => (JsonNode?)JsonValue.Create(Clock(cues[x].Start))).ToArray()), ["at"] = ids.Count > 0 ? Math.Round(ids.Min(x => cues[x].Start), 1) : p.CoreStart });
         }
         if (claims.Count == 0) notes.Add("no claims");
-        var bySpeaker = lines.GroupBy(l => l.Speaker).OrderByDescending(g => g.Count()).ToList();
-        var stats = new JsonObject
-        {
-            ["base"] = baseLetter.ToString(), ["baseCues"] = lines.Count + unlabelled.Count, ["labelled"] = lines.Count, ["unknownSpeaker"] = lines.Count(l => l.Speaker == "?"), ["notSpeech"] = unlabelled.Count,
-            ["conflicts"] = conflicts, ["badRuns"] = badRuns, ["runs"] = runs.Count, ["speechCoverage"] = Math.Round(cov, 3),
-            ["uncoveredSpeech"] = new JsonArray(uncovered.Select(c => (JsonNode?)JsonValue.Create(c.Id)).ToArray()),
-            ["speakers"] = new JsonObject(bySpeaker.Select(g => KeyValuePair.Create(g.Key, (JsonNode?)new JsonObject { ["lines"] = g.Count(), ["seconds"] = Math.Round(g.Sum(l => l.Cue.End - l.Cue.Start), 1) }))),
-        };
+        var unpaired = seen.Where(kv => !paired.Contains(kv.Key)).OrderByDescending(kv => kv.Value).ToList();
         var res = new JsonObject
         {
-            ["v"] = 1, ["piece"] = n, ["core"] = new JsonArray(p.CoreStart, p.CoreEnd),
-            ["lines"] = new JsonArray(lines.Select(l => (JsonNode?)new JsonObject { ["id"] = l.Cue.Id, ["start"] = Math.Round(l.Cue.Start, 2), ["end"] = Math.Round(l.Cue.End, 2), ["text"] = l.Cue.Text, ["speaker"] = l.Speaker }).ToArray()),
-            ["notSpeech"] = new JsonArray(unlabelled.Select(c => (JsonNode?)JsonValue.Create(c.Id)).ToArray()), ["claims"] = claims, ["stats"] = stats,
+            ["v"] = 1, ["piece"] = n, ["core"] = new JsonArray(p.CoreStart, p.CoreEnd), ["faces"] = pairs, ["claims"] = claims,
+            ["stats"] = new JsonObject { ["facesSeen"] = seen.Count, ["paired"] = pairs.Count, ["unknown"] = pairs.Count(x => (string?)x!["c"] == "?"), ["claims"] = claims.Count, ["unpaired"] = new JsonArray(unpaired.Select(kv => (JsonNode?)JsonValue.Create($"{kv.Key}:{kv.Value}")).ToArray()) },
         };
-        // for a person's review: every base cue of the core in order with its speaker ("--": not speech) and, for reading, the uploader's English at that time
-        var english = cues.Values.Where(c => c.Id[0] is 'u' or 'v' or 'w').ToList(); var faceAt = FacesAt(dir);
+        // for review: each pairing with the text of its cues (and the uploader's English beside them), then the faces nobody paired, then the claims
+        var english = cues.Values.Where(c => c.Id[0] is 'u' or 'v' or 'w').ToList();
+        string Show(string id) { var c = cues[id]; var en = string.Join(" ", english.Where(u => (u.Start + u.End) / 2 >= c.Start - 0.3 && (u.Start + u.End) / 2 <= c.End + 0.3).Select(u => u.Text)); return $"{id} [{Clock(c.Start)}] {c.Text}" + (en.Length > 0 && c.Id[0] is 'o' or 'a' ? $" ({en})" : ""); }
         var sb = new StringBuilder();
-        foreach (var c in basis.Where(InCore))
+        sb.AppendLine($"Faces seen in {Clock(p.CoreStart)}-{Clock(p.CoreEnd)}: {string.Join(", ", seen.OrderByDescending(kv => kv.Value).Select(kv => $"{kv.Key} ({kv.Value})"))}");
+        foreach (var x in pairs.OfType<JsonObject>())
         {
-            var sp = lines.FirstOrDefault(l => l.Cue.Id == c.Id).Speaker; var mid = (c.Start + c.End) / 2;
-            var en = string.Join(" ", english.Where(u => (u.Start + u.End) / 2 >= c.Start - 0.3 && (u.Start + u.End) / 2 <= c.End + 0.3).Select(u => u.Text));
-            var fc = string.Join(",", faceAt.Where(f => f.T >= c.Start - 2 && f.T <= c.End + 2).SelectMany(f => f.Clusters).Distinct());
-            sb.AppendLine($"[{Clock(c.Start)}] {c.Id,-5} {sp ?? "--",-3} {(sp != null && names.TryGetValue(sp, out var nm) ? nm : sp == "?" ? "?" : ""),-14} {(fc.Length > 0 ? "f" + fc : ""),-6} | {c.Text}" + (en.Length > 0 ? $" | {en}" : ""));
+            var c = (string)x["c"]!;
+            sb.AppendLine($"face {x["face"],-3} -> {c,-3} {(names.TryGetValue(c, out var nm) ? nm : "not in the roster"),-14} ({x["sure"]}, seen {x["seen"]}x)");
+            foreach (var id in ((JsonArray)x["cues"]!).Select(i => (string)i!)) sb.AppendLine("      " + Show(id));
         }
+        if (unpaired.Count > 0) sb.AppendLine($"not paired: {string.Join(", ", unpaired.Select(kv => $"face {kv.Key} ({kv.Value}x)"))}");
         sb.AppendLine().AppendLine("Claims:");
         foreach (var c in claims.OfType<JsonObject>()) sb.AppendLine($"- {c["claim"]} [{string.Join(", ", ((JsonArray)c["times"]!).Select(x => (string)x!))}]");
-        if (uncovered.Count > 0) { sb.AppendLine().AppendLine("Speech recognition heard, on no labelled cue:"); foreach (var c in uncovered) sb.AppendLine($"  {c.Id} [{Clock(c.Start)}] {c.Text}"); }
         return new Result(res, errors, notes, sb.ToString());
+    }
+
+    /// <summary>
+    /// All checked pieces into one answer: per face the votes for each character over the pieces (high counts 2, low 1), the winner and its share of the votes; and every claim in time order.
+    /// Writes faces.characters.json, claims.json and a readable join.txt in the export folder; returns the readable text.
+    /// </summary>
+    public static string Join(string dir)
+    {
+        var roster = Json(Path.Combine(dir, Roster.CheckedFile));
+        var names = ((JsonArray)roster["characters"]!).OfType<JsonObject>().ToDictionary(c => (string)c["id"]!, c => (string)c["en"]!);
+        var screen = FacesAt(dir).SelectMany(f => f.Clusters).GroupBy(c => c).ToDictionary(g => g.Key, g => g.Count());
+        var pieces = Directory.GetFiles(Path.Combine(dir, Folder), "*.checked.json").Select(f => Json(f)).Where(x => x["faces"] != null).OrderBy(x => (int)x["piece"]!).ToList();
+        var votes = new Dictionary<int, Dictionary<string, (int W, List<int> Pieces)>>();
+        foreach (var pc in pieces)
+            foreach (var f in ((JsonArray)pc["faces"]!).OfType<JsonObject>())
+            {
+                var face = (int)f["face"]!; var c = (string)f["c"]!; var w = Weight.GetValueOrDefault((string?)f["sure"] ?? "low", 1);
+                var v = votes.TryGetValue(face, out var d) ? d : votes[face] = [];
+                (int W, List<int> Pieces) cur = v.TryGetValue(c, out var e) ? e : (0, new List<int>()); cur.Pieces.Add((int)pc["piece"]!); v[c] = (cur.W + w, cur.Pieces);
+            }
+        var faces = new JsonArray(); var sb = new StringBuilder();
+        sb.AppendLine($"{pieces.Count} piece(s). Faces (screen samples in the whole drama), the character each was paired with in the pieces (votes: high 2, low 1):");
+        foreach (var face in screen.Keys.OrderByDescending(k => screen[k]))
+        {
+            var v = votes.GetValueOrDefault(face) ?? [];
+            var ranked = v.OrderByDescending(kv => kv.Value.W).ToList(); int total = ranked.Sum(kv => kv.Value.W);
+            var win = ranked.FirstOrDefault(); var share = total == 0 ? 0 : (double)win.Value.W / total;
+            faces.Add(new JsonObject
+            {
+                ["face"] = face, ["screen"] = screen[face], ["character"] = total == 0 ? null : win.Key, ["share"] = Math.Round(share, 2), ["votes"] = total,
+                ["all"] = new JsonObject(ranked.Select(kv => KeyValuePair.Create(kv.Key, (JsonNode?)new JsonObject { ["votes"] = kv.Value.W, ["pieces"] = new JsonArray(kv.Value.Pieces.Select(x => (JsonNode?)x).ToArray()) }))),
+            });
+            sb.AppendLine($"  face {face,-3} ({screen[face],4} samples): " + (total == 0 ? "never paired" : string.Join("; ", ranked.Select(kv => $"{kv.Key} {(names.TryGetValue(kv.Key, out var nm) ? nm : "?")} {kv.Value.W} (pieces {string.Join(",", kv.Value.Pieces)})"))) + (total > 0 ? $"  => {win.Key} {share:P0}" : ""));
+        }
+        var claims = new JsonArray(pieces.SelectMany(pc => ((JsonArray)pc["claims"]!).OfType<JsonObject>().Select(c => (Piece: (int)pc["piece"]!, C: c))).OrderBy(x => (double?)x.C["at"] ?? 0)
+            .Select(x => (JsonNode?)new JsonObject { ["piece"] = x.Piece, ["claim"] = (string)x.C["claim"]!, ["times"] = x.C["times"]!.DeepClone() }).ToArray());
+        File.WriteAllText(Path.Combine(dir, "faces.characters.json"), new JsonObject { ["v"] = 1, ["pieces"] = pieces.Count, ["faces"] = faces }.ToJsonString(Roster.Pretty));
+        File.WriteAllText(Path.Combine(dir, "claims.json"), new JsonObject { ["v"] = 1, ["claims"] = claims }.ToJsonString(Roster.Pretty));
+        sb.AppendLine().AppendLine($"Claims ({claims.Count}):");
+        foreach (var c in claims.OfType<JsonObject>()) sb.AppendLine($"- [{string.Join(", ", ((JsonArray)c["times"]!).Select(x => (string)x!))}] {c["claim"]}");
+        File.WriteAllText(Path.Combine(dir, "join.txt"), sb.ToString());
+        return sb.ToString();
     }
 
     static string Trunc(string s, int n) => s.Length <= n ? s : s[..n] + "...";

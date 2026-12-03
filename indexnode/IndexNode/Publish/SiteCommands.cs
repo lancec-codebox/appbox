@@ -129,6 +129,7 @@ public static class SiteCommands
         if (a.Positional.FirstOrDefault() == "roster") return RosterCheck(a);
         if (a.Positional.FirstOrDefault() == "chunks") return ChunksBuild(a);
         if (a.Positional.FirstOrDefault() == "chunk-check") return ChunkCheck(a);
+        if (a.Positional.FirstOrDefault() == "chunks-join") { Console.Write(Chunks.Join(a.Get("export") ?? throw new ArgumentException("describe chunks-join --export <folder>"))); return 0; }
         var local = a.Get("local") ?? (a.Get("job") != null ? null : throw new ArgumentException("describe --local <job folder> | --job <id> [--dry] [--out <file>] [--raw-dir <dir>] [--ai-... ]  (--job reads the store, writes only --out)"));
         if (local == null && a.Get("out") == null) throw new ArgumentException("describe --job <id> needs --out <file>: it never writes the store");
         var cfg = NodeConfig.Load(); var ai = AiConfig.Resolve(cfg.Ai, k => a.Get(k), Environment.GetEnvironmentVariable); var ct = CancellationToken.None;
