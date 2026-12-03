@@ -25,7 +25,7 @@ scenes: |
 
 rules: |
   ## Who is face {face}?
-  Look at what is said while face {face} is on screen: who speaks, who is spoken to and how (a kinship word or title is said TO someone and means what that person is to the speaker: when the female lead says 妈, she speaks to her mother; when her cousin says 大伯母, she speaks to her uncle's wife), and who answers. The person speaking is often on screen but not always. Use the faces already known to rule people out: a character who already has a face is rarely face {face} too, unless face recognition split one person in two.
+  Look at what is said while face {face} is on screen: who speaks, who is spoken to and how (a kinship word or title is said TO someone and means what that person is to the speaker: a son who says 爸 speaks to his father; a girl who says 姑姑 speaks to her father's sister), and who answers. The person speaking is often on screen but not always. Use the faces already known to rule people out: a character who already has a face is rarely face {face} too, unless face recognition split one person in two.
   Answer with the roster id, or "?" when face {face} is someone not in the roster. `cues`: 1 to 3 cues that show it best. `sure`: "high" when several scenes agree, "low" when it rests on one.
 
 answer: |
