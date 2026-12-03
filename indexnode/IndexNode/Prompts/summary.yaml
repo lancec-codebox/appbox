@@ -1,0 +1,44 @@
+# The summary prompts (designs/entry-pipeline.md in drama-index): from the story step's claims, two calls. The plot outline reads ALL the claims and tells the whole story; the description and the titles
+# read only the claims of the opening (the first third of the drama, cut by their times in code), so they cannot give a twist or the ending away. `indexnode describe summary --export <folder>` writes
+# both prompts; the model answers each with the JSON only; `indexnode describe summary-check` checks the answers.
+# The C# fills the {placeholders}; there is no other copy of this text.
+# Prompt version history (newest first):
+#   summary-1 (2026-12-02): first version (owner: "What about the description and plot summary"). The rules of entry-3 for the description and the titles (accurate titles; the premise said exactly;
+#     relationships and their reasons before jobs), now written from checked claims instead of the whole text.
+version: summary-1
+
+intro: |
+  You write part of the catalogue entry for ONE short drama (a Chinese web drama uploaded to YouTube as one long video), from facts an earlier step took from the drama. Work only from what is in this message: add nothing the facts do not say.
+
+characters: |
+  ## The characters
+  Premise: {premise}
+  {characters}
+
+claims: |
+  ## {which}
+  {count} facts in story order, each with the times (h:mm:ss) of the lines that show it:
+  {claims}
+
+plotRules: |
+  ## What to write
+  **plotOutline**: the whole story in order, the ending included (spoilers are wanted here): 300 to 900 words in plain paragraphs, one paragraph per stretch of the story, the characters' English names used the same way throughout. Say what happens and why, not how good it is. Keep every relationship and its reason exactly as the facts give it (who chases, saves, betrays or marries whom, and why).
+
+plotAnswer: |
+  ## Your reply
+  Reply with ONE JSON object of exactly this shape and nothing else: no code fence, no words before or after it.
+  {"plotOutline": {"en": "..."}}
+
+descRules: |
+  ## What to write
+  You have only the facts of the opening of the drama, on purpose: what you write is shown before someone watches, so it must not give away anything later.
+  - **description.en**: 2 to 4 sentences for the entry page: the premise said exactly (who wakes up as whom, when there is a transmigration or a rebirth), the lead's key relationships with their reason (whom she loves or chases and why), the situation at the start, and what she or he sets out to do. Relationships before jobs and titles. Tempting to read, but every word true to the facts.
+  - **title.en**: our title for the entry: at most about 70 characters, plain words, tempting, and ACCURATE: every claim in it must be in the facts. No hashtags, emoji, brackets, actor or channel names, "full version", episode counts. Never a twist or the ending.
+  - **title.zh**: the same title in Chinese, written fresh in the style of Chinese short-drama titles (not a word-for-word translation), equally accurate.
+  - **officialName**: the drama's own name when the uploader's title or description gives one (a title card, 劇名 / 剧名): `zh` exactly as given, `en` a faithful translation; null when there is none.
+  The uploader's YouTube title (a sales pitch, often inaccurate) and description, only for the official name and the actors you must NOT name: {youtube}
+
+descAnswer: |
+  ## Your reply
+  Reply with ONE JSON object of exactly this shape and nothing else: no code fence, no words before or after it.
+  {"description": {"en": "..."}, "title": {"en": "...", "zh": "..."}, "officialName": {"zh": "...", "en": "..."}}

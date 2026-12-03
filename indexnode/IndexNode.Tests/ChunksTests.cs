@@ -96,6 +96,22 @@ public class ChunksTests
     }
 
     [Fact]
+    public void The_description_sees_only_the_opening_claims_and_the_plot_outline_sees_them_all()
+    {
+        var d = Folder();
+        Directory.CreateDirectory(Path.Combine(d, Story.Folder));
+        File.WriteAllText(Path.Combine(d, Story.Folder, "checked.json"), """{"claims":[{"claim":"Chu Ruoxue agrees to the 99 conditions","times":["0:01:17"]},{"claim":"The twist: Han Yichen is behind the fire","times":["0:20:00","0:01:00"]},{"claim":"The ending: they marry","times":["0:24:00"]}]}""");
+        var (pf, df) = Summary.BuildPrompts(d);   // 1,500 s: the opening is the first 500 s
+        var plot = File.ReadAllText(pf); var desc = File.ReadAllText(df);
+        Assert.Contains("The ending: they marry", plot); Assert.Contains("The twist", plot);
+        Assert.Contains("agrees to the 99 conditions", desc); Assert.DoesNotContain("they marry", desc);
+        Assert.Contains("The twist", desc);   // a claim counts by its first time (0:01:00 is in the opening)
+        var r = Summary.Check("""{"plotOutline":{"en":"Too short."}}""", """{"description":{"en":"One. Two."},"title":{"en":"A Villainess Rewrites Her Fate","zh":"恶毒女配改写命运"},"officialName":{"zh":"黑千金","en":"The Dark Heiress"}}""");
+        Assert.Empty(r.Errors); Assert.Contains(r.Notes, n => n.Contains("words (300 to 900)"));
+        Assert.Equal("黑千金", (string)r.Checked["officialName"]!["zh"]!); Assert.Contains("A Villainess Rewrites Her Fate", r.Readable);
+    }
+
+    [Fact]
     public void A_face_the_vote_leaves_split_is_asked_about_alone_and_the_answer_replaces_the_vote()
     {
         var d = Folder(); Chunks.Build(d);
