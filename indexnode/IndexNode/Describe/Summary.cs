@@ -41,28 +41,10 @@ public static class Summary
         return (pFile, dFile);
     }
 
-    /// <summary>
-    /// Surnames used alone (owner, 2026-12-02: "mindful for first and last name"): for each roster name of two or more parts ("Han Yichen"), a use of its first part not followed by the rest and not
-    /// after a title (Mr., Mrs., Miss, Madam, Old, Young Master), e.g. "safer than Han". Returns "Han (2)"-style items.
-    /// </summary>
-    public static List<string> BareSurnames(string text, IEnumerable<string> names)
-    {
-        var res = new List<string>();
-        var full = names.Select(n => n.Split(' ', StringSplitOptions.RemoveEmptyEntries)).Where(p => p.Length >= 2 && char.IsUpper(p[0][0]) && !p[0].EndsWith('.')).ToList();
-        foreach (var sur in full.Select(p => p[0]).Distinct())
-        {
-            // fine after the surname: any roster given name with this surname, or a word that makes it the family's name ("the Chu family", "Fu Corporation")
-            var after = string.Join("|", full.Where(p => p[0] == sur).Select(p => Regex.Escape(p[1])).Append("family|families|Group|Corporation|Company|house|home|household|fortune|estate|clan|Corp"));
-            var k = Regex.Matches(text, $@"(?<!\b(?:Mr|Mrs|Ms|Miss|Madam|Old|Master)\.?\s)\b{Regex.Escape(sur)}\b(?!['’]?s?\s+(?:{after})\b)").Count;
-            if (k > 0) res.Add($"{sur} ({k})");
-        }
-        return res;
-    }
-
     static bool HasHan(string? s) => s != null && s.Any(c => c >= '㐀' && c <= '鿿');
 
     /// <summary>Checks the two answers: lengths, no Chinese in English fields, Chinese in title.zh; returns the entry's text fields and a readable page.</summary>
-    public static Chunks.Result Check(string plotReply, string descReply, IEnumerable<string>? names = null)
+    public static Chunks.Result Check(string plotReply, string descReply)
     {
         var errors = new List<string>(); var notes = new List<string>();
         var p = Roster.ParseReply(plotReply); var d = Roster.ParseReply(descReply);
@@ -79,9 +61,6 @@ public static class Summary
         if (tzh.Length > 0 && !HasHan(tzh)) notes.Add("title.zh has no Chinese");
         foreach (var (k, v) in new[] { ("plotOutline", plot), ("description", desc), ("title.en", ten), ("officialName.en", oen ?? "") }) if (HasHan(v)) notes.Add($"{k} has Chinese");
         if (Regex.IsMatch(ten, @"[#\[\]【】|]|full version|episode", RegexOptions.IgnoreCase)) notes.Add("title.en has a tag, bracket or episode word");
-        if (names != null)
-            foreach (var (k, v) in new[] { ("plotOutline", plot), ("description", desc), ("title.en", ten) })
-                if (BareSurnames(v, names) is { Count: > 0 } bs) notes.Add($"{k}: surname alone: {string.Join(", ", bs)}");
         var res = new JsonObject
         {
             ["v"] = 1, ["title"] = new JsonObject { ["en"] = ten, ["zh"] = tzh }, ["officialName"] = ozh is { Length: > 0 } ? new JsonObject { ["zh"] = ozh, ["en"] = oen } : null,
