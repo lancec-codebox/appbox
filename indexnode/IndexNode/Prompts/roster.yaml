@@ -4,6 +4,8 @@
 # the model gets it as one message, uses no tools and replies with the JSON only; `indexnode describe roster --export <folder> --from <reply>` checks the reply.
 # The C# fills the {placeholders}; there is no other copy of this text.
 # Prompt version history (newest first):
+#   roster-6 (2026-12-02): no misspellings (variants) and each alias says whether it is a name or a title (owner: "Do we even need the variants and aliases? ... There can be multiple people who
+#     are addressed as rich young master"): a title (傅少, 傅总, 楚小姐) may fit several people and is a clue, not proof; misspellings are collected later from the labelled lines.
 #   roster-5 (2026-12-02): no roles and no reasons (owner: "I don't think we need to ascribe roles in roster. That can be done with a more expensive model like sonnet on the output of roster and
 #     chunks"): the roster only says who each character is and every name they go by. roster-4 at medium effort had made the novel's male lead (Han Yichen) the drama's male lead.
 #   roster-4 (2026-12-02): the examples use made-up names (Lin Xia, 林夏, 周总...), none of 8FIX2oCdyEY's: at low effort Haiku copied the example "Chloe" into its answer.
@@ -15,7 +17,7 @@
 #     From the first answers: actor names were given as other names (alt), forms of address said to many people (爸, 老板, 阿姨) as aliases, the reason behind the leads' relationship missing (he saved her),
 #     a character only ever called by a nickname left without a name, Chinese in English fields.
 #   roster-1 (2026-12-02): first version (owner: "Let's just build the pipeline step by step")
-version: roster-5
+version: roster-6
 
 intro: |
   You make the character list (the roster) of ONE short drama: a Chinese web drama uploaded to YouTube as one long video. Later steps use your roster to label who speaks each line of the subtitles, so it must hold every character who speaks or is spoken to by name, with every name the text uses for them.
@@ -51,8 +53,7 @@ rules: |
     - `zh`: the character's name as the Chinese lines write it: the full name when it is ever said, else the name the character is called by (a nickname like 小宝, or surname and title like 王秘书). NEVER a kinship word or a form of address (大伯母, 阿姨, 老爷子): a character who is called only by those gets "" and `en` says who it is ("Lin Xia's mother").
     - `en`: the name in pinyin without tone marks, surname first, each part capitalised ("Lin Xia"); a surname and title in English ("Secretary Wang", "Mr. Zhou"); for a character with no name, who it is ("Lin Xia's mother").
     - `alt`: a DIFFERENT name that the uploader's English lines use for this character instead of the pinyin: an English given name ("Summer" for 林夏). Not a title or its translation ("Miss Lin", "Young Master Zhou", "Mrs. Zhou" are not other names), not a spelling of the pinyin, never an actor. Usually [].
-    - `aliases`: other Chinese names for THIS character alone: the given name alone (夏夏), a pet name (阿川), surname and title (周总, 林小姐). Never a word people say to many people or that depends on who is speaking (爸, 妈, 哥, 姐姐, 老公, 老婆, 老板, 老大, 阿姨, 叔叔, 大伯, 先生, 小姐): those make the later steps label the wrong speaker. An alias belongs to one character only.
-    - `variants`: misspellings of the name in our Chinese lines (a misread character: 周凌川 read as 用凌川; a misheard homophone), else [].
+    - `aliases`: the other ways the Chinese lines name or address this character, each as {"zh": ..., "kind": ...}: kind "name" for a name that means this person only (the given name alone 夏夏, a pet name 阿川, a nickname 小宝), kind "title" for surname and title or any title (周总, 林小姐, 周少), which can fit several people (a father and his sons are all 周总 or 周少 to someone). Never a word people say to many people or that depends on who is speaking (爸, 妈, 哥, 姐姐, 老公, 老婆, 老板, 老大, 阿姨, 叔叔, 大伯, 先生, 小姐). Do not list misspellings: speech recognition and burned-in text sometimes write a name wrongly, and the later steps take care of that.
     - `who`: ONE short English line that tells this character apart from the others: the family or other ties to named characters (read kinship words from the speaker's side), then the position ("Lin Xia's father, head of the Lin Group"). English only: no Chinese characters anywhere in `who`, `en`, `alt` or the premise. With a transmigration the outsider and the body are ONE character, the one named in the drama: say so in `who` ("a woman from outside wakes up as her"); do not list the outsider apart.
     - `times`: 1-4 times copied exactly from the lines ("h:mm:ss") where this character is named or spoken to.
 

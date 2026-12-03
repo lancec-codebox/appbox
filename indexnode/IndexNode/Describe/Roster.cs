@@ -30,7 +30,7 @@ public static class Roster
     {
         ["v"] = Entry.V, ["upload"] = upload, ["source"] = "",
         ["premise"] = new JsonObject { ["en"] = "", ["times"] = new JsonArray("0:00:00") },
-        ["characters"] = new JsonArray(new JsonObject { ["id"] = "c1", ["zh"] = "", ["en"] = "", ["alt"] = new JsonArray(), ["aliases"] = new JsonArray(), ["variants"] = new JsonArray(), ["who"] = "", ["times"] = new JsonArray("0:00:00") }),
+        ["characters"] = new JsonArray(new JsonObject { ["id"] = "c1", ["zh"] = "", ["en"] = "", ["alt"] = new JsonArray(), ["aliases"] = new JsonArray(new JsonObject { ["zh"] = "", ["kind"] = "name" }), ["who"] = "", ["times"] = new JsonArray("0:00:00") }),
     };
 
     static string Clock(double s) { int t = (int)Math.Max(0, s); return $"{t / 3600}:{t / 60 % 60:D2}:{t % 60:D2}"; }
@@ -161,7 +161,7 @@ public static class Roster
         var chars = (a["characters"] as JsonArray)?.OfType<JsonObject>().ToList() ?? [];
         if (chars.Count == 0) errors.Add("no characters");
         if (chars.Count > 60) errors.Add($"{chars.Count} characters (at most 60)");
-        var outChars = new JsonArray(); var owner = new Dictionary<string, string>();   // a name or alias -> the id it belongs to
+        var outChars = new JsonArray(); var owner = new Dictionary<string, string>();   // a name (zh, or an alias of kind name) -> the id it belongs to; titles may be shared
         for (int i = 0; i < chars.Count; i++)
         {
             var c = chars[i]; var id = S(c["id"]); var want = "c" + (i + 1); var label = $"{want} {S(c["en"])}";
@@ -169,7 +169,17 @@ public static class Roster
             string zh = S(c["zh"]), en = S(c["en"]);
             if (zh.Length > 0 && !HasHan(zh)) errors.Add($"{label}: zh \"{zh}\" has no Chinese");
             if (en.Length == 0) errors.Add($"{label}: en is empty"); else if (HasHan(en)) errors.Add($"{label}: en \"{en}\" has Chinese");
-            List<string> alt = Strings(c["alt"]), aliases = Strings(c["aliases"]), variants = Strings(c["variants"]);
+            List<string> alt = Strings(c["alt"]);
+            // roster-6: each alias is {zh, kind}: "name" (this person only) or "title" (may fit several people); a plain string counts as a name. Misspellings are not listed (owner).
+            var aliasKind = new Dictionary<string, string>();
+            foreach (var x in (c["aliases"] as JsonArray) ?? [])
+            {
+                var z = x is JsonObject o ? S(o["zh"]) : S(x); var k = x is JsonObject o2 ? S(o2["kind"]) : "name";
+                if (z.Length == 0 || z == zh || aliasKind.ContainsKey(z)) continue;
+                if (k is not ("name" or "title")) { notes.Add($"{label}: alias \"{z}\" has kind \"{k}\" (name or title): taken as a title"); k = "title"; }
+                aliasKind[z] = k;
+            }
+            var aliases = aliasKind.Keys.ToList();
             foreach (var x in alt.Where(HasHan)) errors.Add($"{label}: alt \"{x}\" has Chinese (alt is the uploader's other names, e.g. English)");
             // an other name the uploader's English and the description never use is not one (the first answer gave the ACTORS' names from the YouTube title); the same as the pinyin adds nothing
             foreach (var x in alt.Where(x => TitleWord.IsMatch(x)).ToList()) { alt.Remove(x); notes.Add($"{label}: alt \"{x}\" removed (a title, not another name)"); }
@@ -177,23 +187,24 @@ public static class Roster
             foreach (var x in aliases.Where(IsActor).ToList()) { aliases.Remove(x); notes.Add($"{label}: alias \"{x}\" removed (an actor's name in the description's credits)"); }
             if (AddressWords.Contains(zh)) { notes.Add($"{label}: zh \"{zh}\" is a form of address, not a name: cleared"); zh = ""; }
             foreach (var x in aliases.Where(AddressWords.Contains).ToList()) { aliases.Remove(x); notes.Add($"{label}: alias \"{x}\" removed (said to many people)"); }
-            foreach (var x in variants.Where(x => aliases.Contains(x) || x == zh).ToList()) variants.Remove(x);
-            foreach (var x in aliases.Concat(variants).Where(x => !HasHan(x))) notes.Add($"{label}: alias/variant \"{x}\" has no Chinese");
+            foreach (var x in aliases.Where(x => !HasHan(x))) notes.Add($"{label}: alias \"{x}\" has no Chinese");
             if (zh.Length == 0 && aliases.Count > 0) notes.Add($"{label}: no zh, but called {string.Join("/", aliases)}");
-            foreach (var n in new[] { zh }.Where(x => x.Length > 0).Concat(aliases).Concat(variants))
+            var nameKind = aliases.Where(x => aliasKind[x] == "name").ToList(); var titles = aliases.Where(x => aliasKind[x] == "title").ToList();
+            foreach (var n in new[] { zh }.Where(x => x.Length > 0).Concat(nameKind))
                 if (owner.TryGetValue(n, out var other) && other != want) errors.Add($"{label}: \"{n}\" also belongs to {other}"); else owner[n] = want;
             var who = S(c["who"]); if (who.Length == 0) notes.Add($"{label}: who is empty"); else if (HasHan(who)) errors.Add($"{label}: who has Chinese");
             var times = Times(c["times"], label);
-            // how often the text names this character (its name, an alias or a variant) and how often the uploader's English uses an alt name: the reviewer's check that the names are real
-            var names = new[] { zh }.Concat(aliases).Concat(variants).Where(x => x.Length > 0).ToList();
+            // how often the text names this character (its name or a name alias; its titles apart, as they may mean others) and how often the uploader's English uses an alt name: the reviewer's check
+            var names = new[] { zh }.Concat(nameKind).Where(x => x.Length > 0).ToList();
+            int titleLines = titles.Count == 0 ? 0 : text.Count(l => titles.Any(n => l.Text.Contains(n, StringComparison.Ordinal)));
             int lines = names.Count == 0 ? 0 : text.Count(l => names.Any(n => l.Text.Contains(n, StringComparison.Ordinal)));
             int zhSubs = names.Count == 0 ? 0 : subsZh.Count(l => names.Any(n => l.Text.Contains(n, StringComparison.Ordinal)));
             int altLines = alt.Count == 0 ? 0 : subsEn.Count(l => alt.Any(n => Regex.IsMatch(l.Text, @"\b" + Regex.Escape(n) + @"\b", RegexOptions.IgnoreCase)));
-            if (zh.Length > 0 && lines == 0 && zhSubs == 0) notes.Add($"{label}: \"{zh}\" and its aliases are in no line of the text");
+            if (zh.Length > 0 && lines == 0 && zhSubs == 0 && titleLines == 0) notes.Add($"{label}: \"{zh}\" and its aliases are in no line of the text");
             outChars.Add(new JsonObject
             {
-                ["id"] = want, ["zh"] = zh, ["en"] = en, ["alt"] = Arr(alt), ["aliases"] = Arr(aliases), ["variants"] = Arr(variants), ["who"] = who, ["times"] = Arr(times),
-                ["named"] = new JsonObject { ["textLines"] = lines, ["uploaderZhLines"] = zhSubs, ["uploaderEnLines"] = altLines },
+                ["id"] = want, ["zh"] = zh, ["en"] = en, ["alt"] = Arr(alt), ["aliases"] = new JsonArray(aliases.Select(x => (JsonNode?)new JsonObject { ["zh"] = x, ["kind"] = aliasKind[x] }).ToArray()), ["who"] = who, ["times"] = Arr(times),
+                ["named"] = new JsonObject { ["textLines"] = lines, ["titleLines"] = titleLines, ["uploaderZhLines"] = zhSubs, ["uploaderEnLines"] = altLines },
             });
         }
         var roster = new JsonObject
@@ -214,9 +225,10 @@ public static class Roster
         foreach (var c in ((JsonArray)roster["characters"]!).OfType<JsonObject>())
         {
             string L(string k) => string.Join("/", ((JsonArray)c[k]!).Select(x => (string)x!));
+            string A(string kind) => string.Join("/", ((JsonArray)c["aliases"]!).Where(x => (string?)x!["kind"] == kind).Select(x => (string)x!["zh"]!));
             var n = c["named"]!;
-            sb.AppendLine($"{c["id"],-4} {c["zh"]} {c["en"]}" + (L("alt") is { Length: > 0 } al ? $" (alt {al})" : "") + (L("aliases") is { Length: > 0 } ak ? $" aka {ak}" : "") + (L("variants") is { Length: > 0 } va ? $" variants {va}" : "")
-                + $" | named in {n["textLines"]} lines" + ((int)n["uploaderEnLines"]! > 0 ? $", alt in {n["uploaderEnLines"]} English lines" : "") + $" | {c["who"]}");
+            sb.AppendLine($"{c["id"],-4} {c["zh"]} {c["en"]}" + (L("alt") is { Length: > 0 } al ? $" (alt {al})" : "") + (A("name") is { Length: > 0 } ak ? $" aka {ak}" : "") + (A("title") is { Length: > 0 } tt ? $" titles {tt}" : "")
+                + $" | named in {n["textLines"]} lines" + ((int)n["titleLines"]! > 0 ? $", titles in {n["titleLines"]}" : "") + ((int)n["uploaderEnLines"]! > 0 ? $", alt in {n["uploaderEnLines"]} English lines" : "") + $" | {c["who"]}");
         }
         return sb.ToString();
     }

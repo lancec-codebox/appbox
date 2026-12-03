@@ -11,22 +11,22 @@ public class RosterTests
         var d = Directory.CreateTempSubdirectory("rosterjob").FullName;
         File.WriteAllText(Path.Combine(d, "info.json"), """{"title":"穿书女配","duration":600,"description":"💃 FL：Lin Junyi/林君怡\n🕴 ML：Li Yutong/李昱潼"}""");
         Directory.CreateDirectory(Path.Combine(d, "asr"));
-        File.WriteAllText(Path.Combine(d, "asr", Transcribe.ModelName + ".zh.vtt"), "WEBVTT\n\n00:00:01.000 --> 00:00:03.000\n楚小姐，傅总到了\n\n00:00:05.000 --> 00:00:07.000\n弱雪，你别走\n\n00:01:00.000 --> 00:01:02.000\n傅凌声，我不嫁\n");
+        File.WriteAllText(Path.Combine(d, "asr", Transcribe.ModelName + ".zh.vtt"), "WEBVTT\n\n00:00:01.000 --> 00:00:03.000\n楚小姐，傅总到了\n\n00:00:05.000 --> 00:00:07.000\n若雪，你别走\n\n00:01:00.000 --> 00:01:02.000\n傅凌声，我不嫁\n");
         Directory.CreateDirectory(Path.Combine(d, "ocr"));
         File.WriteAllText(Path.Combine(d, "ocr", "subs.zh.vtt"), "WEBVTT\n\n00:00:01.000 --> 00:00:03.000\n楚小姐，傅总到了\n");   // one burned-in line; the rest is heard
         Directory.CreateDirectory(Path.Combine(d, "subs"));
         File.WriteAllText(Path.Combine(d, "subs", "zh-Hant.vtt"), "WEBVTT\n\n00:00:05.000 --> 00:00:07.000\nChloe, don't go, I am begging you to stay here\n\n00:00:30.000 --> 00:00:31.000\nThe car is here, Chloe\n");   // an English track the uploader labelled zh-Hant (8FIX2oCdyEY)
         var outDir = Path.Combine(Directory.CreateTempSubdirectory("rosterout").FullName, "r");
         var m = await Entry.ExportAsync(new LocalJob(d, "up1"), null, outDir, default, step: "roster", hide: hide);
-        Assert.Equal(("roster-export", "roster-5", "roster.json"), ((string)m["kind"]!, (string)m["promptVersion"]!, (string)m["answerFile"]!));
+        Assert.Equal(("roster-export", "roster-6", "roster.json"), ((string)m["kind"]!, (string)m["promptVersion"]!, (string)m["answerFile"]!));
         return outDir;
     }
 
     static JsonObject Answer() => JsonNode.Parse("""
         {"v":1,"upload":"up1","source":"test","premise":{"en":"A woman wakes up as Chu Ruoxue, the novel's villainess.","times":["0:00:01"]},
          "characters":[
-          {"id":"c1","zh":"楚若雪","en":"Chu Ruoxue","alt":["Chloe"],"aliases":["楚小姐"],"variants":["弱雪"],"who":"the villainess the heroine wakes up as","times":["0:00:01","0:00:05"]},
-          {"id":"c2","zh":"傅凌声","en":"Fu Lingsheng","alt":[],"aliases":["傅总"],"variants":[],"who":"her arranged fiance","times":["0:01:00"]}]}
+          {"id":"c1","zh":"楚若雪","en":"Chu Ruoxue","alt":["Chloe"],"aliases":[{"zh":"若雪","kind":"name"},{"zh":"楚小姐","kind":"title"}],"who":"the villainess the heroine wakes up as","times":["0:00:01","0:00:05"]},
+          {"id":"c2","zh":"傅凌声","en":"Fu Lingsheng","alt":[],"aliases":[{"zh":"傅总","kind":"title"}],"who":"her arranged fiance","times":["0:01:00"]}]}
         """)!.AsObject();
 
     [Fact]
@@ -34,9 +34,9 @@ public class RosterTests
     {
         var dir = await Export();
         var prompt = File.ReadAllText(Path.Combine(dir, Roster.PromptFileName));
-        Assert.Contains("[0:00:05] ~弱雪，你别走 | Chloe, don't go, I am begging you to stay here", prompt);   // heard, not read: marked
+        Assert.Contains("[0:00:05] ~若雪，你别走 | Chloe, don't go, I am begging you to stay here", prompt);   // heard, not read: marked
         Assert.Contains("a line that starts with ~ is from speech recognition", prompt);
-        Assert.Equal(["[0:00:01] 楚小姐，傅总到了", "[0:00:05] 弱雪，你别走", "[0:01:00] 傅凌声，我不嫁"], File.ReadAllLines(Path.Combine(dir, "asr.zh.txt")));   // the whole transcript, its own file
+        Assert.Equal(["[0:00:01] 楚小姐，傅总到了", "[0:00:05] 若雪，你别走", "[0:01:00] 傅凌声，我不嫁"], File.ReadAllLines(Path.Combine(dir, "asr.zh.txt")));   // the whole transcript, its own file
         Assert.Contains("[0:00:01] 楚小姐，傅总到了 | -", prompt);
         Assert.Contains("[0:00:30] - | The car is here, Chloe", prompt);   // an uploader line beside none of ours gets its own row, in time order
         Assert.True(prompt.IndexOf("[0:00:30]") < prompt.IndexOf("[0:01:00]"));
@@ -50,7 +50,7 @@ public class RosterTests
     {
         var dir = await Export("ocr/subs.zh.vtt", "subs");
         var prompt = File.ReadAllText(Path.Combine(dir, Roster.PromptFileName));
-        Assert.Contains("\n[0:00:05] 弱雪，你别走\n", prompt.Replace("\r\n", "\n"));   // no ~: every line is heard, and no uploader column
+        Assert.Contains("\n[0:00:05] 若雪，你别走\n", prompt.Replace("\r\n", "\n"));   // no ~: every line is heard, and no uploader column
         Assert.Contains("speech recognition only", prompt); Assert.DoesNotContain("Chloe, don't go", prompt); Assert.False(File.Exists(Path.Combine(dir, "subs.en.txt")));
         var m = JsonNode.Parse(File.ReadAllText(Path.Combine(dir, "manifest.json")))!;
         Assert.Equal((0, 3), ((int)m["ocrCues"]!, (int)m["asrCues"]!)); Assert.Equal(["ocr/subs.zh.vtt", "subs"], ((JsonArray)m["hidden"]!).Select(x => (string)x!));
@@ -72,8 +72,8 @@ public class RosterTests
         var r = Roster.Check(Answer(), dir);
         Assert.Empty(r.Errors); Assert.Empty(r.Notes);
         var c1 = r.Roster["characters"]![0]!["named"]!;
-        Assert.Equal((2, 2), ((int)c1["textLines"]!, (int)c1["uploaderEnLines"]!));   // 楚小姐 and the variant 弱雪; Chloe in two English lines
-        Assert.Contains("Chu Ruoxue (alt Chloe) aka 楚小姐 variants 弱雪 | named in 2 lines, alt in 2 English lines", Roster.Table(r.Roster));
+        Assert.Equal((1, 1, 2), ((int)c1["textLines"]!, (int)c1["titleLines"]!, (int)c1["uploaderEnLines"]!));   // the name 若雪, the title 楚小姐 apart; Chloe in two English lines
+        Assert.Contains("Chu Ruoxue (alt Chloe) aka 若雪 titles 楚小姐 | named in 1 lines, titles in 1, alt in 2 English lines", Roster.Table(r.Roster));
     }
 
     [Fact]
@@ -81,12 +81,12 @@ public class RosterTests
     {
         var dir = await Export();
         var a = Answer(); var c1 = a["characters"]![0]!;
-        ((JsonArray)c1["alt"]!).Add("Lin Junyi"); ((JsonArray)c1["alt"]!).Add("Miss Chu"); ((JsonArray)c1["aliases"]!).Add("老板"); ((JsonArray)c1["variants"]!).Add("楚小姐");
+        ((JsonArray)c1["alt"]!).Add("Lin Junyi"); ((JsonArray)c1["alt"]!).Add("Miss Chu"); ((JsonArray)c1["aliases"]!).Add(new JsonObject { ["zh"] = "老板", ["kind"] = "title" });
         a["characters"]![1]!["zh"] = "大伯";
         var r = Roster.Check(a, dir);
         Assert.Empty(r.Errors);
         var c = r.Roster["characters"]![0]!;
-        Assert.Equal(["Chloe"], ((JsonArray)c["alt"]!).Select(x => (string)x!)); Assert.Equal(["楚小姐"], ((JsonArray)c["aliases"]!).Select(x => (string)x!)); Assert.Equal(["弱雪"], ((JsonArray)c["variants"]!).Select(x => (string)x!));
+        Assert.Equal(["Chloe"], ((JsonArray)c["alt"]!).Select(x => (string)x!)); Assert.Equal(["若雪", "楚小姐"], ((JsonArray)c["aliases"]!).Select(x => (string)x!["zh"]!));
         Assert.Contains(r.Notes, n => n.Contains("\"Lin Junyi\" removed (an actor's name")); Assert.Contains(r.Notes, n => n.Contains("\"Miss Chu\" removed (a title"));
         Assert.Equal("", (string)r.Roster["characters"]![1]!["zh"]!); Assert.Contains(r.Notes, n => n.Contains("zh \"大伯\" is a form of address"));   // the description credits her: "FL：Lin Junyi/林君怡" (a fullwidth colon) Assert.Contains(r.Notes, n => n.Contains("\"老板\" removed"));
     }
@@ -96,10 +96,10 @@ public class RosterTests
     {
         var dir = await Export();
         var a = Answer(); var c = (JsonArray)a["characters"]!;
-        c[1]!["id"] = "c3"; c[1]!["en"] = "傅 Lingsheng"; ((JsonArray)c[1]!["aliases"]!).Add("楚小姐"); ((JsonArray)c[1]!["times"]!).Add("0:09:59");
+        c[1]!["id"] = "c3"; c[1]!["en"] = "傅 Lingsheng"; ((JsonArray)c[1]!["aliases"]!).Add(new JsonObject { ["zh"] = "若雪", ["kind"] = "name" }); ((JsonArray)c[1]!["aliases"]!).Add(new JsonObject { ["zh"] = "楚小姐", ["kind"] = "title" }); ((JsonArray)c[1]!["times"]!).Add("0:09:59");
         var r = Roster.Check(a, dir);
         Assert.Contains(r.Errors, e => e.Contains("expected \"c2\""));
-        Assert.Contains(r.Errors, e => e.Contains("has Chinese")); Assert.Contains(r.Errors, e => e.Contains("\"楚小姐\" also belongs to c1"));
+        Assert.Contains(r.Errors, e => e.Contains("has Chinese")); Assert.Contains(r.Errors, e => e.Contains("\"若雪\" also belongs to c1")); Assert.DoesNotContain(r.Errors, e => e.Contains("楚小姐"));   // a name is one person's; a title may be shared
         Assert.Contains(r.Notes, n => n.Contains("0:09:59"));
     }
 
