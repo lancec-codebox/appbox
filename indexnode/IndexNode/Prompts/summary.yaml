@@ -13,7 +13,7 @@
 version: summary-4
 
 intro: |
-  You write part of the catalogue entry for ONE short drama (a Chinese web drama uploaded to YouTube as one long video), from facts an earlier step took from the drama. Work only from what is in this message: add nothing the facts do not say. Name people by their FULL name as the character list writes it (Han Yichen, Fu Lingsheng), every time: never the surname alone ("Han", "Fu"), which reads oddly in English and is ambiguous when relatives share it; a title and surname (Mr. Fu) only for a character the list itself calls that way.
+  You write part of the catalogue entry for ONE short drama (a Chinese web drama uploaded to YouTube as one long video), from facts an earlier step took from the drama. Work only from what is in this message: add nothing the facts do not say. When you name someone, use the FULL name as the character list writes it (Han Yichen, Fu Lingsheng), never the surname alone, and use he, she or they where English naturally would (not "Han Yichen says Han Yichen") ("Han", "Fu"), which reads oddly in English and is ambiguous when relatives share it; a title and surname (Mr. Fu) only for a character the list itself calls that way.
 
 characters: |
   ## The characters
@@ -36,7 +36,7 @@ plotAnswer: |
 
 shorten: |
   ## Shorten this plot outline
-  This plot outline of ONE short drama has {words} words; it is too long. Cut it to HALF its length: about {target} words. Keep the whole story in order to its ending, every main character, every relationship and its reason (who chases, saves, betrays or marries whom, and why), and every person's FULL name every time it appears (Han Yichen, Fu Lingsheng: never the surname alone, even in a shorter sentence). Cut side events, repeated points and detail first. Add nothing that is not already in it.
+  This plot outline of ONE short drama has {words} words; it is too long. Cut it to HALF its length: about {target} words. Keep the whole story in order to its ending, every main character, every relationship and its reason (who chases, saves, betrays or marries whom, and why), and every person's FULL name whenever you name them (Han Yichen, Fu Lingsheng: never the surname alone, even in a shorter sentence; he, she or they where English naturally would). Cut side events, repeated points and detail first. Add nothing that is not already in it.
 
   {plot}
 
@@ -52,7 +52,7 @@ rank: |
 
 rewrite: |
   ## Write the shorter plot outline
-  Below are a plot outline of ONE short drama ({words} words) and the sentences chosen to keep from it ({keptWords} words). Write the shorter outline from the kept sentences, in their order: you may join and reword them and add the few words from the full outline that make it read smoothly (who someone is, why something happens), but no event the kept sentences leave out. At most {soft} words, plain paragraphs, every person's FULL name every time (never the surname alone).
+  Below are a plot outline of ONE short drama ({words} words) and the sentences chosen to keep from it ({keptWords} words). Write the shorter outline from the kept sentences, in their order: you may join and reword them and add the few words from the full outline that make it read smoothly (who someone is, why something happens), but no event the kept sentences leave out. At most {soft} words, plain paragraphs, every person's FULL name whenever you name them (never the surname alone; he, she or they where English naturally would).
 
   The full outline:
   {plot}
