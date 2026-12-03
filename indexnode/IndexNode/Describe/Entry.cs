@@ -70,6 +70,15 @@ public static class Entry
         return all;
     }
 
+    /// <summary>The language of a track's text: "zh" when at least a third of its letters are Chinese, "en" when most are Latin, else null (unknown: the label stands).</summary>
+    public static string? TrackLanguage(IEnumerable<string> lines)
+    {
+        int han = 0, latin = 0;
+        foreach (var ch in lines.SelectMany(l => l)) if (ch >= '㐀' && ch <= '鿿') han++; else if (ch is >= 'A' and <= 'Z' or >= 'a' and <= 'z') latin++;
+        var all = han + latin; if (all < 20) return null;
+        return han * 3 >= all ? "zh" : latin * 2 > all ? "en" : null;
+    }
+
     static string Clock(double s) { int t = (int)Math.Max(0, s); return $"{t / 3600}:{t / 60 % 60:D2}:{t % 60:D2}"; }
     static bool HasHan(string? s) => s != null && s.Any(c => c >= '㐀' && c <= '鿿');
 
@@ -89,9 +98,11 @@ public static class Entry
         foreach (var f in (await src.ListAsync("subs/", ct)).Where(f => f.EndsWith(".vtt") && !f.EndsWith(".auto.vtt") && f.Count(ch => ch == '/') == 1).Distinct(StringComparer.Ordinal).OrderBy(f => f, StringComparer.Ordinal))   // directly under subs/: subs/ai/ is our own translation, never the uploader's
             if (await src.ReadAsync(f, ct) is { } sb && DescribeJob.TextCues(sb) is { Count: > 0 } sc)
             {
-                var lang = Path.GetFileNameWithoutExtension(f); var name = $"subs.{lang}.txt";
+                // the label is the uploader's and can be wrong (8FIX2oCdyEY: an English track labelled zh-Hant): the file is named by the language of its text
+                var label = Path.GetFileNameWithoutExtension(f); var lang = TrackLanguage(sc.Select(c => c.Text)) is { } det && det != label.Split('-')[0] ? det : label;
+                var name = $"subs.{lang}.txt"; for (int k = 2; File.Exists(Path.Combine(outDir, name)) && subs.Any(x => x.Contains(name)); k++) name = $"subs.{lang}-{k}.txt";
                 File.WriteAllText(Path.Combine(outDir, name), string.Join('\n', sc.Select(c => $"[{Clock(c.Start)}] {c.Text.Replace('\n', ' ')}")) + "\n");
-                subs.Add($"`{name}` ({lang}, {sc.Count} lines)");
+                subs.Add($"`{name}` ({lang}, {sc.Count} lines" + (lang != label ? $"; labelled {label} by the uploader" : "") + ")");
             }
         var allComments = await CommentsAsync(src, ct); var naming = CommentsNamingActors(allComments);
         if (naming.Count > 0) File.WriteAllText(Path.Combine(outDir, "comments.txt"), string.Join("\n", naming) + "\n");

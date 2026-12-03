@@ -13,7 +13,7 @@ public class RosterTests
         Directory.CreateDirectory(Path.Combine(d, "asr"));
         File.WriteAllText(Path.Combine(d, "asr", Transcribe.ModelName + ".zh.vtt"), "WEBVTT\n\n00:00:01.000 --> 00:00:03.000\n楚小姐，傅总到了\n\n00:00:05.000 --> 00:00:07.000\n弱雪，你别走\n\n00:01:00.000 --> 00:01:02.000\n傅凌声，我不嫁\n");
         Directory.CreateDirectory(Path.Combine(d, "subs"));
-        File.WriteAllText(Path.Combine(d, "subs", "en.vtt"), "WEBVTT\n\n00:00:05.000 --> 00:00:07.000\nChloe, don't go\n");
+        File.WriteAllText(Path.Combine(d, "subs", "zh-Hant.vtt"), "WEBVTT\n\n00:00:05.000 --> 00:00:07.000\nChloe, don't go, I am begging you to stay here\n");   // an English track the uploader labelled zh-Hant (8FIX2oCdyEY)
         var outDir = Path.Combine(Directory.CreateTempSubdirectory("rosterout").FullName, "r");
         var m = await Entry.ExportAsync(new LocalJob(d, "up1"), null, outDir, default, step: "roster");
         Assert.Equal(("roster-export", "roster-1", "roster.json"), ((string)m["kind"]!, (string)m["promptVersion"]!, (string)m["answerFile"]!));
@@ -32,7 +32,7 @@ public class RosterTests
     {
         var dir = await Export();
         var prompt = File.ReadAllText(Path.Combine(dir, Roster.PromptFileName));
-        Assert.Contains("roster.json", prompt); Assert.Contains("subs.en.txt", prompt); Assert.DoesNotContain("{upload}", prompt);
+        Assert.Contains("roster.json", prompt); Assert.Contains("`subs.en.txt` (en, 1 lines; labelled zh-Hant by the uploader)", prompt); Assert.DoesNotContain("{upload}", prompt);
         Assert.True(File.Exists(Path.Combine(dir, Roster.ExampleFile))); Assert.False(File.Exists(Path.Combine(dir, "prompt.md"))); Assert.False(File.Exists(Path.Combine(dir, "answer.example.json")));
     }
 
