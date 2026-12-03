@@ -71,6 +71,7 @@ public static class Program
         indexnode ai release-below [T] [--scores=<file: 'id score' lines> --model <id>] [--dry-run] [--ids-out file] [--per-minute 50]   (0.13.118 --scores: judge only those holds, by the given new scores of that model; each one's record takes the new score and model. 0.13.52: releases every AI hold whose upload scores under T (default: the AI flag in force) and sets its record to flag false; no verdict is recorded. Kept: at or above T, marked ai by the owner, no score)
         indexnode ai set <videoId>... | --ids <file> real|ai [--reason R] [--by B] [--dry-run]   (0.13.44: the owner's verdict on an upload; it wins over the probe's flag. real releases its AI holds, ai holds its pending entries. 0.13.115: --by names who decided; the row gets aiVerdict/aiVerdictBy/aiVerdictAt)
         indexnode enqueue <url|playlist-url>... [--max-height 480] [--format F] [--priority N]
+        indexnode enqueue --listing <file> [--priority N] [--dry-run]   (0.13.140: the videos of a listing made elsewhere: lines "url<TAB>id<TAB>channel_id<TAB>channel<TAB>duration<TAB>availability<TAB>upload_date<TAB>timestamp<TAB>title"; no yt-dlp call, one batch append per chunk)
         indexnode priority set <N> --job <id>... | --from <file> | --channel <id|url> [--stage download] [--with-steps]
         indexnode priority list [--stage S] [--top 20]
         indexnode sources priority <source id|url|video url> N   (re-tags the source's pending jobs; lists the playlist/channel with yt-dlp to match older jobs: run it on a machine YouTube allows, e.g. a residential one)
@@ -844,8 +845,27 @@ public static class Commands
         var (cfg, store, paths, http) = Open(a);
         int maxHeight = a.Get("max-height") is { } h ? int.Parse(h) : 480;
         if (a.Has("from")) throw new ArgumentException("enqueue --from watch-later is gone: Watch Later only seeds channels now, use: indexnode seeds watch-later");
-        if (a.Positional.Count == 0) throw new ArgumentException("enqueue needs at least one url");
         var format = a.Get("format"); int priority = PriorityTool.ParseOption(a.Get("priority"));
+        if (a.Get("listing") is { } listing)
+        {   // 0.13.140 (owner 2026-12-03: playlists listed elsewhere, their videos queued here, no sources): a listing file as yt-dlp printed it ("url<TAB>" + RefreshStage.ListPrint, one video a line). No yt-dlp call here.
+            var jobs = new List<JobDescriptor>(); var seenIds = new HashSet<string>(StringComparer.Ordinal); int bad = 0;
+            foreach (var line in File.ReadAllLines(listing))
+            {
+                var cut = line.IndexOf('\t'); var u = cut < 0 ? line.Trim() : line[..cut].Trim();
+                if (!u.StartsWith("http") || cut < 0 || RefreshStage.ParseLine(line[(cut + 1)..]) is not { } le) { if (line.Trim().Length > 0) bad++; continue; }
+                var job = JobDescriptor.NewDownload(u, maxHeight, format); job.Priority = priority; if (priority != 0) job.OwnPriority = priority;
+                job.Title = le.Title; job.Duration = le.Duration; job.ChannelId = le.ChannelId; job.ChannelName = le.ChannelName; job.Availability = le.Availability;
+                if (seenIds.Add(job.JobId)) jobs.Add(job);
+            }
+            var lq = await JobQueue.OpenAsync(store, paths, "cli", true, default);
+            int already = lq.Read(st => jobs.Count(j => st.Entry(j.JobId, "download") != null));
+            Console.WriteLine($"{listing}: {jobs.Count} distinct video(s), {already} already on the download queue, {jobs.Count - already} new; {bad} line(s) not understood; priority {priority}");
+            if (a.Has("dry-run")) { Console.WriteLine("dry run: nothing written"); return 0; }
+            var made = await ClassifyJobs.CreateUnclassifiedBatchAsync(lq, jobs, default);
+            Console.WriteLine($"{made.Count} added (unclassified, for the classifier), {jobs.Count - made.Count} already existed");
+            return 0;
+        }
+        if (a.Positional.Count == 0) throw new ArgumentException("enqueue needs at least one url");
         var tools = new Tools(http, cfg);
         var eq = await JobQueue.OpenAsync(store, paths, "cli", true, default);   // 0.13.26: new downloads go to the full download queue
         int added = 0, existed = 0;
