@@ -169,7 +169,7 @@ public static class SiteCommands
     {
         var dir = a.Get("export") ?? throw new ArgumentException("describe roster --export <folder> [--from <roster.json>]");
         var from = a.Get("from") ?? Path.Combine(dir, Roster.AnswerFile);
-        var r = Roster.Check(JsonNode.Parse(File.ReadAllText(from)) as JsonObject ?? throw new ArgumentException(from + " is not a JSON object"), dir);
+        var r = Roster.Check(Roster.ParseReply(File.ReadAllText(from)) ?? throw new ArgumentException(from + ": no JSON object in it"), dir);
         Console.Write(Roster.Table(r.Roster));
         foreach (var n in r.Notes) Console.WriteLine("note: " + n);
         foreach (var e in r.Errors) Console.WriteLine("ERROR: " + e);
@@ -193,7 +193,7 @@ public static class SiteCommands
             var outDir = a.Get("out") ?? throw new ArgumentException("describe export --job <id> --out <folder>");
             var step = a.Get("step") ?? "entry";
             var m = await Entry.ExportAsync(src, video, outDir, ct, async u => (string?)(await VideoOf(u))?["youtube"]?["title"], a.Has("images"), step);
-            Console.WriteLine($"describe export: {outDir}: prompt.md, text.zh.txt ({m["cues"]} lines, {m["textChars"]} characters), {((JsonArray)m["images"]!).Count} picture(s) (--images to add them), manifest.json; the answer goes to {m["answerFile"]} (step {step})");
+            Console.WriteLine($"describe export: {outDir}: {string.Join(", ", ((JsonArray)m["files"]!).Select(x => (string)x!).Where(x => x != "text.zh.txt"))}, text.zh.txt ({m["cues"]} lines, {m["textChars"]} characters), {((JsonArray)m["images"]!).Count} picture(s) (--images to add them), manifest.json; the answer goes to {m["answerFile"]} (step {step})");
             return 0;
         }
         var from = a.Get("from") ?? throw new ArgumentException("describe ingest --job <id> --from <answer.json> [--write]");

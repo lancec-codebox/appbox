@@ -94,7 +94,7 @@ public static class Entry
         finally { if (!withImages) try { Directory.Delete(images, true); } catch { } }
         var yt = video?["youtube"] as JsonObject;
         // the uploader's own subtitle tracks (download: subs/<lang>.vtt; ".auto" are YouTube's machine captions, left out): the whole track as text for each
-        var subs = new List<string>();
+        var subs = new List<string>(); var tracks = new List<(string Lang, IReadOnlyList<ShapeCue> Cues)>();
         foreach (var f in (await src.ListAsync("subs/", ct)).Where(f => f.EndsWith(".vtt") && !f.EndsWith(".auto.vtt") && f.Count(ch => ch == '/') == 1).Distinct(StringComparer.Ordinal).OrderBy(f => f, StringComparer.Ordinal))   // directly under subs/: subs/ai/ is our own translation, never the uploader's
             if (await src.ReadAsync(f, ct) is { } sb && DescribeJob.TextCues(sb) is { Count: > 0 } sc)
             {
@@ -102,6 +102,7 @@ public static class Entry
                 var label = Path.GetFileNameWithoutExtension(f); var lang = TrackLanguage(sc.Select(c => c.Text)) is { } det && det != label.Split('-')[0] ? det : label;
                 var name = $"subs.{lang}.txt"; for (int k = 2; File.Exists(Path.Combine(outDir, name)) && subs.Any(x => x.Contains(name)); k++) name = $"subs.{lang}-{k}.txt";
                 File.WriteAllText(Path.Combine(outDir, name), string.Join('\n', sc.Select(c => $"[{Clock(c.Start)}] {c.Text.Replace('\n', ' ')}")) + "\n");
+                tracks.Add((lang, sc));
                 subs.Add($"`{name}` ({lang}, {sc.Count} lines" + (lang != label ? $"; labelled {label} by the uploader" : "") + ")");
             }
         var allComments = await CommentsAsync(src, ct); var naming = CommentsNamingActors(allComments);
@@ -117,6 +118,18 @@ public static class Entry
         if (join != null && otherTitle != null && await otherTitle(join) is { } ot) others.Add(new JsonObject { ["upload"] = join, ["youtubeTitle"] = ot });
         var pf = PromptFile.Load(step);
         var prompt = new StringBuilder();
+        if (step == "roster")
+        {
+            var inputs = new Dictionary<string, string>
+            {
+                ["upload"] = src.JobId, ["youtubeTitle"] = ytTitle, ["channel"] = channel.Length > 0 ? channel : "(unknown)", ["youtubeDescription"] = string.IsNullOrWhiteSpace(ytDesc) ? "(none)" : ytDesc.Trim(),
+                ["duration"] = $"{Clock(d.Duration)} ({d.Duration:0} s)", ["credits"] = d.Credits.Count == 0 ? "none" : string.Join(" | ", d.Credits), ["textSource"] = d.TextSource,
+                ["comments"] = naming.Count == 0 ? "none" : "\n" + string.Join("\n", naming.Select(n => "  " + n.Replace("\n", "\n  "))),
+            };
+            File.WriteAllText(Path.Combine(outDir, Roster.PromptFileName), Roster.FullPrompt(pf, inputs, d.Cues, tracks, src.JobId));
+        }
+        else
+        {
         prompt.AppendLine(pf.Text("intro")).AppendLine();
         prompt.AppendLine(pf.Fill("inputs", new Dictionary<string, string>
         {
@@ -126,15 +139,10 @@ public static class Entry
             ["subs"] = subs.Count == 0 ? "none" : string.Join(", ", subs),
             ["comments"] = naming.Count == 0 ? $"none ({allComments.Count} comment(s) stored, none names an actor)" : $"`comments.txt`, {naming.Count} item(s) from the {allComments.Count} stored comments (a comment naming an actor per line; a question for a name as \"Q:\" with its replies under it)",
         }));
-        if (others.Count > 0) prompt.AppendLine("- The same drama was also uploaded as: " + string.Join("; ", others.Select(o => $"{o!["upload"]} \"{o["youtubeTitle"]}\""))).AppendLine();
+        if (others.Count > 0 && step != "roster") prompt.AppendLine("- The same drama was also uploaded as: " + string.Join("; ", others.Select(o => $"{o!["upload"]} \"{o["youtubeTitle"]}\""))).AppendLine();
         prompt.AppendLine(pf.Text("rules")).AppendLine();
-        if (step == "roster")
-        {
-            prompt.AppendLine(pf.Fill("answer", new Dictionary<string, string> { ["answerFile"] = Roster.AnswerFile, ["exampleFile"] = Roster.ExampleFile, ["upload"] = src.JobId }));
-            File.WriteAllText(Path.Combine(outDir, Roster.PromptFileName), prompt.ToString());
-            File.WriteAllText(Path.Combine(outDir, Roster.ExampleFile), Roster.Example(src.JobId).ToJsonString(Pretty));
         }
-        else
+        if (step != "roster")
         {
         prompt.AppendLine(pf.Fill("answer", new Dictionary<string, string> { ["answerFile"] = AnswerFile, ["upload"] = src.JobId }));
         File.WriteAllText(Path.Combine(outDir, "prompt.md"), prompt.ToString());
@@ -156,7 +164,7 @@ public static class Entry
             ["credits"] = new JsonArray(d.Credits.Select(c => (JsonNode?)JsonValue.Create(c)).ToArray()),
             ["clusters"] = new JsonArray(d.Clusters.Select(c => (JsonNode?)new JsonObject { ["id"] = c.Id, ["screenSeconds"] = Math.Round(c.ScreenSeconds, 1), ["first"] = Math.Round(c.FirstSeen, 1), ["masked"] = c.Masked, ["sheet"] = withImages && d.Sheets.ContainsKey(c.Id) ? $"images/sheet_{c.Id}.jpg" : null }).ToArray()),
             ["images"] = new JsonArray(pics.Select(p => (JsonNode?)JsonValue.Create(p)).ToArray()),
-            ["files"] = new JsonArray((step == "roster" ? new[] { Roster.PromptFileName, "text.zh.txt", "cues.zh.json", Roster.ExampleFile } : new[] { "prompt.md", "text.zh.txt", "cues.zh.json", "answer.example.json" }).Concat(naming.Count > 0 ? ["comments.txt"] : []).Select(x => (JsonNode?)JsonValue.Create(x)).ToArray()), ["answerFile"] = step == "roster" ? Roster.AnswerFile : AnswerFile,
+            ["files"] = new JsonArray((step == "roster" ? new[] { Roster.PromptFileName, "text.zh.txt", "cues.zh.json" } : new[] { "prompt.md", "text.zh.txt", "cues.zh.json", "answer.example.json" }).Concat(naming.Count > 0 ? ["comments.txt"] : []).Select(x => (JsonNode?)JsonValue.Create(x)).ToArray()), ["answerFile"] = step == "roster" ? Roster.AnswerFile : AnswerFile,
         };
         File.WriteAllText(Path.Combine(outDir, "manifest.json"), manifest.ToJsonString(Pretty));
         return manifest;

@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -6,13 +7,22 @@ namespace IndexNode;
 
 /// <summary>
 /// 0.13.138 step 0 of the entry pipeline (owner, 2026-12-02: "Let's just build the pipeline step by step"; design: drama-index designs/entry-pipeline.md): the roster, every character of one drama
-/// with every name the text uses for them, and the premise in one line. The export folder is the entry export with the roster prompt (<c>describe export --step roster</c>); a model writes
-/// roster.json; <see cref="Check"/> checks it against the folder's own text (no store read) and counts how often each character is named, so a person can review it.
+/// with every name the text uses for them, and the premise in one line. <c>describe export --step roster</c> builds the whole prompt (owner: "construct the full prompt programmatically and have the
+/// model just emit the result"): the evidence inline, the uploader's lines beside ours by time, and words that look like names found here, so a small model (owner: Haiku, not Sonnet) only has to judge.
+/// The model's reply is checked by <see cref="Check"/> against the folder's own text (no store read); the check also removes what later steps must not get (forms of address said to many people,
+/// other names the uploader's lines never use) and counts how often each character is named, for a person's review.
 /// </summary>
 public static class Roster
 {
-    public const string AnswerFile = "roster.json", ExampleFile = "roster.example.json", PromptFileName = "roster.prompt.md", CheckedFile = "roster.checked.json";
+    public const string AnswerFile = "roster.json", PromptFileName = "roster.prompt.md", CheckedFile = "roster.checked.json";
     public static readonly string[] Roles = ["female lead", "male lead", "second female lead", "second male lead", "villain", "family", "support", "minor"];
+
+    /// <summary>Words said to many people, or whose meaning depends on who speaks: never an alias (a speaker label from them would be wrong). From the first answers on 8FIX2oCdyEY.</summary>
+    public static readonly HashSet<string> AddressWords = [
+        "爸", "爸爸", "妈", "妈妈", "爹", "娘", "哥", "哥哥", "姐", "姐姐", "弟弟", "妹妹", "老公", "老婆", "老板", "老大", "阿姨", "叔叔", "伯伯", "伯母", "先生", "小姐", "太太", "夫人",
+        "少爷", "老爷", "老爷子", "老头子", "大哥", "大姐", "宝贝", "宝宝", "亲爱的", "继母", "后妈", "姐夫", "嫂子", "堂妹", "堂姐", "表妹", "表姐", "表哥", "表弟", "表姨", "姑姑", "舅舅", "爷爷", "奶奶",
+        "大伯", "大伯母", "伯父", "女儿", "儿子", "侄女", "侄子", "boss", "兄弟", "美女", "帅哥", "小可爱",
+    ];
 
     public static JsonObject Example(string upload) => new()
     {
@@ -20,6 +30,91 @@ public static class Roster
         ["premise"] = new JsonObject { ["en"] = "", ["times"] = new JsonArray("0:00:00") },
         ["characters"] = new JsonArray(new JsonObject { ["id"] = "c1", ["role"] = "female lead", ["zh"] = "", ["en"] = "", ["alt"] = new JsonArray(), ["aliases"] = new JsonArray(), ["variants"] = new JsonArray(), ["who"] = "", ["times"] = new JsonArray("0:00:00") }),
     };
+
+    static string Clock(double s) { int t = (int)Math.Max(0, s); return $"{t / 3600}:{t / 60 % 60:D2}:{t % 60:D2}"; }
+    static string One(string t) => Regex.Replace(t, @"\s+", " ").Trim();
+
+    /// <summary>
+    /// The lines: ours, each with the uploader's lines whose middle falls inside it (±0.5 s) beside it; an uploader line that falls beside none of ours gets a row of its own at its time.
+    /// Columns: our Chinese, then one per uploader track. A track that is shifted (designs: misaligned subtitles) pairs wrongly here; the roster only needs the names, and the chunk step aligns first.
+    /// </summary>
+    public static List<string> Rows(IReadOnlyList<ShapeCue> ours, IReadOnlyList<(string Lang, IReadOnlyList<ShapeCue> Cues)> tracks)
+    {
+        var rows = new List<(double T, int Order, string[] Cols)>(); var n = 1 + tracks.Count; int order = 0;
+        var used = tracks.Select(t => new bool[t.Cues.Count]).ToArray();
+        foreach (var c in ours)
+        {
+            var cols = new string[n]; cols[0] = One(c.Text);
+            for (int k = 0; k < tracks.Count; k++)
+            {
+                var hits = new List<string>();
+                for (int j = 0; j < tracks[k].Cues.Count; j++)
+                {
+                    var u = tracks[k].Cues[j]; var mid = (u.Start + u.End) / 2;
+                    if (!used[k][j] && mid >= c.Start - 0.5 && mid <= c.End + 0.5) { used[k][j] = true; hits.Add(One(u.Text)); }
+                }
+                cols[k + 1] = string.Join(" ", hits);
+            }
+            rows.Add((c.Start, order++, cols));
+        }
+        for (int k = 0; k < tracks.Count; k++)
+            for (int j = 0; j < tracks[k].Cues.Count; j++)
+                if (!used[k][j]) { var cols = new string[n]; cols[k + 1] = One(tracks[k].Cues[j].Text); rows.Add((tracks[k].Cues[j].Start, order++, cols)); }
+        return rows.OrderBy(r => r.T).ThenBy(r => r.Order).Select(r => $"[{Clock(r.T)}] " + string.Join(" | ", r.Cols.Select(x => string.IsNullOrEmpty(x) ? "-" : x))).ToList();
+    }
+
+    const string Surnames = "王李张刘陈杨黄赵吴周徐孙马朱胡郭何高林罗郑梁谢宋唐许韩冯邓曹彭曾肖田董袁潘于蒋蔡余杜叶程苏魏吕丁任沈姚卢姜崔钟谭陆汪范金石廖贾夏韦付方白邹孟熊秦邱江尹薛闫段雷侯龙史陶黎贺顾毛郝龚邵万钱严覃武戴莫孔向汤楚傅温萧柳慕沐容霍薄厉宫纪乔司顾";
+    const string Titles = "总|少|小姐|先生|太太|夫人|秘书|经理|助理|医生|老师|律师|警官|叔|姨|伯|爷|董";
+    const string Particles = "的了吗呢吧啊不这是有在就也都和与说";
+    static readonly HashSet<string> EnglishStop = [.. "I I'm I'll I've I'd OK Okay Mr Mrs Miss Ms Dr God Oh Yes No Hey Boss Mom Dad What Why How Who Where When You We He She It They This That Don't Let's Is Are Do Did Can Will Just So And But If Well Please Sorry Thank Thanks Come Go Look Wait Stop Good Hello Hi Grandpa Grandma Uncle Aunt Auntie Brother Sister Sir Madam Master Young Old Your My His Her Our Their Don Ah Wow Huh Alright Right Really Then Now Here There Not All Never".Split(' ')];
+
+    /// <summary>Words that look like names, with how many lines have them (the model checks them; many are ordinary words): surname-led, name-and-title, short lines that may be a call, capitalised English words.</summary>
+    public static (List<(string W, int N)> Names, List<(string W, int N)> Titles, List<(string W, int N)> Short, List<(string W, int N)> English) Candidates(IEnumerable<string> zhLines, IEnumerable<string> enLines)
+    {
+        var zh = zhLines.Select(One).ToList(); var en = enLines.Select(One).ToList();
+        static Dictionary<string, int> Count(IEnumerable<IEnumerable<string>> perLine)
+        {
+            var c = new Dictionary<string, int>();
+            foreach (var l in perLine) foreach (var w in l.Distinct()) c[w] = c.GetValueOrDefault(w) + 1;
+            return c;
+        }
+        var names = Count(zh.Select(l => Enumerable.Range(0, l.Length).Where(i => Surnames.Contains(l[i])).SelectMany(i => new[] { 2, 3 }.Where(n => i + n <= l.Length).Select(n => l.Substring(i, n)))
+            .Where(w => w.All(ch => ch >= '㐀' && ch <= '鿿') && !Particles.Contains(w[^1]))));
+        foreach (var w in names.Keys.Where(w => w.Length == 2).ToList())   // 楚若 is part of 楚若雪: keep the longer one
+            if (names.Where(x => x.Key.Length == 3 && x.Key.StartsWith(w)).Any(x => x.Value * 5 >= names[w] * 4)) names.Remove(w);
+        var titled = Count(zh.Select(l => Regex.Matches(l, $@"(?<![的多不没是事家她他我你])[\p{{IsCJKUnifiedIdeographs}}](?:{Titles})").Select(m => m.Value)));
+        var shortLines = Count(zh.Select(l => Regex.IsMatch(l, @"^[\p{IsCJKUnifiedIdeographs}]{2,3}$") ? new[] { l } : []));
+        var caps = Count(en.Select(l => Regex.Matches(l, @"\b[A-Z][a-z]+\b").Where(m => m.Index > 0 && !EnglishStop.Contains(m.Value)).Select(m => m.Value)));
+        static List<(string, int)> Top(Dictionary<string, int> c, int min, int max) => c.Where(x => x.Value >= min).OrderByDescending(x => x.Value).ThenBy(x => x.Key, StringComparer.Ordinal).Take(max).Select(x => (x.Key, x.Value)).ToList();
+        return (Top(names, 3, 40), Top(titled, 2, 30), Top(shortLines.Where(x => !AddressWords.Contains(x.Key)).ToDictionary(), 2, 30), Top(caps, 2, 40));
+    }
+
+    /// <summary>The whole prompt: intro, the evidence, the lines, the name candidates, the rules, the answer's shape. One message; the model replies with the JSON only.</summary>
+    public static string FullPrompt(PromptFile pf, Dictionary<string, string> inputs, IReadOnlyList<ShapeCue> ours, IReadOnlyList<(string Lang, IReadOnlyList<ShapeCue> Cues)> tracks, string upload)
+    {
+        var rows = Rows(ours, tracks);
+        var cols = new List<string> { "our Chinese" }; cols.AddRange(tracks.Select(t => $"the uploader's {(t.Lang.StartsWith("en") ? "English" : t.Lang.StartsWith("zh") ? "Chinese" : t.Lang)} subtitles"));
+        var v = new Dictionary<string, string>(inputs) { ["cueCount"] = rows.Count.ToString(), ["columns"] = string.Join(", ", cols) };
+        var c = Candidates(ours.Select(x => x.Text).Concat(tracks.Where(t => t.Lang.StartsWith("zh")).SelectMany(t => t.Cues.Select(x => x.Text))), tracks.Where(t => t.Lang.StartsWith("en")).SelectMany(t => t.Cues.Select(x => x.Text)));
+        static string L(List<(string W, int N)> xs) => xs.Count == 0 ? "none" : string.Join(", ", xs.Select(x => $"{x.W} {x.N}"));
+        var sb = new StringBuilder();
+        sb.AppendLine(pf.Text("intro").TrimEnd()).AppendLine();
+        sb.AppendLine(pf.Fill("inputs", v).TrimEnd()).AppendLine();
+        foreach (var r in rows) sb.AppendLine(r);
+        sb.AppendLine();
+        sb.AppendLine(pf.Fill("candidates", ("zhNames", L(c.Names)), ("titles", L(c.Titles)), ("shortLines", L(c.Short)), ("enNames", L(c.English))).TrimEnd()).AppendLine();
+        sb.AppendLine(pf.Text("rules").TrimEnd()).AppendLine();
+        sb.AppendLine(pf.Fill("answer", ("upload", upload), ("example", Example(upload).ToJsonString(new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))).TrimEnd());
+        return sb.ToString();
+    }
+
+    /// <summary>The JSON object in a model's reply (a code fence or words around it are tolerated).</summary>
+    public static JsonObject? ParseReply(string reply)
+    {
+        int a = reply.IndexOf('{'), b = reply.LastIndexOf('}');
+        if (a < 0 || b <= a) return null;
+        try { return JsonNode.Parse(reply[a..(b + 1)]) as JsonObject; } catch (JsonException) { return null; }
+    }
 
     /// <summary>The result of a check: the roster as it will be used (with counts), what makes it unusable, and what a reviewer should look at.</summary>
     public sealed record Result(JsonObject Roster, List<string> Errors, List<string> Notes);
@@ -38,20 +133,21 @@ public static class Roster
     {
         var errors = new List<string>(); var notes = new List<string>();
         var manifest = JsonNode.Parse(File.ReadAllText(Path.Combine(dir, "manifest.json"))) as JsonObject ?? throw new ArgumentException(dir + ": no manifest.json");
-        var upload = (string)manifest["upload"]!;
+        var upload = (string)manifest["upload"]!; var description = (string?)manifest["youtube"]?["description"] ?? "";
         var text = ReadLines(Path.Combine(dir, "text.zh.txt"));
-        var clocks = text.Select(l => l.Clock).ToHashSet();
         var subsZh = Directory.GetFiles(dir, "subs.zh*.txt").SelectMany(ReadLines).ToList();
         var subsEn = Directory.GetFiles(dir, "subs.en*.txt").SelectMany(ReadLines).ToList();
+        var clocks = text.Concat(subsZh).Concat(subsEn).Select(l => l.Clock).ToHashSet();   // the prompt shows the uploader's lines' times too
         if ((int?)a["v"] != Entry.V) errors.Add($"v must be {Entry.V}");
         if (S(a["upload"]) != upload) errors.Add($"upload is \"{S(a["upload"])}\", the folder is {upload}");
         List<string> Times(JsonNode? n, string what)
         {
             var ts = Strings(n); var bad = ts.Where(t => !clocks.Contains(t)).ToList();
             if (ts.Count == 0) notes.Add($"{what}: no times");
-            if (bad.Count > 0) notes.Add($"{what}: time(s) not at a line of text.zh.txt: {string.Join(", ", bad)}");
+            if (bad.Count > 0) notes.Add($"{what}: time(s) not at a line: {string.Join(", ", bad)}");
             return ts;
         }
+        bool InEnglish(string n) => subsEn.Any(l => Regex.IsMatch(l.Text, @"\b" + Regex.Escape(n) + @"\b", RegexOptions.IgnoreCase)) || Regex.IsMatch(description, @"\b" + Regex.Escape(n) + @"\b", RegexOptions.IgnoreCase);
         var premise = S(a["premise"]?["en"]);
         if (premise.Length == 0) errors.Add("premise.en is empty"); else if (HasHan(premise)) errors.Add("premise.en has Chinese");
         var pTimes = Times(a["premise"]?["times"], "premise");
@@ -69,7 +165,12 @@ public static class Roster
             if (en.Length == 0) errors.Add($"{label}: en is empty"); else if (HasHan(en)) errors.Add($"{label}: en \"{en}\" has Chinese");
             List<string> alt = Strings(c["alt"]), aliases = Strings(c["aliases"]), variants = Strings(c["variants"]);
             foreach (var x in alt.Where(HasHan)) errors.Add($"{label}: alt \"{x}\" has Chinese (alt is the uploader's other names, e.g. English)");
+            // an other name the uploader's English and the description never use is not one (the first answer gave the ACTORS' names from the YouTube title); the same as the pinyin adds nothing
+            foreach (var x in alt.Where(x => !HasHan(x) && (!InEnglish(x) || x.Equals(en, StringComparison.OrdinalIgnoreCase))).ToList()) { alt.Remove(x); notes.Add($"{label}: alt \"{x}\" removed ({(x.Equals(en, StringComparison.OrdinalIgnoreCase) ? "the same as en" : "not in the uploader's English or the description")})"); }
+            foreach (var x in aliases.Where(AddressWords.Contains).ToList()) { aliases.Remove(x); notes.Add($"{label}: alias \"{x}\" removed (said to many people)"); }
+            foreach (var x in variants.Where(x => aliases.Contains(x) || x == zh).ToList()) variants.Remove(x);
             foreach (var x in aliases.Concat(variants).Where(x => !HasHan(x))) notes.Add($"{label}: alias/variant \"{x}\" has no Chinese");
+            if (zh.Length == 0 && aliases.Count > 0) notes.Add($"{label}: no zh, but called {string.Join("/", aliases)}");
             foreach (var n in new[] { zh }.Where(x => x.Length > 0).Concat(aliases).Concat(variants))
                 if (owner.TryGetValue(n, out var other) && other != want) errors.Add($"{label}: \"{n}\" also belongs to {other}"); else owner[n] = want;
             var who = S(c["who"]); if (who.Length == 0) notes.Add($"{label}: who is empty"); else if (HasHan(who)) errors.Add($"{label}: who has Chinese");
@@ -80,7 +181,6 @@ public static class Roster
             int zhSubs = names.Count == 0 ? 0 : subsZh.Count(l => names.Any(n => l.Text.Contains(n, StringComparison.Ordinal)));
             int altLines = alt.Count == 0 ? 0 : subsEn.Count(l => alt.Any(n => Regex.IsMatch(l.Text, @"\b" + Regex.Escape(n) + @"\b", RegexOptions.IgnoreCase)));
             if (zh.Length > 0 && lines == 0 && zhSubs == 0) notes.Add($"{label}: \"{zh}\" and its aliases are in no line of the text");
-            if (alt.Count > 0 && subsEn.Count > 0 && altLines == 0) notes.Add($"{label}: alt {string.Join("/", alt)} is in no line of the uploader's English");
             outChars.Add(new JsonObject
             {
                 ["id"] = want, ["role"] = role, ["zh"] = zh, ["en"] = en, ["alt"] = Arr(alt), ["aliases"] = Arr(aliases), ["variants"] = Arr(variants), ["who"] = who, ["times"] = Arr(times),
@@ -101,7 +201,7 @@ public static class Roster
     /// <summary>A reviewer's view: one line per character.</summary>
     public static string Table(JsonObject roster)
     {
-        var sb = new System.Text.StringBuilder();
+        var sb = new StringBuilder();
         sb.AppendLine($"premise: {roster["premise"]?["en"]}");
         foreach (var c in ((JsonArray)roster["characters"]!).OfType<JsonObject>())
         {

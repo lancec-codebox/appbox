@@ -3,7 +3,7 @@ using Xunit;
 
 namespace IndexNode.Tests;
 
-/// <summary>0.13.138 step 0 of the entry pipeline: the roster export and the check of an answer against the folder's own text.</summary>
+/// <summary>0.13.138 step 0 of the entry pipeline: the roster prompt built whole by code, and the check of a model's reply against the folder's own text.</summary>
 public class RosterTests
 {
     static async Task<string> Export()
@@ -13,10 +13,10 @@ public class RosterTests
         Directory.CreateDirectory(Path.Combine(d, "asr"));
         File.WriteAllText(Path.Combine(d, "asr", Transcribe.ModelName + ".zh.vtt"), "WEBVTT\n\n00:00:01.000 --> 00:00:03.000\n楚小姐，傅总到了\n\n00:00:05.000 --> 00:00:07.000\n弱雪，你别走\n\n00:01:00.000 --> 00:01:02.000\n傅凌声，我不嫁\n");
         Directory.CreateDirectory(Path.Combine(d, "subs"));
-        File.WriteAllText(Path.Combine(d, "subs", "zh-Hant.vtt"), "WEBVTT\n\n00:00:05.000 --> 00:00:07.000\nChloe, don't go, I am begging you to stay here\n");   // an English track the uploader labelled zh-Hant (8FIX2oCdyEY)
+        File.WriteAllText(Path.Combine(d, "subs", "zh-Hant.vtt"), "WEBVTT\n\n00:00:05.000 --> 00:00:07.000\nChloe, don't go, I am begging you to stay here\n\n00:00:30.000 --> 00:00:31.000\nThe car is here, Chloe\n");   // an English track the uploader labelled zh-Hant (8FIX2oCdyEY)
         var outDir = Path.Combine(Directory.CreateTempSubdirectory("rosterout").FullName, "r");
         var m = await Entry.ExportAsync(new LocalJob(d, "up1"), null, outDir, default, step: "roster");
-        Assert.Equal(("roster-export", "roster-1", "roster.json"), ((string)m["kind"]!, (string)m["promptVersion"]!, (string)m["answerFile"]!));
+        Assert.Equal(("roster-export", "roster-2", "roster.json"), ((string)m["kind"]!, (string)m["promptVersion"]!, (string)m["answerFile"]!));
         return outDir;
     }
 
@@ -28,12 +28,26 @@ public class RosterTests
         """)!.AsObject();
 
     [Fact]
-    public async Task The_roster_export_has_its_own_prompt_and_template_and_leaves_the_entry_files_alone()
+    public async Task The_whole_prompt_is_built_with_the_lines_inline_and_the_uploaders_lines_beside_ours_by_time()
     {
         var dir = await Export();
         var prompt = File.ReadAllText(Path.Combine(dir, Roster.PromptFileName));
-        Assert.Contains("roster.json", prompt); Assert.Contains("`subs.en.txt` (en, 1 lines; labelled zh-Hant by the uploader)", prompt); Assert.DoesNotContain("{upload}", prompt);
-        Assert.True(File.Exists(Path.Combine(dir, Roster.ExampleFile))); Assert.False(File.Exists(Path.Combine(dir, "prompt.md"))); Assert.False(File.Exists(Path.Combine(dir, "answer.example.json")));
+        Assert.Contains("[0:00:05] 弱雪，你别走 | Chloe, don't go, I am begging you to stay here", prompt);
+        Assert.Contains("[0:00:01] 楚小姐，傅总到了 | -", prompt);
+        Assert.Contains("[0:00:30] - | The car is here, Chloe", prompt);   // an uploader line beside none of ours gets its own row, in time order
+        Assert.True(prompt.IndexOf("[0:00:30]") < prompt.IndexOf("[0:01:00]"));
+        Assert.Contains("our Chinese, the uploader's English subtitles", prompt); Assert.Contains("\"upload\":\"up1\"", prompt);
+        Assert.DoesNotContain("{upload}", prompt); Assert.DoesNotContain("{example}", prompt);
+        Assert.False(File.Exists(Path.Combine(dir, "prompt.md"))); Assert.False(File.Exists(Path.Combine(dir, "answer.example.json")));
+    }
+
+    [Fact]
+    public void Name_candidates_prefer_the_whole_name_and_leave_out_forms_of_address()
+    {
+        var c = Roster.Candidates(["楚若雪你来了", "楚若雪", "楚若雪别走", "傅总好", "傅总再见", "老大", "老大", "小良", "小良"], ["Hi Chloe", "Bye Chloe", "Chloe."]);
+        Assert.Equal([("楚若雪", 3)], c.Names); Assert.Contains(("傅总", 2), c.Titles);
+        Assert.Contains(("小良", 2), c.Short); Assert.DoesNotContain(c.Short, x => x.W == "老大");
+        Assert.Equal([("Chloe", 2)], c.English);   // the line-initial one is not counted
     }
 
     [Fact]
@@ -43,8 +57,21 @@ public class RosterTests
         var r = Roster.Check(Answer(), dir);
         Assert.Empty(r.Errors); Assert.Empty(r.Notes);
         var c1 = r.Roster["characters"]![0]!["named"]!;
-        Assert.Equal((2, 1), ((int)c1["textLines"]!, (int)c1["uploaderEnLines"]!));   // 楚小姐 and the variant 弱雪; Chloe in the English track
-        Assert.Contains("Chu Ruoxue (alt Chloe) aka 楚小姐 variants 弱雪 | named in 2 lines, alt in 1 English lines", Roster.Table(r.Roster));
+        Assert.Equal((2, 2), ((int)c1["textLines"]!, (int)c1["uploaderEnLines"]!));   // 楚小姐 and the variant 弱雪; Chloe in two English lines
+        Assert.Contains("Chu Ruoxue (alt Chloe) aka 楚小姐 variants 弱雪 | named in 2 lines, alt in 2 English lines", Roster.Table(r.Roster));
+    }
+
+    [Fact]
+    public async Task Actor_names_as_other_names_and_forms_of_address_as_aliases_are_removed_with_a_note()
+    {
+        var dir = await Export();
+        var a = Answer(); var c1 = a["characters"]![0]!;
+        ((JsonArray)c1["alt"]!).Add("Lin Junyi"); ((JsonArray)c1["aliases"]!).Add("老板"); ((JsonArray)c1["variants"]!).Add("楚小姐");
+        var r = Roster.Check(a, dir);
+        Assert.Empty(r.Errors);
+        var c = r.Roster["characters"]![0]!;
+        Assert.Equal(["Chloe"], ((JsonArray)c["alt"]!).Select(x => (string)x!)); Assert.Equal(["楚小姐"], ((JsonArray)c["aliases"]!).Select(x => (string)x!)); Assert.Equal(["弱雪"], ((JsonArray)c["variants"]!).Select(x => (string)x!));
+        Assert.Contains(r.Notes, n => n.Contains("\"Lin Junyi\" removed")); Assert.Contains(r.Notes, n => n.Contains("\"老板\" removed"));
     }
 
     [Fact]
@@ -57,5 +84,12 @@ public class RosterTests
         Assert.Contains(r.Errors, e => e.Contains("expected \"c2\"")); Assert.Contains(r.Errors, e => e.Contains("role \"hero\""));
         Assert.Contains(r.Errors, e => e.Contains("has Chinese")); Assert.Contains(r.Errors, e => e.Contains("\"楚小姐\" also belongs to c1"));
         Assert.Contains(r.Notes, n => n.Contains("0:09:59"));
+    }
+
+    [Fact]
+    public void A_reply_is_read_with_a_code_fence_or_words_around_the_JSON()
+    {
+        Assert.Equal("up1", (string)Roster.ParseReply("Here it is:\n```json\n{\"upload\":\"up1\"}\n```")!["upload"]!);
+        Assert.Null(Roster.ParseReply("no json"));
     }
 }
