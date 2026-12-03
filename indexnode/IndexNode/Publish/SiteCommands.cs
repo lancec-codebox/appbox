@@ -129,6 +129,22 @@ public static class SiteCommands
         if (a.Positional.FirstOrDefault() == "roster") return RosterCheck(a);
         if (a.Positional.FirstOrDefault() == "chunks") return ChunksBuild(a);
         if (a.Positional.FirstOrDefault() == "chunk-check") return ChunkCheck(a);
+        if (a.Positional.FirstOrDefault() == "faces")
+        {
+            var fd = a.Get("export") ?? throw new ArgumentException("describe faces --export <folder> [--scenes 4] [--width 330]   (export with --images)");
+            var fs = Chunks.FacesPrompt(fd, a.Get("scenes") is { } sc ? int.Parse(sc) : 4, 6, a.Get("width") is { } w ? int.Parse(w) : 330);
+            Console.WriteLine($"describe faces: {fs.Count} face(s): {string.Join(", ", fs)}; faces/prompt.json ({new FileInfo(Path.Combine(fd, "faces", "prompt.json")).Length / 1024} KB) and faces/prompt.md"); return 0;
+        }
+        if (a.Positional.FirstOrDefault() == "faces-check")
+        {
+            var fd = a.Get("export") ?? throw new ArgumentException("describe faces-check --export <folder> [--from <reply>]");
+            var fr = Chunks.FacesCheck(fd, File.ReadAllText(a.Get("from") ?? Path.Combine(fd, "faces", "reply.txt")));
+            foreach (var e in fr.Errors) Console.WriteLine("ERROR: " + e);
+            if (fr.Errors.Count > 0) return 1;
+            File.WriteAllText(Path.Combine(fd, "faces", "checked.json"), fr.Checked.ToJsonString(Roster.Pretty)); Console.Write(fr.Readable);
+            foreach (var x in fr.Notes) Console.WriteLine("note: " + x);
+            return 0;
+        }
         if (a.Positional.FirstOrDefault() == "face-ask")
         {
             var fd = a.Get("export") ?? throw new ArgumentException("describe face-ask --export <folder> [--min-samples 10]");

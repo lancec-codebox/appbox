@@ -4,6 +4,8 @@
 # the model gets it as one message, uses no tools and replies with the JSON only; `indexnode describe roster --export <folder> --from <reply>` checks the reply.
 # The C# fills the {placeholders}; there is no other copy of this text.
 # Prompt version history (newest first):
+#   roster-8 (2026-12-02): back to a roster without faces (owner: "Let's go back to a normal roster but do the face pairing as a single piece with inline images"): roster-7 cost $0.15 (117k input
+#     tokens, against $0.03 at 95k) and paired faces worse than the pieces (missed the most-seen face). The faceRules section and the {faces} line stay for a later try; the export passes no faces.
 #   roster-7 (2026-12-02): the faces on screen go into the full text, and the roster pairs each face with a character (owner: "Maybe we can add face hints into the initial full text for the
 #     roster and see what comes out"): the per-piece face pairing (14 calls) cost $0.20 on 8FIX2oCdyEY against $0.03 for the roster, nearly all of it each call's own thinking.
 #   roster-6 (2026-12-02): no misspellings (variants) and each alias says whether it is a name or a title (owner: "Do we even need the variants and aliases? ... There can be multiple people who
@@ -19,7 +21,7 @@
 #     From the first answers: actor names were given as other names (alt), forms of address said to many people (爸, 老板, 阿姨) as aliases, the reason behind the leads' relationship missing (he saved her),
 #     a character only ever called by a nickname left without a name, Chinese in English fields.
 #   roster-1 (2026-12-02): first version (owner: "Let's just build the pipeline step by step")
-version: roster-7
+version: roster-8
 
 intro: |
   You make the character list (the roster) of ONE short drama: a Chinese web drama uploaded to YouTube as one long video. Later steps use your roster to label who speaks each line of the subtitles, so it must hold every character who speaks or is spoken to by name, with every name the text uses for them.

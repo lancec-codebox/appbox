@@ -309,5 +309,85 @@ public static class Chunks
         return new Result(res, errors, notes, text);
     }
 
+    /// <summary>
+    /// The faces call (faces-1; owner, 2026-12-02: "do the face pairing as a single piece with inline images perhaps"; "strip the text down ... We certainly don't need the English and Chinese"):
+    /// one prompt for the whole drama, written as message blocks to faces/prompt.json (text, and images by path) with a readable faces/prompt.md. Per main face, most seen first: its crops
+    /// sheet (the export's images/sheet_N.jpg, shrunk with ffmpeg to <paramref name="imageWidth"/> px wide into faces/), then up to <paramref name="scenes"/> scenes spread over the drama around
+    /// moments it was seen (<paramref name="window"/> s either side), the lines in ONE language: the uploader's English when there is an English track, else our burned-in Chinese, else speech
+    /// recognition. Returns the faces in the prompt.
+    /// </summary>
+    public static List<int> FacesPrompt(string dir, int scenes = 4, double window = 6, int imageWidth = 330, string ffmpeg = "ffmpeg")
+    {
+        var roster = Json(Path.Combine(dir, Roster.CheckedFile));
+        var faces = FacesAt(dir); var cues = AllCues(dir); var tracks = Tracks(dir);
+        var en = tracks.FirstOrDefault(t => t.Lang.StartsWith("en"));
+        char letter = en.File != null ? en.Letter : BaseOf(cues);
+        var lines = cues.Where(c => c.Id[0] == letter).OrderBy(c => c.Start).ToList();
+        var language = en.File != null ? "the uploader's English subtitles" : letter == 'o' ? "the Chinese subtitles on screen" : "Chinese speech recognition, which can mishear names";
+        var seen = faces.SelectMany(f => f.Clusters).GroupBy(c => c).OrderByDescending(g => g.Count()).ThenBy(g => g.Key).Select(g => (Face: g.Key, N: g.Count())).ToList();
+        var pf = PromptFile.Load("faces");
+        var outDir = Path.Combine(dir, "faces"); Directory.CreateDirectory(outDir);
+        var blocks = new JsonArray(); var text = new StringBuilder(); var md = new StringBuilder();
+        void Flush() { if (text.Length > 0) { blocks.Add(new JsonObject { ["type"] = "text", ["text"] = text.ToString() }); md.Append(text); text.Clear(); } }
+        text.AppendLine(pf.Text("intro").TrimEnd()).AppendLine();
+        text.AppendLine(pf.Fill("roster", ("premise", (string?)roster["premise"]?["en"] ?? ""), ("characters", RosterLines(roster))).TrimEnd()).AppendLine();
+        text.AppendLine(pf.Fill("faces", ("language", language)).TrimEnd()).AppendLine();
+        foreach (var (face, n) in seen)
+        {
+            text.AppendLine(pf.Fill("face", ("face", face.ToString()), ("samples", n.ToString())).TrimEnd());
+            var sheet = Path.Combine(dir, "images", $"sheet_{face}.jpg");
+            if (File.Exists(sheet))
+            {
+                var small = Path.Combine(outDir, $"sheet_{face}.jpg");
+                using (var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(ffmpeg, ["-hide_banner", "-loglevel", "error", "-y", "-i", sheet, "-vf", $"scale={imageWidth}:-2", "-q:v", "5", small]) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true })!)
+                { var err = p.StandardError.ReadToEnd(); p.WaitForExit(); if (p.ExitCode != 0) throw new InvalidOperationException("ffmpeg: " + err.Trim()); }
+                Flush(); blocks.Add(new JsonObject { ["type"] = "image", ["path"] = $"faces/sheet_{face}.jpg" }); md.AppendLine($"[image faces/sheet_{face}.jpg]");
+            }
+            var at = faces.Where(f => f.Clusters.Contains(face)).Select(f => f.T).ToList();
+            var pick = at.Count <= scenes ? at : Enumerable.Range(0, scenes).Select(i => at[(int)Math.Round(i * (at.Count - 1) / (double)(scenes - 1))]).Distinct().ToList();
+            var wins = new List<(double A, double B)>();
+            foreach (var t in pick) { if (wins.Count > 0 && t - window <= wins[^1].B) wins[^1] = (wins[^1].A, t + window); else wins.Add((t - window, t + window)); }
+            foreach (var (a, b) in wins)
+            {
+                var rows = lines.Where(c => c.Start >= a && c.Start < b).Select(c => (T: c.Start, O: 1, Line: $"[{Clock(c.Start)}] {c.Text}"))
+                    .Concat(faces.Where(f => f.T >= a && f.T < b).Select(f => (T: f.T, O: 0, Line: $"[{Clock(f.T)}] (faces {string.Join(", ", f.Clusters)})")));
+                foreach (var r in rows.OrderBy(r => r.T).ThenBy(r => r.O)) text.AppendLine(r.Line);
+                text.AppendLine("...");
+            }
+            text.AppendLine();
+        }
+        text.AppendLine(pf.Text("rules").TrimEnd()).AppendLine();
+        text.AppendLine(pf.Text("answer").TrimEnd());
+        Flush();
+        File.WriteAllText(Path.Combine(outDir, "prompt.json"), blocks.ToJsonString(Roster.Pretty));
+        File.WriteAllText(Path.Combine(outDir, "prompt.md"), md.ToString());
+        return seen.Select(s => s.Face).ToList();
+    }
+
+    /// <summary>Checks the faces call's reply: each pairing a face seen in the drama, a roster id or "?"; one per face. Returns the pairings (faces/checked.json is written by the command) and a table.</summary>
+    public static Result FacesCheck(string dir, string reply)
+    {
+        var errors = new List<string>(); var notes = new List<string>();
+        var roster = Json(Path.Combine(dir, Roster.CheckedFile));
+        var names = ((JsonArray)roster["characters"]!).OfType<JsonObject>().ToDictionary(c => (string)c["id"]!, c => (string)c["en"]!);
+        var seen = FacesAt(dir).SelectMany(f => f.Clusters).GroupBy(c => c).ToDictionary(g => g.Key, g => g.Count());
+        var a = Roster.ParseReply(reply);
+        if (a == null) { errors.Add("no JSON object in the reply"); return new Result(new JsonObject(), errors, notes, ""); }
+        var pairs = new JsonArray(); var done = new HashSet<int>(); var sb = new StringBuilder();
+        foreach (var f in (a["faces"] as JsonArray)?.OfType<JsonObject>() ?? [])
+        {
+            if (f["face"] is not JsonValue fv || !fv.TryGetValue<int>(out var face)) { notes.Add("a pairing without a face number: dropped"); continue; }
+            if (!seen.ContainsKey(face)) { notes.Add($"face {face}: never seen: dropped"); continue; }
+            if (!done.Add(face)) { notes.Add($"face {face}: paired twice: the first kept"); continue; }
+            var c = (string?)f["c"] ?? "?"; if (c != "?" && !names.ContainsKey(c)) { notes.Add($"face {face}: \"{c}\" is not in the roster: \"?\""); c = "?"; }
+            var sure = (string?)f["sure"] is "high" ? "high" : "low";
+            var times = (f["times"] as JsonArray)?.Select(x => (string?)x ?? "").Where(x => x.Length > 0).ToList() ?? [];
+            pairs.Add(new JsonObject { ["face"] = face, ["c"] = c, ["sure"] = sure, ["seen"] = seen[face], ["times"] = new JsonArray(times.Select(x => (JsonNode?)JsonValue.Create(x)).ToArray()) });
+            sb.AppendLine($"face {face,-3} -> {c,-3} {(names.TryGetValue(c, out var nm) ? nm : "not in the roster"),-28} ({sure}, seen {seen[face]}x) {string.Join(", ", times)}");
+        }
+        foreach (var kv in seen.Where(kv => !done.Contains(kv.Key)).OrderByDescending(kv => kv.Value)) { notes.Add($"face {kv.Key} ({kv.Value}x): not paired"); }
+        return new Result(new JsonObject { ["v"] = 1, ["faces"] = pairs }, errors, notes, sb.ToString());
+    }
+
     static string Trunc(string s, int n) => s.Length <= n ? s : s[..n] + "...";
 }

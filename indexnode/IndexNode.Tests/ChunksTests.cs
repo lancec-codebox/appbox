@@ -68,6 +68,21 @@ public class ChunksTests
     }
 
     [Fact]
+    public void The_faces_call_shows_each_face_with_scenes_in_one_language_and_its_reply_is_checked()
+    {
+        var d = Folder();
+        Assert.Equal([3, 7], Chunks.FacesPrompt(d));   // face 3 seen twice, face 7 once
+        var md = File.ReadAllText(Path.Combine(d, "faces", "prompt.md")).Replace("\r\n", "\n");
+        Assert.Contains("### Face 3 (seen 2 times)", md); Assert.Contains("the uploader's English subtitles", md);
+        Assert.Contains("[0:00:10] Chloe, don't go\n[0:00:11] (faces 3, 7)", md); Assert.DoesNotContain("若雪，你别走", md);   // one language: the English track, no Chinese lines
+        Assert.All(JsonNode.Parse(File.ReadAllText(Path.Combine(d, "faces", "prompt.json")))!.AsArray(), b => Assert.Equal("text", (string)b!["type"]!));   // no sheets in this folder: text only
+        var r = Chunks.FacesCheck(d, """{"faces":[{"face":3,"c":"c1","times":["0:00:10"],"sure":"high"},{"face":9,"c":"c2"},{"face":3,"c":"c2"}]}""");
+        Assert.Empty(r.Errors);
+        Assert.Equal([(3, "c1")], ((JsonArray)r.Checked["faces"]!).Select(f => ((int)f!["face"]!, (string)f["c"]!)));
+        Assert.Contains(r.Notes, n => n.Contains("face 9: never seen")); Assert.Contains(r.Notes, n => n.Contains("face 7 (1x): not paired"));
+    }
+
+    [Fact]
     public void A_face_the_vote_leaves_split_is_asked_about_alone_and_the_answer_replaces_the_vote()
     {
         var d = Folder(); Chunks.Build(d);

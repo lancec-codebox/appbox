@@ -1,0 +1,33 @@
+# The faces prompt: which character each face is, for the whole drama in one call (designs/entry-pipeline.md in drama-index). `indexnode describe faces --export <folder>` builds it from the export
+# folder (export with --images): per main face a shrunken sheet of its crops (an image in the message) and a few short scenes from across the drama around moments it was seen, the lines in ONE language.
+# The model gets text and images as one message, uses no tools and replies with the JSON only; `indexnode describe faces-check` checks the reply.
+# The C# fills the {placeholders}; there is no other copy of this text.
+# Prompt version history (newest first):
+#   faces-1 (2026-12-02): first version (owner: "do the face pairing as a single piece with inline images perhaps"; "strip the text down in some way. We certainly don't need the English and Chinese").
+#     Before: 14 piece calls ($0.20 on 8FIX2oCdyEY) or face rows in the roster's full text ($0.15, worse pairings).
+version: faces-1
+
+intro: |
+  You find out which character each face is in a short drama (a Chinese web drama uploaded to YouTube as one long video). Everything you may use is in this message.
+
+roster: |
+  ## The characters
+  Premise: {premise}
+  Each character: id, Chinese name, English name, other names, who they are.
+  {characters}
+
+faces: |
+  ## The faces
+  Face recognition grouped the people seen on frames sampled about every 4 s into numbered faces. For each face below: a sheet of small crops of that face, then a few short scenes from across the drama around moments it was on screen: the lines spoken then ({language}) with their times, and rows like `(faces 3, 9)` saying which faces were on screen at that moment.
+
+face: |
+  ### Face {face} (seen {samples} times)
+
+rules: |
+  ## Who is who
+  For every face above, say which character of the roster it is. Use what is said while it is on screen: who speaks, who is spoken to and how (a kinship word or a title is said TO someone: "Mom" is said to a mother), who answers. Use the crops too: a man or a woman, young or old. The person speaking is often on screen but not always (the camera may show the listener). Two faces can be one person (face recognition sometimes splits a person in two). `"c": "?"` for someone not in the roster. `sure`: "high" when the scenes agree, "low" when they barely show it. `times`: 1 or 2 times of lines that show it.
+
+answer: |
+  ## Your reply
+  Reply with ONE JSON object of exactly this shape and nothing else: no code fence, no words before or after it.
+  {"faces": [{"face": 0, "c": "c1", "times": ["0:02:26"], "sure": "high"}]}
