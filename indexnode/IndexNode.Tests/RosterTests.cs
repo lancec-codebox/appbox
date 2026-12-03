@@ -18,7 +18,7 @@ public class RosterTests
         File.WriteAllText(Path.Combine(d, "subs", "zh-Hant.vtt"), "WEBVTT\n\n00:00:05.000 --> 00:00:07.000\nChloe, don't go, I am begging you to stay here\n\n00:00:30.000 --> 00:00:31.000\nThe car is here, Chloe\n");   // an English track the uploader labelled zh-Hant (8FIX2oCdyEY)
         var outDir = Path.Combine(Directory.CreateTempSubdirectory("rosterout").FullName, "r");
         var m = await Entry.ExportAsync(new LocalJob(d, "up1"), null, outDir, default, step: "roster", hide: hide);
-        Assert.Equal(("roster-export", "roster-3", "roster.json"), ((string)m["kind"]!, (string)m["promptVersion"]!, (string)m["answerFile"]!));
+        Assert.Equal(("roster-export", "roster-4", "roster.json"), ((string)m["kind"]!, (string)m["promptVersion"]!, (string)m["answerFile"]!));
         return outDir;
     }
 
