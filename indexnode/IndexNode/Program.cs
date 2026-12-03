@@ -709,6 +709,27 @@ public static class Commands
             if (dry) Console.WriteLine("dry run: nothing written");
             return 0;
         }
+        if (a.Get("sheets-to") is { } sheetDir)
+        {   // 0.13.142 `ai review --sheets-to <dir> --ids <file> [--threads 8]` (owner 2026-12-03: "create sheets and maybe some kind of manifest for all of the existing dramas ... tell Sonnet to just go through each of the sheets"):
+            // the review's own contact sheet per upload (8 frames, 4 to a row, no text) as <id>.jpg, and manifest.jsonl (id, kind, title, channel, duration, probe score and flag, any verdict). Reads only; a sheet already there is kept.
+            var ids = File.ReadAllLines(a.Get("ids") ?? throw new ArgumentException("ai review --sheets-to <dir> --ids <file>")).Select(x => x.Trim()).Where(x => x.Length > 0 && !x.StartsWith('#')).Distinct(StringComparer.Ordinal).ToList();
+            Directory.CreateDirectory(sheetDir); int threads = a.Get("threads") is { } th ? int.Parse(th) : 8, made = 0, kept = 0, none = 0, done = 0;
+            var maker = new AiReview(store, paths, new Tools(http, cfg), new AiClient(http, ai)); var lines = new System.Collections.Concurrent.ConcurrentBag<string>();
+            await Parallel.ForEachAsync(ids, new ParallelOptions { MaxDegreeOfParallelism = threads }, async (id, ct) =>
+            {
+                var file = Path.Combine(sheetDir, id + ".jpg"); bool have = File.Exists(file); string? err = null;
+                try { if (!have) { if (await maker.SheetAsync(id, ct) is { } jpg) { await File.WriteAllBytesAsync(file, jpg, ct); Interlocked.Increment(ref made); } else { Interlocked.Increment(ref none); err = "fewer than 4 frames"; } } else Interlocked.Increment(ref kept); }
+                catch (Exception e) when (e is not OperationCanceledException) { Interlocked.Increment(ref none); err = e.Message.Split('\n')[0]; }
+                var root = (await VideoJson.ReadAsync(store, paths, id, ct))?.Root; var y = root?["youtube"] as System.Text.Json.Nodes.JsonObject; var aiSec = root?["ai"] as System.Text.Json.Nodes.JsonObject;
+                lines.Add(new System.Text.Json.Nodes.JsonObject { ["id"] = id, ["kind"] = root?["download"] != null ? "processed" : "sampled", ["sheet"] = File.Exists(file) ? id + ".jpg" : null, ["error"] = err,
+                    ["title"] = (string?)y?["title"], ["channel"] = (string?)y?["channel"], ["durationSeconds"] = (double?)y?["durationSeconds"],
+                    ["score"] = (double?)aiSec?["score"], ["flag"] = (bool?)aiSec?["flag"], ["verdict"] = AiHold.Verdict(root ?? new()), ["review"] = (string?)aiSec?["review"] }.ToJsonString());
+                var n = Interlocked.Increment(ref done); if (n % 200 == 0) Console.WriteLine($"{n}/{ids.Count}: {made} made, {kept} already there, {none} without a sheet");
+            });
+            File.WriteAllLines(Path.Combine(sheetDir, "manifest.jsonl"), lines.OrderBy(x => x, StringComparer.Ordinal));
+            Console.WriteLine($"sheets: {ids.Count} upload(s): {made} made, {kept} already there, {none} without a sheet; manifest.jsonl written");
+            return 0;
+        }
         await JobQueue.RequireSnapshotAsync(store, paths, default);
         var processing = await JobQueue.OpenAsync(store, paths, "cli", false, default);
         var download = await JobQueue.OpenAsync(store, paths, "cli", true, default);
