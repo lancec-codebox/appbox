@@ -171,7 +171,7 @@ public static class SiteCommands
             if (sr.Errors.Count == 0 && (bool?)sr.Checked["stats"]?["needsShortening"] == true)   // over the hard limit: the outline goes back to be shortened (owner)
             {
                 File.WriteAllText(Path.Combine(sd, Summary.Folder, "plot.shorten.prompt.md"), Summary.ShortenPrompt((string)sr.Checked["plotOutline"]!["en"]!, soft, hard));   // the plain way: halve it
-                File.WriteAllText(Path.Combine(sd, Summary.Folder, "plot.rank.prompt.md"), Summary.RankPrompt((string)sr.Checked["plotOutline"]!["en"]!));   // the marked way, step 1 (then describe summary-keep)
+                if (a.Has("marked")) File.WriteAllText(Path.Combine(sd, Summary.Folder, "plot.rank.prompt.md"), Summary.RankPrompt((string)sr.Checked["plotOutline"]!["en"]!));   // the marked way, only on request (owner chose halving); then describe summary-keep
             }
             foreach (var e in sr.Errors) Console.WriteLine("ERROR: " + e);
             if (sr.Errors.Count > 0) return 1;
