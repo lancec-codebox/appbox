@@ -9,7 +9,7 @@ namespace IndexNode.Tests;
 /// <summary>The prompts live in Prompts/*.yaml (embedded); the committed samples under Prompts/samples/ are the full requests for one fixture drama and are checked here.</summary>
 public class PromptFileTests
 {
-    static readonly string[] Files = ["describe", "twist-check", "translate", "ending", "entry", "classify", "probe"];
+    static readonly string[] Files = ["describe", "twist-check", "translate", "ending", "entry", "roster", "classify", "probe"];
 
     [Fact]
     public void Every_prompt_file_loads_has_a_version_and_nothing_is_missing()

@@ -1,0 +1,40 @@
+# The roster prompt: step 0 of the entry pipeline (designs/entry-pipeline.md in drama-index): the characters of ONE drama with every name the text uses for them, and the premise in one line.
+# Every later step gets the roster, so the names stay the same across the pieces of the chunk step that run in parallel, and the speaker of a line is a roster id (c1, c2, ...).
+# Rendered into roster.prompt.md by `indexnode describe export --step roster`; answered as roster.json by a model outside hexad; checked by `indexnode describe roster --export <folder>`.
+# The C# fills the {placeholders}; there is no other copy of this text.
+# Prompt version history (newest first):
+#   roster-1 (2026-12-02): first version (owner: "Let's just build the pipeline step by step")
+version: roster-1
+
+intro: |
+  You make the character list (the roster) of ONE short drama (a Chinese web drama uploaded to YouTube as one long video). Later steps use it to label who speaks each line of the subtitles, so it must hold every character who speaks or is spoken to, with every name the text uses for them.
+  Work only from the evidence in this folder: the files named below. Read them all before you write. When the evidence does not show something, leave it out; never guess and never take a claim from the YouTube title or description that the text does not bear out.
+
+inputs: |
+  ## The evidence
+  - Upload {upload}: YouTube title (as the uploader wrote it, a sales pitch, often inaccurate): {youtubeTitle}
+  - Channel: {channel}. Length: {duration}.
+  - Upload description (the uploader's words):
+  {youtubeDescription}
+  - The text track: `{textFile}`, {cueCount} lines `[h:mm:ss] text` in Chinese ({textSource}). This is the main evidence: it is what the characters say, in order. Lines from speech recognition can mishear names (a homophone, a wrong character).
+  - Credits read from the video: {credits}
+  - Viewer comments that name the actors: {comments}
+  - Subtitles the uploader published (written by people, not our recognition): {subs}. An English track often gives the characters other names ("Chloe" for 楚若雪).
+
+rules: |
+  ## What to write
+  - **premise**: `en`, ONE sentence saying the opening situation exactly, and `times`: 1-4 times of lines that show it. Short dramas often start with a transmigration (穿书, 穿成, 穿越: someone from outside wakes up AS a character of a novel or a drama, in that character's body), a rebirth (重生: the same person lives her life again from an earlier point) or a body swap: say precisely who becomes whom ("a woman wakes up as Chu Ruoxue, the novel's villainess", never "Chu Ruoxue wakes up inside a novel").
+  - **characters**: everyone who speaks or is named more than in passing. Leads first, then the others in order of how much they matter. Each:
+    - `id`: "c1", "c2", ... in this order.
+    - `role`: one of "female lead", "male lead", "second female lead", "second male lead", "villain", "family", "support", "minor".
+    - `zh`: the character's name as the text writes it (the full name when it is ever said). A character who is never named: "" (and `en` says who it is: "Fu family butler").
+    - `en`: the name in pinyin without tone marks, surname first, each part capitalised ("Chu Ruoxue", "Fu Lingsheng"); for an unnamed character a short description.
+    - `alt`: other names the uploader's subtitles or the description give this character (an English given name: "Chloe"), else []. Look in the uploader's English track at the times this character is named.
+    - `aliases`: the other ways the Chinese text names or addresses THIS character only: the given name alone, a nickname, surname plus title (傅总, 楚小姐), a kinship word that means only this person in the drama (大哥 when one character alone is called that). Not words said to many people (老板, 小姐). An alias belongs to one character.
+    - `variants`: other written forms of the name that are errors in the text (a misheard homophone, a misread character: 弱雪 for 若雪), so later steps can read them as this character; else [].
+    - `who`: one short line: the relationship to the leads first (whose fiancé, whose sister, who chases whom and why), then the position. With a transmigration the outsider and the body are ONE character, the one named in the drama: say it in `who` ("a woman from outside wakes up as her"), do not list the outsider apart.
+    - `times`: 1-4 times copied exactly from text.zh.txt ("h:mm:ss") of lines where this character is named or addressed.
+
+answer: |
+  ## The answer
+  Write `{answerFile}` in this folder: ONE JSON object of the shape in `{exampleFile}`, with `"v": 1` and `"upload": "{upload}"` kept as they are, `source` saying who wrote it (for example "sonnet subagent" or "owner"), and nothing else in the file.

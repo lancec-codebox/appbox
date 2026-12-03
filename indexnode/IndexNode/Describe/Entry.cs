@@ -75,8 +75,9 @@ public static class Entry
 
     /// <summary>Writes the export folder for one upload; returns the manifest. <paramref name="video"/> is the upload's video.json (null: what info.json says).</summary>
     /// <param name="withImages">Also copy the pictures (thumbnail, face contact sheets) into images/ for whoever wants them; the prompt never asks for them (owner, 2026-12-02: "Haiku should not have to look at the images").</param>
-    public static async Task<JsonObject> ExportAsync(IJobSource src, JsonObject? video, string outDir, CancellationToken ct, Func<string, Task<string?>>? otherTitle = null, bool withImages = false)
+    public static async Task<JsonObject> ExportAsync(IJobSource src, JsonObject? video, string outDir, CancellationToken ct, Func<string, Task<string?>>? otherTitle = null, bool withImages = false, string step = "entry")
     {
+        if (step is not ("entry" or "roster")) throw new ArgumentException($"step \"{step}\": entry or roster");
         Directory.CreateDirectory(outDir);
         var images = withImages ? Path.Combine(outDir, "images") : Path.Combine(Path.GetTempPath(), "indexnode", "entry-" + Guid.NewGuid().ToString("N")[..8]);
         DescribeInput d;
@@ -103,7 +104,7 @@ public static class Entry
         var g = video?["grouping"] as JsonObject; var join = (string?)g?["proposal"]?["joinUpload"] ?? (string?)g?["joinUpload"];
         var others = new JsonArray();
         if (join != null && otherTitle != null && await otherTitle(join) is { } ot) others.Add(new JsonObject { ["upload"] = join, ["youtubeTitle"] = ot });
-        var pf = PromptFile.Load("entry");
+        var pf = PromptFile.Load(step);
         var prompt = new StringBuilder();
         prompt.AppendLine(pf.Text("intro")).AppendLine();
         prompt.AppendLine(pf.Fill("inputs", new Dictionary<string, string>
@@ -116,6 +117,14 @@ public static class Entry
         }));
         if (others.Count > 0) prompt.AppendLine("- The same drama was also uploaded as: " + string.Join("; ", others.Select(o => $"{o!["upload"]} \"{o["youtubeTitle"]}\""))).AppendLine();
         prompt.AppendLine(pf.Text("rules")).AppendLine();
+        if (step == "roster")
+        {
+            prompt.AppendLine(pf.Fill("answer", new Dictionary<string, string> { ["answerFile"] = Roster.AnswerFile, ["exampleFile"] = Roster.ExampleFile, ["upload"] = src.JobId }));
+            File.WriteAllText(Path.Combine(outDir, Roster.PromptFileName), prompt.ToString());
+            File.WriteAllText(Path.Combine(outDir, Roster.ExampleFile), Roster.Example(src.JobId).ToJsonString(Pretty));
+        }
+        else
+        {
         prompt.AppendLine(pf.Fill("answer", new Dictionary<string, string> { ["answerFile"] = AnswerFile, ["upload"] = src.JobId }));
         File.WriteAllText(Path.Combine(outDir, "prompt.md"), prompt.ToString());
         var example = new JsonObject
@@ -127,15 +136,16 @@ public static class Entry
             ["cues"] = null,
         };
         File.WriteAllText(Path.Combine(outDir, "answer.example.json"), example.ToJsonString(Pretty));
+        }
         var manifest = new JsonObject
         {
-            ["v"] = V, ["kind"] = "entry-export", ["upload"] = src.JobId, ["promptVersion"] = pf.Version, ["at"] = Protocol.NowUtc(),
+            ["v"] = V, ["kind"] = step == "roster" ? "roster-export" : "entry-export", ["step"] = step, ["upload"] = src.JobId, ["promptVersion"] = pf.Version, ["at"] = Protocol.NowUtc(),
             ["youtube"] = new JsonObject { ["title"] = ytTitle, ["channel"] = channel, ["url"] = (string?)yt?["url"] ?? $"https://www.youtube.com/watch?v={src.JobId}", ["uploadDate"] = (string?)yt?["uploadDate"], ["description"] = ytDesc },
             ["otherUploads"] = others, ["durationSeconds"] = Math.Round(d.Duration, 1), ["textSource"] = d.TextSource, ["cues"] = d.Cues.Count, ["textChars"] = d.Cues.Sum(c => c.Text.Length), ["comments"] = allComments.Count, ["commentsNamingActors"] = naming.Count, ["subs"] = new JsonArray(subs.Select(x => (JsonNode?)JsonValue.Create(x)).ToArray()),
             ["credits"] = new JsonArray(d.Credits.Select(c => (JsonNode?)JsonValue.Create(c)).ToArray()),
             ["clusters"] = new JsonArray(d.Clusters.Select(c => (JsonNode?)new JsonObject { ["id"] = c.Id, ["screenSeconds"] = Math.Round(c.ScreenSeconds, 1), ["first"] = Math.Round(c.FirstSeen, 1), ["masked"] = c.Masked, ["sheet"] = withImages && d.Sheets.ContainsKey(c.Id) ? $"images/sheet_{c.Id}.jpg" : null }).ToArray()),
             ["images"] = new JsonArray(pics.Select(p => (JsonNode?)JsonValue.Create(p)).ToArray()),
-            ["files"] = new JsonArray(new[] { "prompt.md", "text.zh.txt", "cues.zh.json", "answer.example.json" }.Concat(naming.Count > 0 ? ["comments.txt"] : []).Select(x => (JsonNode?)JsonValue.Create(x)).ToArray()), ["answerFile"] = AnswerFile,
+            ["files"] = new JsonArray((step == "roster" ? new[] { Roster.PromptFileName, "text.zh.txt", "cues.zh.json", Roster.ExampleFile } : new[] { "prompt.md", "text.zh.txt", "cues.zh.json", "answer.example.json" }).Concat(naming.Count > 0 ? ["comments.txt"] : []).Select(x => (JsonNode?)JsonValue.Create(x)).ToArray()), ["answerFile"] = step == "roster" ? Roster.AnswerFile : AnswerFile,
         };
         File.WriteAllText(Path.Combine(outDir, "manifest.json"), manifest.ToJsonString(Pretty));
         return manifest;

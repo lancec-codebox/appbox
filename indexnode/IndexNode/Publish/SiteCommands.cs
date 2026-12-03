@@ -126,6 +126,7 @@ public static class SiteCommands
     {
         if (a.Positional.FirstOrDefault() == "ending") return await DescribeEndingAsync(a);
         if (a.Positional.FirstOrDefault() is "export" or "ingest") return await EntryAsync(a);
+        if (a.Positional.FirstOrDefault() == "roster") return RosterCheck(a);
         var local = a.Get("local") ?? (a.Get("job") != null ? null : throw new ArgumentException("describe --local <job folder> | --job <id> [--dry] [--out <file>] [--raw-dir <dir>] [--ai-... ]  (--job reads the store, writes only --out)"));
         if (local == null && a.Get("out") == null) throw new ArgumentException("describe --job <id> needs --out <file>: it never writes the store");
         var cfg = NodeConfig.Load(); var ai = AiConfig.Resolve(cfg.Ai, k => a.Get(k), Environment.GetEnvironmentVariable); var ct = CancellationToken.None;
@@ -163,6 +164,21 @@ public static class SiteCommands
     /// `describe ingest --job <id> --from <answer.json> [--write]` checks an answer and shows what it would write (the upload row's entry* properties, blobs for what is too big);
     /// only with --write does it write them.
     /// </summary>
+    /// <summary>0.13.138 `describe roster --export <folder> [--from <roster.json>]`: checks a roster answer against its export folder (no store read), writes roster.checked.json there and prints one line per character.</summary>
+    static int RosterCheck(Args a)
+    {
+        var dir = a.Get("export") ?? throw new ArgumentException("describe roster --export <folder> [--from <roster.json>]");
+        var from = a.Get("from") ?? Path.Combine(dir, Roster.AnswerFile);
+        var r = Roster.Check(JsonNode.Parse(File.ReadAllText(from)) as JsonObject ?? throw new ArgumentException(from + " is not a JSON object"), dir);
+        Console.Write(Roster.Table(r.Roster));
+        foreach (var n in r.Notes) Console.WriteLine("note: " + n);
+        foreach (var e in r.Errors) Console.WriteLine("ERROR: " + e);
+        if (r.Errors.Count > 0) return 1;
+        var outFile = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(from))!, Roster.CheckedFile); File.WriteAllText(outFile, r.Roster.ToJsonString(Roster.Pretty));
+        Console.WriteLine($"describe roster: {((JsonArray)r.Roster["characters"]!).Count} character(s), {r.Notes.Count} note(s); written {outFile}");
+        return 0;
+    }
+
     static async Task<int> EntryAsync(Args a)
     {
         var sub = a.Positional[0]; var id = a.Get("job") ?? throw new ArgumentException($"describe {sub} --job <upload id> ...");
@@ -175,8 +191,9 @@ public static class SiteCommands
         if (sub == "export")
         {
             var outDir = a.Get("out") ?? throw new ArgumentException("describe export --job <id> --out <folder>");
-            var m = await Entry.ExportAsync(src, video, outDir, ct, async u => (string?)(await VideoOf(u))?["youtube"]?["title"], a.Has("images"));
-            Console.WriteLine($"describe export: {outDir}: prompt.md, text.zh.txt ({m["cues"]} lines, {m["textChars"]} characters), {((JsonArray)m["images"]!).Count} picture(s) (--images to add them), manifest.json, answer.example.json; the answer goes to {Entry.AnswerFile}");
+            var step = a.Get("step") ?? "entry";
+            var m = await Entry.ExportAsync(src, video, outDir, ct, async u => (string?)(await VideoOf(u))?["youtube"]?["title"], a.Has("images"), step);
+            Console.WriteLine($"describe export: {outDir}: prompt.md, text.zh.txt ({m["cues"]} lines, {m["textChars"]} characters), {((JsonArray)m["images"]!).Count} picture(s) (--images to add them), manifest.json; the answer goes to {m["answerFile"]} (step {step})");
             return 0;
         }
         var from = a.Get("from") ?? throw new ArgumentException("describe ingest --job <id> --from <answer.json> [--write]");
