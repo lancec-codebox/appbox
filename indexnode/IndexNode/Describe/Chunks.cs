@@ -310,7 +310,7 @@ public static class Chunks
     }
 
     /// <summary>
-    /// The faces call (faces-1; owner, 2026-12-02: "do the face pairing as a single piece with inline images perhaps"; "strip the text down ... We certainly don't need the English and Chinese"):
+    /// The faces call (faces-2 since 2026-12-03: every face a different person; faces-1 owner, 2026-12-02: "do the face pairing as a single piece with inline images perhaps"; "strip the text down ... We certainly don't need the English and Chinese"):
     /// one prompt for the whole drama, written as message blocks to faces/prompt.json (text, and images by path) with a readable faces/prompt.md. Per main face, most seen first: its crops
     /// sheet (the export's images/sheet_N.jpg, shrunk with ffmpeg to <paramref name="imageWidth"/> px wide into faces/), then up to <paramref name="scenes"/> scenes spread over the drama around
     /// moments it was seen (<paramref name="window"/> s either side), the lines in ONE language: the uploader's English when there is an English track, else our burned-in Chinese, else speech
@@ -393,6 +393,19 @@ public static class Chunks
             sb.AppendLine($"face {face,-3} -> {c,-3} {(names.TryGetValue(c, out var nm) ? nm : "not in the roster"),-28} ({sure}, seen {seen[face]}x) {string.Join(", ", times)}");
         }
         foreach (var kv in seen.Where(kv => !done.Contains(kv.Key)).OrderByDescending(kv => kv.Value)) { notes.Add($"face {kv.Key} ({kv.Value}x): not paired"); }
+        // 0.13.142 (owner 2026-12-03: "The describe step should assume that different groups are in fact different people"): one face group per character. When the model gives
+        // a character two or more groups, the group seen most keeps the name and the others become "?" (2026-12-03, NQ6Wav17WsI: faces 19 and 18 were other people, r50 0.35 and 0.05).
+        foreach (var dup in pairs.OfType<JsonObject>().Where(p => (string)p["c"]! != "?").GroupBy(p => (string)p["c"]!).Where(g => g.Count() > 1))
+            foreach (var p in dup.OrderByDescending(p => (int)p["seen"]!).Skip(1))
+            {
+                notes.Add($"face {p["face"]} ({p["seen"]}x): also named {dup.Key} {(names.TryGetValue(dup.Key, out var dn) ? dn : "")}, whose group is face {dup.OrderByDescending(x => (int)x["seen"]!).First()["face"]}: different groups are different people, so \"?\"");
+                p["c"] = "?"; p["sure"] = "low"; p["was"] = dup.Key;
+            }
+        if (pairs.OfType<JsonObject>().Any(p => p["was"] != null))
+        {
+            sb.Clear();
+            foreach (var p in pairs.OfType<JsonObject>()) { var c = (string)p["c"]!; sb.AppendLine($"face {p["face"],-3} -> {c,-3} {(names.TryGetValue(c, out var nm) ? nm : "not in the roster"),-28} ({p["sure"]}, seen {p["seen"]}x) {string.Join(", ", (p["times"] as JsonArray)!.Select(x => (string?)x))}{(p["was"] is { } w ? $"  (named {w} by the model; another group has that name)" : "")}"); }
+        }
         return new Result(new JsonObject { ["v"] = 1, ["faces"] = pairs }, errors, notes, sb.ToString());
     }
 
