@@ -3,11 +3,13 @@
 # The model gets text and images as one message, uses no tools and replies with the JSON only; `indexnode describe faces-check` checks the reply.
 # The C# fills the {placeholders}; there is no other copy of this text.
 # Prompt version history (newest first):
+#   faces-3 (2026-12-03): one face may play two characters (`also`), only for twins or one actor in two roles that the story shows (owner: "every once in a while they have the same person
+#     or even twins play in a drama ... the one exceptional case where we would assign two people to the same face").
 #   faces-2 (2026-12-03): every face is a different person (owner: "The describe step should assume that different groups are in fact different people"); a name in a line is often the person spoken ABOUT.
 #     Why: on NQ6Wav17WsI faces-1 named two other people Jian Qingwan and Wan Jingzhi (r50 0.35 and 0.05 to the real ones); one of them was talking about Jian Qingwan.
 #   faces-1 (2026-12-02): first version (owner: "do the face pairing as a single piece with inline images perhaps"; "strip the text down in some way. We certainly don't need the English and Chinese").
 #     Before: 14 piece calls ($0.20 on 8FIX2oCdyEY) or face rows in the roster's full text ($0.15, worse pairings).
-version: faces-2
+version: faces-3
 
 intro: |
   You find out which character each face is in a short drama (a Chinese web drama uploaded to YouTube as one long video). Everything you may use is in this message.
@@ -27,7 +29,7 @@ face: |
 
 rules: |
   ## Who is who
-  For every face above, say which character of the roster it is. Use what is said while it is on screen: who speaks, who is spoken to and how (a kinship word or a title is said TO someone: "Mom" is said to a mother), who answers. Use the crops too: a man or a woman, young or old. The person speaking is often on screen but not always (the camera may show the listener). Every face above is a different person: never give two faces the same character; when two faces seem to fit one character, give it to the face that fits best and "?" to the other. A name in a line is often the person spoken ABOUT, not the one on screen ("she is Jian Qingwan" is said by someone else): a name alone never makes a face that character. `"c": "?"` for someone not in the roster. `sure`: "high" when the scenes agree, "low" when they barely show it. `times`: 1 or 2 times of lines that show it.
+  For every face above, say which character of the roster it is. Use what is said while it is on screen: who speaks, who is spoken to and how (a kinship word or a title is said TO someone: "Mom" is said to a mother), who answers. Use the crops too: a man or a woman, young or old. The person speaking is often on screen but not always (the camera may show the listener). Every face above is a different person: never give two faces the same character; when two faces seem to fit one character, give it to the face that fits best and "?" to the other. The one exception, and it is rare: one actor playing two characters (twins, or one person in two roles), when the story itself shows it: then that face gets both, the second as `"also": "c7"`; never for two characters who only look alike or are never on screen together in the story's own terms. A name in a line is often the person spoken ABOUT, not the one on screen ("she is Jian Qingwan" is said by someone else): a name alone never makes a face that character. `"c": "?"` for someone not in the roster. `sure`: "high" when the scenes agree, "low" when they barely show it. `times`: 1 or 2 times of lines that show it.
 
 answer: |
   ## Your reply

@@ -137,6 +137,14 @@ public static class Entry
                 File.WriteAllText(Path.Combine(outDir, $"cues.{Path.GetFileNameWithoutExtension(name)}.json"), CuesJson(sc));   // exact times, for the chunk step
                 subs.Add($"`{name}` ({lang}, {sc.Count} lines" + (lang != label ? $"; labelled {label} by the uploader" : "") + ")");
             }
+        // English subtitles burned into the picture (OCR keeps them apart: ocr/subs.en.vtt) when the uploader gave no English track: an English track of their own, "en-ocr"
+        // (2026-12-03, A7JJrtF9JRw: 3410 English lines on screen, 13 Chinese captions; the describe steps saw no dialogue; owner: "I saw quite a few on-screen dialogue examples")
+        if (!tracks.Any(t => t.Lang.StartsWith("en")) && DescribeJob.TextCues(await src.ReadAsync("ocr/subs.en.vtt", ct)) is { Count: >= 100 } oen)
+        {
+            File.WriteAllText(Path.Combine(outDir, "subs.en-ocr.txt"), string.Join('\n', oen.Select(c => $"[{Clock(c.Start)}] {c.Text.Replace('\n', ' ')}")) + "\n");
+            File.WriteAllText(Path.Combine(outDir, "cues.subs.en-ocr.json"), CuesJson(oen));
+            tracks.Add(("en-ocr", oen)); subs.Add($"`subs.en-ocr.txt` (English subtitles burned into the picture, read by OCR: words can run together; {oen.Count} lines)");
+        }
         // our transcript (speech recognition) as its own file: in the text track it only fills the gaps between burned-in lines (owner: "Where does the transcription appear?")
         var ocrCues = DescribeJob.TextCues(await src.ReadAsync("ocr/subs.zh.vtt", ct));
         var asrCues = DescribeJob.TextCues(await src.ReadAsync("asr/" + Transcribe.ModelName + ".zh.vtt", ct));
@@ -321,11 +329,11 @@ public static class Entry
                 ["cluster"] = fs.Count > 0 ? fs[0] : null, ["faces"] = new JsonArray(fs.Select(f => (JsonNode?)f).ToArray()),
             });
         }
-        // across the steps: both leads, each with a face; the description names the female lead
+        // across the steps: at least one lead, each lead with a face; the description names the female lead
         foreach (var r in new[] { "female lead", "male lead" })
         {
             var leads = castOut.OfType<JsonObject>().Where(x => (string?)x["role"] == r).ToList();
-            if (leads.Count == 0) bad.Add($"cast: no {r}");
+            if (leads.Count == 0 && r == "female lead" && !castOut.OfType<JsonObject>().Any(x => (string?)x["role"] == "male lead")) bad.Add("cast: no lead");   // a drama may have one lead only (cast-2)
             foreach (var l in leads) if (l["cluster"] == null) bad.Add($"cast: the {r} {l["character"]?["en"]} has no face (the faces step paired none with them)");
         }
         var fl = castOut.OfType<JsonObject>().FirstOrDefault(x => (string?)x["role"] == "female lead");

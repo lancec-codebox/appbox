@@ -22,7 +22,8 @@ public static class Cast
         var chars = ((JsonArray)roster["characters"]!).OfType<JsonObject>().ToList();
         var samples = Chunks.FacesAt(dir).SelectMany(f => f.Clusters).GroupBy(c => c).ToDictionary(g => g.Key, g => g.Count());
         var map = Path.Combine(dir, "faces", "checked.json");
-        var faceOf = File.Exists(map) ? ((JsonArray?)Json(map)["faces"] ?? []).OfType<JsonObject>().Select(f => ((int)f["face"]!, (string)f["c"]!)).ToList() : [];
+        var faceOf = File.Exists(map) ? ((JsonArray?)Json(map)["faces"] ?? []).OfType<JsonObject>().Select(f => ((int)f["face"]!, (string)f["c"]!))
+            .Concat(((JsonArray?)Json(map)["faces"] ?? []).OfType<JsonObject>().Where(f => f["also"] != null).Select(f => ((int)f["face"]!, (string)f["also"]!))).ToList() : [];   // faces-3: a face that plays two characters
         var claims = File.Exists(Path.Combine(dir, Story.Folder, "checked.json")) ? Summary.Claims(dir).Select(c => c.Text).ToList() : [];
         var res = new Dictionary<string, (int, List<int>, int, int)>();
         foreach (var c in chars)

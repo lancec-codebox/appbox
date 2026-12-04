@@ -63,7 +63,9 @@ public static class Chunks
             .Select(g => (g.Key, g.Select(x => (int)x["cluster"]!).Distinct().OrderBy(c => c).ToList())).OrderBy(x => x.Key).ToList();
     }
 
-    static char BaseOf(List<Cue> cues) => cues.Any(c => c.Id[0] == 'o') ? 'o' : 'a';
+    /// <summary>The Chinese lines to show when there is no English track: the burned-in subtitles read by OCR, unless OCR found only a few captions (titles, name cards) and speech
+    /// recognition has three times as many lines (2026-12-03, A7JJrtF9JRw: 13 OCR captions against 2170 ASR lines left every face with no dialogue).</summary>
+    public static char BaseOf(List<Cue> cues) { int o = cues.Count(c => c.Id[0] == 'o'), a = cues.Count(c => c.Id[0] == 'a'); return o > 0 && o * 3 >= a ? 'o' : 'a'; }
     static int Num(string id) => int.TryParse(id[1..], out var n) ? n : -1;
 
     static JsonObject Json(string file) => JsonNode.Parse(File.ReadAllText(file)) as JsonObject ?? throw new ArgumentException(file + " is not a JSON object");
@@ -88,7 +90,8 @@ public static class Chunks
         var sources = new List<string>();
         if (cues.Any(c => c.Id[0] == 'o')) sources.Add("  - o: burned-in subtitles read by OCR (the words on screen: the right characters, but OCR can misread one, and on-screen titles or signs show up too)");
         if (cues.Any(c => c.Id[0] == 'a')) sources.Add("  - a: speech recognition (what was heard: it covers speech nobody wrote on screen, but it mishears names and can pick up music or noise)");
-        foreach (var t in tracks) sources.Add($"  - {t.Letter}: the uploader's {(t.Lang.StartsWith("en") ? "English" : t.Lang.StartsWith("zh") ? "Chinese" : t.Lang)} subtitles (written by people; a cue may sit a line early or late; English ones may use other names for the characters)");
+        foreach (var t in tracks) sources.Add(t.Lang == "en-ocr" ? $"  - {t.Letter}: English subtitles burned into the picture, read by OCR (words can run together; a line can repeat as it fades)"
+            : $"  - {t.Letter}: the uploader's {(t.Lang.StartsWith("en") ? "English" : t.Lang.StartsWith("zh") ? "Chinese" : t.Lang)} subtitles (written by people; a cue may sit a line early or late; English ones may use other names for the characters)");
         // the main face clusters on screen at sampled frames (faces.json from the export): one `f` entry per sampled moment among the cues (owner: face hints)
         var faces = FacesAt(dir);
         var facesText = faces.Count == 0 ? "" : "Lines like `f 570.0 faces 3` say which faces were on screen at that moment: face recognition on frames sampled about every 4 s; a number is one person all through the drama, not yet tied to a name. The person speaking is often on screen but not always (the camera may show the listener). Use the faces to tell people apart and keep each person's lines together: a face that is on screen whenever someone is named or answered is probably that person, and a different face on screen at a change of speaker supports that change.\n";
@@ -265,7 +268,7 @@ public static class Chunks
         var sources = new List<string>();
         if (cues.Any(c => c.Id[0] == 'o')) sources.Add("  - o: burned-in subtitles read by OCR");
         if (cues.Any(c => c.Id[0] == 'a')) sources.Add("  - a: speech recognition (can mishear names)");
-        foreach (var t in tracks) sources.Add($"  - {t.Letter}: the uploader's {(t.Lang.StartsWith("en") ? "English" : t.Lang)} subtitles");
+        foreach (var t in tracks) sources.Add(t.Lang == "en-ocr" ? $"  - {t.Letter}: English subtitles on screen, read by OCR" : $"  - {t.Letter}: the uploader's {(t.Lang.StartsWith("en") ? "English" : t.Lang)} subtitles");
         foreach (var face in ask)
         {
             var at = faces.Where(f => f.Clusters.Contains(face)).Select(f => f.T).ToList();
@@ -323,7 +326,7 @@ public static class Chunks
         var en = tracks.FirstOrDefault(t => t.Lang.StartsWith("en"));
         char letter = en.File != null ? en.Letter : BaseOf(cues);
         var lines = cues.Where(c => c.Id[0] == letter).OrderBy(c => c.Start).ToList();
-        var language = en.File != null ? "the uploader's English subtitles" : letter == 'o' ? "the Chinese subtitles on screen" : "Chinese speech recognition, which can mishear names";
+        var language = en.File != null ? (en.Lang == "en-ocr" ? "the English subtitles on screen (read by OCR: words can run together)" : "the uploader's English subtitles") : letter == 'o' ? "the Chinese subtitles on screen" : "Chinese speech recognition, which can mishear names";
         var seen = faces.SelectMany(f => f.Clusters).GroupBy(c => c).OrderByDescending(g => g.Count()).ThenBy(g => g.Key).Select(g => (Face: g.Key, N: g.Count())).ToList();
         var pf = PromptFile.Load("faces");
         var outDir = Path.Combine(dir, "faces"); Directory.CreateDirectory(outDir);
@@ -389,10 +392,23 @@ public static class Chunks
             var c = (string?)f["c"] ?? "?"; if (c != "?" && !names.ContainsKey(c)) { notes.Add($"face {face}: \"{c}\" is not in the roster: \"?\""); c = "?"; }
             var sure = (string?)f["sure"] is "high" ? "high" : "low";
             var times = (f["times"] as JsonArray)?.Select(x => (string?)x ?? "").Where(x => x.Length > 0).ToList() ?? [];
-            pairs.Add(new JsonObject { ["face"] = face, ["c"] = c, ["sure"] = sure, ["seen"] = seen[face], ["times"] = new JsonArray(times.Select(x => (JsonNode?)JsonValue.Create(x)).ToArray()) });
+            var pair = new JsonObject { ["face"] = face, ["c"] = c, ["sure"] = sure, ["seen"] = seen[face], ["times"] = new JsonArray(times.Select(x => (JsonNode?)JsonValue.Create(x)).ToArray()) };
+            // faces-3 (owner 2026-12-03: "every once in a while they have the same person or even twins play in a drama ... the one exceptional case where we would assign two people to
+            // the same face"): `also` is a second character this face plays, when the story shows it
+            if ((string?)f["also"] is { Length: > 0 } also && also != "?")
+            {
+                if (c == "?" || also == c) notes.Add($"face {face}: also \"{also}\" without a first character of its own: dropped");
+                else if (!names.ContainsKey(also)) notes.Add($"face {face}: also \"{also}\" is not in the roster: dropped");
+                else pair["also"] = also;
+            }
+            pairs.Add(pair);
             sb.AppendLine($"face {face,-3} -> {c,-3} {(names.TryGetValue(c, out var nm) ? nm : "not in the roster"),-28} ({sure}, seen {seen[face]}x) {string.Join(", ", times)}");
         }
         foreach (var kv in seen.Where(kv => !done.Contains(kv.Key)).OrderByDescending(kv => kv.Value)) { notes.Add($"face {kv.Key} ({kv.Value}x): not paired"); }
+        // a second character that another face already is: that face is them, so the `also` goes
+        foreach (var p in pairs.OfType<JsonObject>().Where(p => p["also"] != null).ToList())
+            if (pairs.OfType<JsonObject>().Any(o => o != p && (string)o["c"]! == (string)p["also"]!)) { notes.Add($"face {p["face"]}: also {p["also"]}, who is another face: dropped"); p.Remove("also"); }
+            else sb.AppendLine($"face {p["face"]} also plays {p["also"]} {names[(string)p["also"]!]}");
         // 0.13.142 (owner 2026-12-03: "The describe step should assume that different groups are in fact different people"): one face group per character. When the model gives
         // a character two or more groups, the group seen most keeps the name and the others become "?" (2026-12-03, NQ6Wav17WsI: faces 19 and 18 were other people, r50 0.35 and 0.05).
         foreach (var dup in pairs.OfType<JsonObject>().Where(p => (string)p["c"]! != "?").GroupBy(p => (string)p["c"]!).Where(g => g.Count() > 1))

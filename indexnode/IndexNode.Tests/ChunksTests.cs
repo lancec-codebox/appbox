@@ -83,6 +83,21 @@ public class ChunksTests
     }
 
     [Fact]
+    public void A_face_can_play_a_second_character_and_a_few_OCR_captions_do_not_replace_speech_recognition()
+    {
+        var d = Folder();
+        var r = Chunks.FacesCheck(d, """{"faces":[{"face":3,"c":"c1","also":"c2","sure":"high"},{"face":7,"c":"?","also":"c1"}]}""");
+        var f = ((JsonArray)r.Checked["faces"]!).OfType<JsonObject>().ToList();
+        Assert.Equal("c2", (string?)f[0]["also"]); Assert.Null(f[1]["also"]);   // face 7 has no first character: no also
+        r = Chunks.FacesCheck(d, """{"faces":[{"face":3,"c":"c1","also":"c2"},{"face":7,"c":"c2"}]}""");
+        Assert.Null(((JsonArray)r.Checked["faces"]!)[0]!["also"]);   // c2 is face 7: face 3 does not also play them
+        static Chunks.Cue C(string id) => new(id, 0, 1, "x");
+        Assert.Equal('a', Chunks.BaseOf([.. Enumerable.Repeat(C("o1"), 13), .. Enumerable.Repeat(C("a1"), 2170)]));
+        Assert.Equal('o', Chunks.BaseOf([.. Enumerable.Repeat(C("o1"), 4211), .. Enumerable.Repeat(C("a1"), 2722)]));
+        Assert.Equal('o', Chunks.BaseOf([C("o1")])); Assert.Equal('a', Chunks.BaseOf([]));
+    }
+
+    [Fact]
     public void The_story_prompt_has_the_whole_drama_in_one_language_with_who_is_on_screen_and_its_reply_is_checked()
     {
         var d = Folder();
