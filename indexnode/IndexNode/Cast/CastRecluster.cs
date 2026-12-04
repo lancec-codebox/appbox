@@ -86,12 +86,15 @@ public static class CastRecluster
     static double Median(List<double> v) { v.Sort(); return v.Count == 0 ? 0 : v.Count % 2 == 1 ? v[v.Count / 2] : (v[v.Count / 2 - 1] + v[v.Count / 2]) / 2; }
 
     /// <summary>Reads cast/faces.json, faces.f16 and clusters.json of a drama (the store's cast.zip, through the stage-zip wrapper) and analyses them.</summary>
+    /// <summary>--dump: where to save the stored cast/faces.json and cast/faces.f16 as read (&lt;id&gt;.faces.json, &lt;id&gt;.faces.f16), for offline study.</summary>
+    public static string? DumpDir;
     public static async Task<Result> RunDramaAsync(IJobSource src, Options o, CancellationToken ct)
     {
         var id = src.JobId;
         var fj = await src.ReadAsync("cast/faces.json", ct) ?? throw new InvalidOperationException($"{id}: no cast/faces.json (cast has not run)");
         var f16 = await src.ReadAsync("cast/faces.f16", ct); var cj = await src.ReadAsync("cast/clusters.json", ct) ?? throw new InvalidOperationException($"{id}: no cast/clusters.json");
         var doc = StoredJson.Object(fj, $"{id}/cast/faces.json"); StoredJson.Object(cj, $"{id}/cast/clusters.json");
+        if (DumpDir != null) { File.WriteAllBytes(Path.Combine(DumpDir, id + ".faces.json"), fj); if (f16 != null) File.WriteAllBytes(Path.Combine(DumpDir, id + ".faces.f16"), f16); }
         var faces = CastCandidates.LoadFaces(doc, f16, null, 360, $"{id}/cast/faces.f16");
         return Analyze(id, ModelOf(doc), doc["threshold"]?.GetValue<double>() ?? CastLogic.BuffaloS.Threshold, faces, o);
     }
@@ -124,12 +127,13 @@ public static class CastRecluster
 
     public static async Task<int> RunAsync(Args a)
     {
-        const string use = "cast recluster <id>|--ids <file> [--merge-at D] [--split [--split-sim S] [--split-min N]] [--threshold T] [--min-faces N] [--local <root>] [--out-local <dir>] [--prefix index/]";
+        const string use = "cast recluster <id>|--ids <file> [--merge-at D] [--split [--split-sim S] [--split-min N]] [--threshold T] [--min-faces N] [--local <root>] [--out-local <dir> [--dump]] [--prefix index/]";
         var ids = new List<string>(); if (a.Get("ids") is { } f) ids.AddRange(File.ReadAllLines(f).Select(l => l.Trim()).Where(l => l.Length > 0 && !l.StartsWith('#')));
         ids.AddRange(a.Positional.Skip(1)); if (ids.Count == 0) throw new ArgumentException(use);
         double? D(string k) => a.Get(k) is { } v ? double.Parse(v, System.Globalization.CultureInfo.InvariantCulture) : null;
         var def = new Options(); var o = new Options(D("threshold"), D("merge-at"), a.Get("min-faces") is { } mf ? int.Parse(mf) : def.MinFaces, a.Has("split"), D("split-sim") ?? def.SplitSim, a.Get("split-min") is { } sm ? int.Parse(sm) : def.SplitMin);
         var outDir = a.Get("out-local"); if (outDir != null) Directory.CreateDirectory(outDir);
+        if (a.Has("dump")) DumpDir = outDir ?? throw new ArgumentException("--dump needs --out-local <dir>");
         IStore? store = null; Paths? paths = null;
         if (a.Get("local") == null)
         {

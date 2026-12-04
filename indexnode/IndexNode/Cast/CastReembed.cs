@@ -224,7 +224,8 @@ public static class CastReembed
                 var dir = Path.Combine(outRoot, id); Directory.CreateDirectory(dir);
                 int nCrops = a.Get("dump-crops") is { } dc ? int.Parse(dc) : 0; HashSet<int>? want = null; Action<int, Rgb>? onCrop = null;
                 if (nCrops > 0) { var nf = ((StoredJson.Object(await FrameChunks.ReadAsync(store, paths.Video(id, "cast/faces.json"), ct) ?? [], $"{id}/cast/faces.json")["faces"] as JsonArray)?.Count) ?? 0; want = SpreadIndices(nf, nCrops); var cd = Path.Combine(dir, "crops"); Directory.CreateDirectory(cd); onCrop = (i, im) => File.WriteAllBytes(Path.Combine(cd, $"{i:D6}.npy"), Npy(im)); }
-                var results = await RunManyAsync(store, paths, id, runs, decode, threads, ct, want, onCrop, a.Get("max-faces-per-group") is { } mg ? int.Parse(mg) : 0);
+                List<int>? only = a.Get("only-faces") is { } of ? File.ReadAllText(Path.Combine(of, id + ".txt")).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Select(int.Parse).ToList() : null;   // --only-faces <dir>: <dir>/<id>.txt lists the face indices to embed (the two-tier grouping test embeds only the weak joins)
+                var results = await RunManyAsync(store, paths, id, runs, decode, threads, ct, want, onCrop, a.Get("max-faces-per-group") is { } mg ? int.Parse(mg) : 0, only);
                 if (await FrameChunks.ReadAsync(store, paths.Video(id, "cast/faces.json"), ct) is { } sfj) await File.WriteAllBytesAsync(Path.Combine(dir, "cast-faces.json"), sfj, ct);   // 0.13.142: the stored face list beside the vectors (same order; each face's group), for a group-level comparison
                 foreach (var r in results)
                 {
