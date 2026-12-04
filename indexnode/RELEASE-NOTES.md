@@ -1,3 +1,13 @@
+## 0.13.143
+
+Describe (the entry pipeline; nothing here changes processing, the check server or the downloaders):
+- **On-screen English subtitles are used** (owner 2026-12-03, A7JJrtF9JRw: "I saw quite a few on-screen dialogue examples"): `describe export` takes `ocr/subs.en.vtt` as an English track (`subs.en-ocr`) when the uploader gave none; before, only `ocr/subs.zh.vtt` was read and an upload with English burned-in subtitles reached the steps with no dialogue. The faces step also stops taking a few OCR captions over speech recognition (OCR only when it has at least a third as many lines).
+- **Titles**: summary-5, no character names and the hook the way short-drama titles tell it ("Reborn, I Ditch the Scumbag and Marry the Playboy Prince"); no family or clan names either ("the Gu Heir").
+- **Cast**: cast-2, a drama may have one lead only (no male lead when the story has no romantic pair); cast-3, each line describes the character as the story first shows them (no later marriage, betrayal, reveal or death); cast-4, `actorEn`, the actor's name in Latin letters (the uploader's spelling, else pinyin), carried into the entry and the site.
+- **Faces**: faces-3, one face may also play a second character (`also`), only for twins or one actor in two roles that the story shows.
+- `describe ingest --portraits` also writes the faces no cast member has, seen at least 15 times ("Other appearances").
+- Android page 0.1.11.3: a Copy link button beside each video link (search results, an actor's dramas, AI-review cards).
+
 ## 0.13.142
 
 - **A drama's own face units are linked by the cross-drama rule** (owner 2026-12-03: "the same logic as in actor stage, but just applied on a per-drama level"): the actors stage now also compares a drama's own units with each other, centres 0.75 or more alike link directly, 0.70 to under 0.75 go to the r50 tiebreak at the usual cut, under 0.70 never. They are ordinary links (`self-direct`, `self-tiebreak`), so the index build makes such units one actor. **No version bump** (owner: "we won't bump the version. We don't want to invalidate any of the data"): only uploads the stage runs from now on get them; no existing actor id changes. On NQ6Wav17WsI and 8FIX2oCdyEY no two own units reach 0.70 (highest 0.53 and 0.45).
