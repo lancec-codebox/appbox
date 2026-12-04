@@ -89,8 +89,11 @@ public static class Cast
             var actor = ((string?)x["actor"])?.Trim();
             if (actor is { Length: > 0 } && !words.Contains(Entry.Fold(actor).ToLowerInvariant())) { notes.Add($"{id}: actor \"{actor}\" is not in the uploader's description, credits or comments: dropped"); actor = null; }
             if (actor is { Length: 0 }) actor = null;
+            // cast-4: the name in Latin letters beside it; only with an actor, and only Latin letters (a Chinese name here is no romanization)
+            var actorEn = actor == null ? null : ((string?)x["actorEn"])?.Trim() is { Length: > 0 } ae && ae.All(ch => ch < 0x2E80) ? ae : null;
+            if (actor != null && actorEn == null) notes.Add($"{id}: actor \"{actor}\" has no name in Latin letters");
             var p = pres[id];
-            cast.Add(new JsonObject { ["c"] = id, ["zh"] = (string?)chars[id]["zh"], ["en"] = (string?)chars[id]["en"], ["role"] = role, ["villain"] = villain, ["actor"] = actor, ["who"] = ((string?)x["who"] ?? "").Trim(),
+            cast.Add(new JsonObject { ["c"] = id, ["zh"] = (string?)chars[id]["zh"], ["en"] = (string?)chars[id]["en"], ["role"] = role, ["villain"] = villain, ["actor"] = actor, ["actorEn"] = actorEn, ["who"] = ((string?)x["who"] ?? "").Trim(),
                 ["faces"] = new JsonArray(p.Faces.Select(f => (JsonNode?)f).ToArray()), ["screen"] = p.Screen });
         }
         foreach (var id in chars.Keys.Where(k => !seen.Contains(k))) notes.Add($"{id} {chars[id]["en"]}: no role given");

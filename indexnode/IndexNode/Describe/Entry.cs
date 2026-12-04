@@ -324,7 +324,7 @@ public static class Entry
             var fs = ((JsonArray?)c["faces"] ?? []).Select(f => (int)f!).ToList();
             castOut.Add(new JsonObject
             {
-                ["role"] = (string?)c["role"], ["villain"] = (bool?)c["villain"] ?? false, ["actor"] = (string?)c["actor"], ["who"] = (string?)c["who"],
+                ["role"] = (string?)c["role"], ["villain"] = (bool?)c["villain"] ?? false, ["actor"] = (string?)c["actor"], ["actorEn"] = (string?)c["actorEn"], ["who"] = (string?)c["who"],
                 ["character"] = new JsonObject { ["en"] = (string?)ch["en"], ["zh"] = (string?)ch["zh"], ["alt"] = ((JsonArray?)ch["alt"] ?? []).DeepClone() },
                 ["cluster"] = fs.Count > 0 ? fs[0] : null, ["faces"] = new JsonArray(fs.Select(f => (JsonNode?)f).ToArray()),
             });

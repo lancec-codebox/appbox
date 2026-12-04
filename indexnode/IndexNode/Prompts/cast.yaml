@@ -3,11 +3,12 @@
 # name each character, how many claims mention them); the model replies with the JSON only; `indexnode describe cast-check` checks it.
 # The C# fills the {placeholders}; there is no other copy of this text.
 # Prompt version history (newest first):
+#   cast-4 (2026-12-03): `actorEn`, the actor's name in Latin letters (owner: "'played by' should give their romanized name not just their name in Chinese").
 #   cast-3 (2026-12-03): `who` as the story first shows the character, no later turns (owner on A7JJrtF9JRw: Tuoba Xin was "Xiao Pingnan's wife"; they marry at 1:55 of 2:26, "that seems like something that happens at the end").
 #   cast-2 (2026-12-03): a drama may have one lead only (owner on A7JJrtF9JRw: "there really isn't a male lead"; cast-1 made her childhood companion the male lead).
 #   cast-1 (2026-12-02): first version (owner: "there is also roles assignment (i.e. M/L lead, villain (sometimes called second FL/ML), main cast)"). Roles were left out of the roster on purpose
 #     (owner: "I don't think we need to ascribe roles in roster"): a roster-4 run made the novel's male lead the drama's male lead.
-version: cast-3
+version: cast-4
 
 intro: |
   You write the cast list of ONE short drama (a Chinese web drama uploaded to YouTube as one long video) for its catalogue entry. Work only from what is in this message. When you name someone, use the FULL name as the character list writes it (Han Yichen, Fu Lingsheng), never the surname alone, and use he, she or they where English naturally would (not "Han Yichen says Han Yichen") ("Han", "Fu"), which reads oddly in English and is ambiguous when relatives share it; a title and surname (Mr. Fu) only for a character the list itself calls that way.
@@ -35,10 +36,11 @@ rules: |
   For EVERY character above:
   - `role`: exactly one of "female lead", "male lead", "second female lead", "second male lead", "main", "supporting", "minor". The leads are the pair THIS drama's story is built around (whom the story follows and who ends up together), not whoever a novel inside the story calls its lead. A drama can have a female lead and no male lead (or the other way round): when the story has no romantic pair at its centre, give no one the other lead role rather than the nearest man or woman (a childhood friend, an ally or a suitor the story never pairs with the lead is "main" or "supporting"). Second leads are the leads' rivals in love or the other couple. "main": others whose own actions drive the story; "supporting": recurring; "minor": a scene or two. Use the presence numbers as a guide, the story as the judge.
   - `villain`: true when the character works against the leads as an antagonist (a second lead can be a villain), else false.
-  - `actor`: the actor's name only when the uploader's description, the credits or the comments give it for this role (lines like "FL：..." or "ML：..." name the actors of the female and male lead), written as given; else null. Never guess an actor.
+  - `actor`: the actor's name only when the uploader's description, the credits or the comments give it for this role (lines like "FL：..." or "ML：..." name the actors of the female and male lead), written as given; else null. Never guess an actor.
+  - `actorEn`: that actor's name in Latin letters: the uploader's own English spelling when the description, credits or comments give one ("Lin Junyi/林君怡"), else pinyin with the family name first and the given name as one word (白皓 "Bai Hao", 林君怡 "Lin Junyi"); null when `actor` is null.
   - `who`: ONE short English line: who the character is to the leads and why it matters in the story, as the story first shows them: a relationship or a role that only comes later (a marriage, an engagement, a betrayal, a reveal of who they really are, a death, a new title) stays out, and so does the ending. Not "Xiao Pingnan's wife" for a princess who marries him late in the story: "the Tuoba chieftain's daughter, who befriends Xiao Wangshu".
 
 answer: |
   ## Your reply
   Reply with ONE JSON object of exactly this shape and nothing else: no code fence, no words before or after it.
-  {"cast": [{"c": "c1", "role": "female lead", "villain": false, "actor": null, "who": "..."}]}
+  {"cast": [{"c": "c1", "role": "female lead", "villain": false, "actor": null, "actorEn": null, "who": "..."}]}
