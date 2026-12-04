@@ -6,6 +6,8 @@ namespace IndexNode;
 /// <summary>`publish`, `describe` and `medusa-setup`.</summary>
 public static class SiteCommands
 {
+    /// <summary>A face no cast member has goes to "Other appearances" when seen at least this many times (samples every ~4 s: about a minute on screen).</summary>
+    public const int OtherMinSamples = 15;
     public static async Task<int> PublishAsync(Args a)
     {
         var outDir = a.Get("out") ?? Publish.DefaultOut(); Directory.CreateDirectory(outDir);
@@ -331,6 +333,10 @@ public static class SiteCommands
                 foreach (var l in JsonNode.Parse((string)sp.Row["entryCast"]!)!.AsArray().OfType<JsonObject>())
                     foreach (var fc in (l["faces"] as JsonArray)?.Select(x => (int?)x) ?? [])
                         if (fc is { } c && !File.Exists(Path.Combine(pdir2, $"{c}.jpg")) && await src.ReadAsync($"cast/portrait_{c}.jpg", ct) is { } pb) File.WriteAllBytes(Path.Combine(pdir2, $"{c}.jpg"), pb);
+                // the faces no cast member has, seen at least OtherMinSamples times (about a minute on screen): "Other appearances" (owner 2026-12-03: "face shots for other characters
+                // that aren't named ... It would need to have over a certain number of occurrences")
+                foreach (var g in Chunks.FacesAt(exportDir).SelectMany(f => f.Clusters).GroupBy(c => c).Where(g => g.Count() >= OtherMinSamples))
+                    if (!File.Exists(Path.Combine(pdir2, $"{g.Key}.jpg")) && await src.ReadAsync($"cast/portrait_{g.Key}.jpg", ct) is { } ob) File.WriteAllBytes(Path.Combine(pdir2, $"{g.Key}.jpg"), ob);
                 Console.WriteLine($"describe ingest: portraits in {pdir2}: {Directory.GetFiles(pdir2, "*.jpg").Length}");
             }
             Console.WriteLine($"describe ingest: {id}: the upload row gets {sp.Row.Count} entry properties:");
