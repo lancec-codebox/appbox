@@ -325,6 +325,14 @@ public static class SiteCommands
         {
             var (sp, why) = Entry.FromSteps(exportDir, id, Protocol.NowUtc());
             if (sp == null) { Console.WriteLine($"describe ingest: {id}: not written:"); foreach (var w in why) Console.WriteLine("  - " + w); return 1; }
+            if (a.Get("portraits") is { } pdir2)   // 0.13.142: the cast stage's portrait of each cast member's faces, to look at (read-only; written only to that folder as <face>.jpg)
+            {
+                Directory.CreateDirectory(pdir2);
+                foreach (var l in JsonNode.Parse((string)sp.Row["entryCast"]!)!.AsArray().OfType<JsonObject>())
+                    foreach (var fc in (l["faces"] as JsonArray)?.Select(x => (int?)x) ?? [])
+                        if (fc is { } c && !File.Exists(Path.Combine(pdir2, $"{c}.jpg")) && await src.ReadAsync($"cast/portrait_{c}.jpg", ct) is { } pb) File.WriteAllBytes(Path.Combine(pdir2, $"{c}.jpg"), pb);
+                Console.WriteLine($"describe ingest: portraits in {pdir2}: {Directory.GetFiles(pdir2, "*.jpg").Length}");
+            }
             Console.WriteLine($"describe ingest: {id}: the upload row gets {sp.Row.Count} entry properties:");
             foreach (var (k, v) in sp.Row) { var t = v?.ToString() ?? ""; Console.WriteLine($"  {k,-17} {(t.Length > 110 ? t[..110] + $"... ({t.Length} characters)" : t)}"); }
             foreach (var (name, bytes) in sp.Blobs) Console.WriteLine($"  blob videos/{id}/{name} ({bytes.Length:N0} bytes)");
