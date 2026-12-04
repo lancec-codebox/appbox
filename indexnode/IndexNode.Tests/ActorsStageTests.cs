@@ -8,6 +8,22 @@ namespace IndexNode.Tests;
 public class ActorsStageTests
 {
     static readonly Paths P = new("index/");
+    static float[] At(double cos) => [(float)cos, (float)Math.Sqrt(1 - cos * cos), 0f];   // a unit vector at that cosine to [1, 0, 0]
+
+    [Fact]
+    public void A_dramas_own_units_link_by_the_cross_drama_rule()
+    {   // 0.13.142 (owner 2026-12-03): 0.75 or more link directly; 0.70 to 0.75 go to the r50 tiebreak (cut 0.64); under 0.70 are not listed
+        UnitRec U(string k, double cos) => new() { Key = k, Vec = [At(cos)] };
+        var units = new List<UnitRec> { U("x#0", 1.0), U("x#1", 0.80), U("x#2", 0.72), U("x#3", 0.72), new() { Key = "x#4", Vec = [[0f, 0f, 1f]] } };
+        var r50 = new Dictionary<string, float[]> { ["x#0"] = At(1.0), ["x#2"] = At(0.70), ["x#3"] = At(0.30) };   // x#1 has no r50 vector
+        var links = ActorsStage.SelfLinks(units, r50, 0.64).ToDictionary(l => ((string)l["unit"]!, (string)l["other"]!));
+        Assert.Equal(("self-direct", true), ((string)links[("x#0", "x#1")]["method"]!, (bool)links[("x#0", "x#1")]["linked"]!));
+        Assert.Equal(("self-tiebreak", true), ((string)links[("x#0", "x#2")]["method"]!, (bool)links[("x#0", "x#2")]["linked"]!));      // r50 0.70 >= 0.64
+        Assert.False((bool)links[("x#0", "x#3")]["linked"]!);                                                                           // r50 0.30
+        Assert.True((bool?)links[("x#1", "x#2")]["pending"] == true || (double)links[("x#1", "x#2")]["cos"]! >= 0.75);                    // no r50 for x#1: pending when in the band
+        Assert.DoesNotContain(links.Keys, k => k.Item1 == "x#4" || k.Item2 == "x#4");                                                      // far from everyone
+    }
+
     static ActorsStage Stage(bool dry = false) => new(new FakeStore(), null, 0.64, dry) { MakeR50 = () => new ColourEmbedder(), Decode = Imaging.DecodeJpeg };
     static ActorsStage StageOn(FakeStore fs) => new(fs, null, 0.64) { MakeR50 = () => new ColourEmbedder(), Decode = Imaging.DecodeJpeg };
 

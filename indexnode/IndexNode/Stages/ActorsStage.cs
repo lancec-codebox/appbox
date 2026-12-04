@@ -273,6 +273,7 @@ public sealed class ActorsStage(IStore store, ActorsBuild.Probe? probe = null, d
                 links.Add(lk);
                 if (ok) nLinks++;
             }
+        foreach (var sl in SelfLinks(mine, own50, tiebreakCut)) { links.Add(sl); if ((bool?)sl["linked"] == true) nLinks++; }   // 0.13.142: this upload's own units against each other, by the same rule
         var doc = new UnitDoc { Id = id, Prod = prod, Kind = kind, At = now, Manual = manual, Dim = dim, FacesUsed = me.FacesUsed, ChildUnits = me.ChildUnits, Gen = UnitDoc.CurrentGen, Grp = grp, Units = mine, Links = links };
         if (!await io.PutAsync(uf, doc.ToBytes(), ex?.ETag, ex == null, manual, ct)) throw new IOException($"{uf} changed while this run wrote it (two writers for one upload?)");
         Remember(io, uf, doc);
@@ -286,6 +287,26 @@ public sealed class ActorsStage(IStore store, ActorsBuild.Probe? probe = null, d
     }
 
     sealed record Own(Built Me, Dictionary<string, float[]> R50, bool Reused, int R50New);
+
+    /// <summary>0.13.142 (owner 2026-12-03: "the same logic as in actor stage, but just applied on a per-drama level"; no version bump, so only uploads the stage runs from now on get these):
+    /// every two units of ONE upload by the cross-drama rule: centres 0.75 or more alike link ("self-direct"); 0.70 to under 0.75 link when their r50 vectors reach the tiebreak cut
+    /// ("self-tiebreak"); under 0.70 they are not listed. A link is a pair like any other, so the index build makes the two units one actor. Pure: no store access.</summary>
+    public static List<JsonObject> SelfLinks(IReadOnlyList<UnitRec> units, IReadOnlyDictionary<string, float[]> r50, double tiebreakCut)
+    {
+        var res = new List<JsonObject>();
+        for (int i = 0; i < units.Count; i++)
+            for (int j = i + 1; j < units.Count; j++)
+            {
+                var a = units[i]; var b = units[j]; if (a.Vec.Length == 0 || b.Vec.Length == 0) continue;
+                double c = CastLogic.Cosine(a.Vec[0], b.Vec[0]); if (c < ActorsBuild.BandLow) continue;
+                bool direct = c >= ActorsBuild.DirectCut; double? rv = null; bool ok = direct, pending = false;
+                if (!direct) { if (r50.TryGetValue(a.Key, out var ra) && r50.TryGetValue(b.Key, out var rb)) { rv = CastLogic.Cosine(ra, rb); ok = rv >= tiebreakCut; } else pending = true; }
+                var lk = new JsonObject { ["unit"] = a.Key, ["other"] = b.Key, ["cos"] = Math.Round(c, 4), ["method"] = direct ? "self-direct" : "self-tiebreak", ["r50"] = rv == null ? null : Math.Round(rv.Value, 4), ["linked"] = ok };
+                if (pending) lk["pending"] = true;
+                res.Add(lk);
+            }
+        return res;
+    }
 
     /// <summary>0.13.32: this upload's repaired cast state. A units file of the current generation for the same grouping record, with an r50 vector for every unit in r50/&lt;id&gt;.bin, is used as it is: no cast.zip, no frames.zip.
     /// Otherwise the units are built from the stored faces (no mbf vector recomputed) and the r50 vector of EVERY unit (non-child: child units are left out of the units already) is computed from this upload's own zips, each read once, and written to r50/&lt;id&gt;.bin.</summary>
