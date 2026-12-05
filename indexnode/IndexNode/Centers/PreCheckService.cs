@@ -542,6 +542,8 @@ public static class ServeCommand
         _ = server.RefreshLoopAsync(TimeSpan.FromMinutes(5), cts.Token);
         if (a.Has("warm"))   // 0.13.31: every frames file into the local cache once (paced at 80% of the per-minute cap); from then on a search reads nothing from the store
             _ = Task.Run(async () => { var w = Stopwatch.StartNew(); var r = await PreCheckServer.WarmFramesAsync(store, await server.IndexAsync(cts.Token), new OpPacer(() => StoreMeter.Current.Total, () => StoreMeter.Current.Limits.MaxPerMin), Console.WriteLine, cts.Token); Console.WriteLine($"serve: warm done in {w.Elapsed.TotalMinutes:0.0} min: {r.Fetched} fetched, {r.Cached} already cached, {r.Failed} failed"); });
+        if (server.Look is { People: true } look)   // 0.13.149: the people lookup's index and models load now, in the background, not under the first actor search (42 s on the service, 2026-12-05); a fault is logged and the first search loads them as before
+            _ = Task.Run(async () => { try { Console.WriteLine("serve: actor lookup warm: " + await look.WarmPeopleAsync(cts.Token)); } catch (OperationCanceledException) { } catch (Exception e) { Console.WriteLine($"serve: actor lookup not warmed ({e.GetType().Name}: {e.Message}); the first actor search loads it"); } });
         if (a.Has("download-service")) await DownloadServiceHost.StartAsync(server, store, paths, cfg, a, cts.Token);
         server.ReadyAfterSeconds = sw.Elapsed.TotalSeconds; server.Ready = true;
         Console.WriteLine($"serve: ready after {sw.Elapsed.TotalSeconds:0.0}s");

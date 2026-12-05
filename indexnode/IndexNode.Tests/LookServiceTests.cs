@@ -68,6 +68,32 @@ public class LookServiceTests
         finally { await app.StopAsync(); await app.DisposeAsync(); }
     }
 
+    sealed class NoFaces : IFaceDetector { public List<FaceDet> Detect(Rgb im) => []; public void Dispose() { } }
+    sealed class CountingEmbedder : IFaceEmbedder
+    {
+        public int Runs; public int Dim => 3;
+        public float[] Embed(Rgb a) { Interlocked.Increment(ref Runs); return [1, 0, 0]; }
+        public float[][] EmbedBatch(IReadOnlyList<Rgb> f) => f.Select(Embed).ToArray();
+        public void Dispose() { }
+    }
+
+    /// <summary>0.13.149: the warm-up loads the people index and runs w600k_r50 once, so the first actor search loads nothing; with the lookup off it does nothing.</summary>
+    [Fact]
+    public async Task The_people_warm_up_loads_the_index_and_runs_the_r50_model_once()
+    {
+        var s = new FakeStore();
+        await PeopleIndexTests.PutActorIndex(s, 1, ("u1aaaa", "e1", new[] { ("u1aaaa#0", 80, PeopleIndexTests.V(0)), ("u1aaaa#1", 60, PeopleIndexTests.V(1)) }));
+        await PeopleIndex.BuildAsync(new ActorsIO(s, P), default, null, null, 1);
+        var http = new HttpClient(); var tools = new Tools(http, new NodeConfig());
+        var cache = new SearchIndexCache(Path.Combine(Path.GetTempPath(), "look-" + Guid.NewGuid().ToString("N")[..8], "cache"), TimeSpan.FromMinutes(5));
+        var r50 = new CountingEmbedder();
+        var off = new LookServer(s, P, tools, http, cache, 2) { R50ForTests = r50, FaceModelsForTests = (new NoFaces(), new CountingEmbedder()) };
+        Assert.Contains("off", await off.WarmPeopleAsync(default)); Assert.Equal(0, r50.Runs); Assert.Null(off.Counters()["peopleIndex"]);
+        var look = new LookServer(s, P, tools, http, cache, 2) { People = true, R50ForTests = r50, FaceModelsForTests = (new NoFaces(), new CountingEmbedder()) };
+        var note = await look.WarmPeopleAsync(default);
+        Assert.Contains("people index v1 (1 uploads, 2 people)", note); Assert.Equal(1, r50.Runs); Assert.Equal(1, (int)look.Counters()["peopleIndex"]!);
+    }
+
     [Fact]
     public async Task Every_look_route_needs_a_token_and_answers_with_a_body()
     {

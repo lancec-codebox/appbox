@@ -1,3 +1,9 @@
+## 0.13.149
+
+The service loads the people lookup at start (owner, 2026-12-05: the first actor search after a start took 42 s on the service).
+- `serve` with the people lookup on (`--people-lookup` or `actors.people-lookup`) loads, in the background once the search index is warm, what the first actor search used to load while its caller waited: the people index, the face detector and the cast embedder, and w600k_r50 (downloaded when the box does not have it, then run once). The log says `serve: actor lookup warm: ...` with the times. Readiness does not wait for it; a search that arrives before it is done waits for the same loads, as before. A fault is logged and the first search loads them.
+- Nothing changes with the people lookup off.
+
 ## 0.13.148
 
 An identity's row holds the identity itself: its anchor faces (owner, 2026-12-05: without the face the entry "doesn't really map to anything").

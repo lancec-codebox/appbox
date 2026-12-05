@@ -149,6 +149,28 @@ public sealed class LookServer(IStore store, Paths paths, Tools tools, HttpClien
     }
     /// <summary>For tests: the r50 embedder (the real one is 166 MB).</summary>
     public IFaceEmbedder? R50ForTests { set => emb50 = value; }
+    /// <summary>For tests: the detector and the cast embedder (the real ones are downloaded).</summary>
+    public (IFaceDetector Det, IFaceEmbedder Emb) FaceModelsForTests { set { det = value.Det; emb = value.Emb; } }
+
+    /// <summary>0.13.149 (owner 2026-12-05: the first actor search after a start took 42 s on the service): everything the first actor search of the people lookup would otherwise load while its caller waits:
+    /// the people index, the detector and the cast embedder, and w600k_r50 (downloaded when the box does not have it, then run once on a blank face). `serve` starts it in the background once the search index
+    /// is warm; a search that arrives before it is done waits for the same loads, as before. Returns what it did; nothing with the people lookup off.</summary>
+    public async Task<string> WarmPeopleAsync(CancellationToken ct)
+    {
+        if (!People) return "the people lookup is off: nothing to load";
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var px = await PeopleAsync(ct); double indexS = sw.Elapsed.TotalSeconds;
+        await faceGate.WaitAsync(ct);
+        try { await FaceModelsAsync(ct); } finally { faceGate.Release(); }
+        var blank = new byte[112 * 112 * 3]; Array.Fill(blank, (byte)128);
+        await R50Async([new Rgb(blank, 112, 112)], ct);
+        return $"people index v{px.Version} ({px.Uploads.Count} uploads, {px.Count} people) in {indexS:0.0}s; face models and w600k_r50 loaded, all in {sw.Elapsed.TotalSeconds:0.0}s";
+    }
+    /// <summary>The detector and the cast embedder, loaded once (the caller holds faceGate).</summary>
+    async Task FaceModelsAsync(CancellationToken ct)
+    {
+        if (det == null || emb == null) { var (d, r) = await Models.EnsureBuffaloSAsync(http, ct); det = new Scrfd(d, Math.Max(1, threads)); emb = new ArcFace(r, Math.Max(1, threads)); }
+    }
     static string? PersonActor(PeopleIndex px, string upload, string unit) => px.Uploads.FirstOrDefault(u => u.Id == upload).People?.FirstOrDefault(p => p.Key == unit) is { } p ? PeopleIndex.Label(p.Who) : null;
     /// <summary>Every person of the index that has the identity: (upload, person key, faces, production).</summary>
     static List<(string Upload, string Unit, int N, string Prod)> Appearances(PeopleIndex px, int who) => px.Uploads.SelectMany(u => u.People.Where(p => p.Who == who).Select(p => (u.Id, p.Key, p.N, u.Prod))).ToList();
@@ -196,10 +218,10 @@ public sealed class LookServer(IStore store, Paths paths, Tools tools, HttpClien
         await faceGate.WaitAsync(ct);
         try
         {
-            if (det == null || emb == null) { var (d, r) = await Models.EnsureBuffaloSAsync(http, ct); det = new Scrfd(d, Math.Max(1, threads)); emb = new ArcFace(r, Math.Max(1, threads)); }
-            var dets = det.Detect(im).Where(x => x.Score >= MinFaceScore).OrderByDescending(x => x.W * x.H).Take(MaxFaces).ToList();
+            await FaceModelsAsync(ct);
+            var dets = det!.Detect(im).Where(x => x.Score >= MinFaceScore).OrderByDescending(x => x.W * x.H).Take(MaxFaces).ToList();
             if (dets.Count == 0) return [];
-            var aligned = dets.Select(x => Imaging.AlignFace(im, x.Kps)).ToList(); var vecs = emb.EmbedBatch(aligned);
+            var aligned = dets.Select(x => Imaging.AlignFace(im, x.Kps)).ToList(); var vecs = emb!.EmbedBatch(aligned);
             foreach (var v in vecs) FaceMath.L2(v);
             return dets.Select((x, i) => (x, vecs[i], aligned[i])).ToList();
         }
