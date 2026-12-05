@@ -140,9 +140,9 @@ public sealed class PeopleIndex
         var hb = B(new JsonObject { ["version"] = ver, ["dim"] = dim, ["source"] = src.Version, ["uploads"] = ups.Count, ["people"] = nPeople, ["identities"] = live, ["identitiesMulti"] = multi, ["anchors"] = nAnch, ["same"] = s.Same, ["mergeCentres"] = s.MergeCentres, ["builtAt"] = Protocol.NowUtc() });
         if (!await io.PutAsync(HeadFile(paths), hb, headEtag, headEtag == null, false, ct)) throw new IOException("people/head.json moved while this build ran (another build won); nothing is lost, run again");
         for (int o2 = ver - keep; o2 >= 1; o2--) { var names = (await io.ListAsync(VersionDir(paths, o2), ct)).Select(e => e.Name).ToList(); if (names.Count == 0) break; foreach (var n in names) await io.DeleteAsync(n, ct); }
-        // 0.13.146: every identity has a row in the media table (after head.json moved: the index is the source). Only the identities made or merged in this build; a table fault is logged and never fails the build (`actors people --rows` rewrites them all).
+        // 0.13.146: every identity has a row in the media table (after head.json moved: the index is the source). Only the identities made, merged or given an anchor in this build; a table fault is logged and never fails the build (`actors people --rows` rewrites them all).
         if (io.Writes && MediaTables.For(io.Store) is { } table)
-            try { var rows = PeopleRows.Rows(rowsBefore, PeopleRows.State(reg)); int reqs = await PeopleRows.WriteAsync(table, rows, ct); rep = rep with { Note = rep.Note + $"; {rows.Count} identity rows written ({reqs} table requests)" }; }
+            try { var rows = PeopleRows.Rows(rowsBefore, reg); int reqs = await PeopleRows.WriteAsync(table, rows, ct); rep = rep with { Note = rep.Note + $"; {rows.Count} identity rows written ({reqs} table requests)" }; }
             catch (OperationCanceledException) { throw; }
             catch (Exception e) { Log.Info($"people-index: the identity rows were not written ({e.Message}); 'indexnode actors people --rows' rewrites them"); }
         return rep;
@@ -154,19 +154,39 @@ public sealed class PeopleIndex
 /// digits, e.g. P004612). The row is where an identity's display name and name votes live (written by other steps; nothing here touches them: every write is an Insert Or Merge).
 /// 0.13.147 (owner, 2026-12-05): this step writes one property, `mergedInto`: the live identity this one was merged into (empty when live). No counts: they change with every build, the
 /// index has them, and nothing uses them from the table ("leave it out for now until we find a use for it"). So a row is written when its identity is made and when it merges, never otherwise.
+/// 0.13.148 (owner, 2026-12-05: without the face the entry "doesn't really map to anything"): the row also carries the identity itself, its anchor faces. `anchors`: the anchor vectors
+/// (w600k_r50, length 1), each as float16 little-endian, one after the other, in base64 (one anchor of 512 numbers is 1,024 bytes; at most three). `anchorKeys`: the person each anchor
+/// came from (`<upload id>#<unit>`, comma-separated, same order). `anchorFormat` says how to read `anchors`. A row is written again when an anchor is added.
 /// The partition is the old actors' own ("actor": a row there is an actor under the id the service answers with); the two kinds are told apart by the key (A... the old index's actors, P... identities). The old rows are not touched.
 /// </summary>
 public static class PeopleRows
 {
     public const string Partition = ActorRows.Partition;
 
-    /// <summary>Every identity ever made and the live identity it was merged into (0 when it is live itself).</summary>
-    public static Dictionary<int, int> State(PeoplePass.Registry reg) => reg.ById.Values.ToDictionary(i => i.Id, i => i.Into == 0 ? 0 : reg.Resolve(i.Id));
+    /// <summary>What a row says of its identity: the live identity it was merged into (0 when it is live itself) and its anchors' keys.</summary>
+    public sealed record Stat(int Into, string AnchorKeys);
+    public static Dictionary<int, Stat> State(PeoplePass.Registry reg) => reg.ById.Values.ToDictionary(i => i.Id, i => new Stat(i.Into == 0 ? 0 : reg.Resolve(i.Id), string.Join(",", i.AnchorKeys)));
+    public static string AnchorFormat(int dim) => $"w600k_r50, length 1; {dim} x float16 little-endian per anchor, anchors one after the other; base64";
+    /// <summary>The anchors as the row holds them: float16 little-endian, one anchor after the other, base64. The same numbers as anchors.f16.</summary>
+    public static string AnchorsBase64(IReadOnlyList<float[]> anchors)
+    {
+        int dim = anchors.Count == 0 ? 0 : anchors[0].Length; var b = new byte[anchors.Count * dim * 2];
+        for (int k = 0; k < anchors.Count; k++) for (int d = 0; d < dim; d++) BitConverter.TryWriteBytes(b.AsSpan((k * dim + d) * 2, 2), (Half)anchors[k][d]);
+        return Convert.ToBase64String(b);
+    }
 
-    /// <summary>The rows to write: every identity that is new or whose merge differs from <paramref name="before"/> (all of them when it is null).</summary>
-    public static List<(string RowKey, JsonObject Props)> Rows(Dictionary<int, int>? before, Dictionary<int, int> now) =>
-        now.OrderBy(kv => kv.Key).Where(kv => before == null || !before.TryGetValue(kv.Key, out var b) || b != kv.Value)
-            .Select(kv => (PeopleIndex.Label(kv.Key), new JsonObject { ["mergedInto"] = kv.Value == 0 ? "" : PeopleIndex.Label(kv.Value) })).ToList();
+    /// <summary>The rows to write: every identity that is new, or whose merge or anchors differ from <paramref name="before"/> (all of them when it is null). The registry must hold the anchor vectors.</summary>
+    public static List<(string RowKey, JsonObject Props)> Rows(Dictionary<int, Stat>? before, PeoplePass.Registry reg)
+    {
+        var rows = new List<(string RowKey, JsonObject Props)>();
+        foreach (var kv in State(reg).OrderBy(kv => kv.Key))
+        {
+            if (before != null && before.TryGetValue(kv.Key, out var b) && b == kv.Value) continue;
+            var i = reg.ById[kv.Key]; if (i.Anchors.Count != i.AnchorKeys.Count) throw new InvalidOperationException($"identity {kv.Key}: {i.AnchorKeys.Count} anchor keys but {i.Anchors.Count} anchor vectors (the index was loaded without its anchors)");
+            rows.Add((PeopleIndex.Label(kv.Key), new JsonObject { ["mergedInto"] = kv.Value.Into == 0 ? "" : PeopleIndex.Label(kv.Value.Into), ["anchorKeys"] = kv.Value.AnchorKeys, ["anchors"] = AnchorsBase64(i.Anchors), ["anchorFormat"] = AnchorFormat(i.Anchors.Count == 0 ? 0 : i.Anchors[0].Length) }));
+        }
+        return rows;
+    }
 
     /// <summary>Writes the rows in batches of 100 (one request each). Returns the requests made.</summary>
     public static async Task<int> WriteAsync(IMediaTable table, List<(string RowKey, JsonObject Props)> rows, CancellationToken ct)

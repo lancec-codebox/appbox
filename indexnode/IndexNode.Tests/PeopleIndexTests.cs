@@ -107,9 +107,10 @@ public class PeopleIndexTests
         var u1 = ("u1", "e1", new[] { ("u1#0", 80, V(0)), ("u1#1", 60, V(1)) }); var u2 = ("u2", "e2", new[] { ("u2#0", 70, V(0, 5, 0.3)), ("u2#1", 10, V(2)) });
         await PutActorIndex(fs, 1, u1, u2);
         await PeopleIndex.BuildAsync(io, default, null, null, 1);
-        // three identities: three rows in one request, each with mergedInto only (no counts)
+        // three identities: three rows in one request, each with its merge and its anchor face (the vector, where it came from, how to read it); no counts
         Assert.Equal((3, 1), (t.Count, t.Batches)); Assert.Equal(["P000001", "P000002", "P000003"], t.Keys().Select(k => k.R)); Assert.All(t.Keys(), k => Assert.Equal("actor", k.P));
-        var r1 = t.Props("actor", "P000001")!; Assert.Equal(["mergedInto"], r1.Select(kv => kv.Key)); Assert.Equal("", (string)r1["mergedInto"]!);
+        var r1 = t.Props("actor", "P000001")!; Assert.Equal(["anchorFormat", "anchorKeys", "anchors", "mergedInto"], r1.Select(kv => kv.Key).Order()); Assert.Equal(("", "u1#0"), ((string)r1["mergedInto"]!, (string)r1["anchorKeys"]!));
+        var ab = Convert.FromBase64String((string)r1["anchors"]!); Assert.Equal(Dim * 2, ab.Length); Assert.Equal(V(0), Enumerable.Range(0, Dim).Select(d => (float)BitConverter.ToHalf(ab, d * 2))); Assert.StartsWith("w600k_r50", (string)r1["anchorFormat"]!);
         // someone names identity 1 on its row (another step's write)
         await t.MergeAsync("actor", "P000001", new JsonObject { ["name"] = "Zhao Lusi" }, default);
         // the actor index has not moved: no table request
@@ -119,10 +120,13 @@ public class PeopleIndexTests
         await PutActorIndex(fs, 2, u1, u2, u3); t.Log.Clear();
         await PeopleIndex.BuildAsync(io, default, null, null, 1);
         Assert.Equal(["P000004"], t.Log.Select(l => l.R)); Assert.Equal(4, t.Count);
-        Assert.Equal(["mergedInto", "name"], t.Props("actor", "P000001")!.Select(kv => kv.Key).Order()); Assert.Equal("Zhao Lusi", (string)t.Props("actor", "P000001")!["name"]!);
+        Assert.Equal(["anchorFormat", "anchorKeys", "anchors", "mergedInto", "name"], t.Props("actor", "P000001")!.Select(kv => kv.Key).Order()); Assert.Equal("Zhao Lusi", (string)t.Props("actor", "P000001")!["name"]!);
         // a merge rewrites the merged identity's row with the live identity it ends in (3 -> 2 -> 1), and only that row
         var reg = new PeoplePass.Registry(); reg.Add(); reg.Add(); reg.Add(); var before = PeopleRows.State(reg); reg.ById[3].Into = 2; reg.ById[2].Into = 1;
-        Assert.Equal([("P000002", "P000001"), ("P000003", "P000001")], PeopleRows.Rows(before, PeopleRows.State(reg)).Select(r => (r.RowKey, (string)r.Props["mergedInto"]!)));
+        Assert.Equal([("P000002", "P000001"), ("P000003", "P000001")], PeopleRows.Rows(before, reg).Select(r => (r.RowKey, (string)r.Props["mergedInto"]!)));
+        // a second anchor rewrites its identity's row with both vectors
+        before = PeopleRows.State(reg); reg.ById[1].AnchorKeys.AddRange(["a#0", "b#2"]); reg.ById[1].Anchors.AddRange([V(0), V(1)]); var ar = PeopleRows.Rows(before, reg).Single();
+        Assert.Equal(("P000001", "a#0,b#2", 2 * Dim * 2), (ar.RowKey, (string)ar.Props["anchorKeys"]!, Convert.FromBase64String((string)ar.Props["anchors"]!).Length));
         // a label reads back; other spellings of an id do not
         Assert.True(PeopleIndex.TryLabel("P000004", out int n4) && n4 == 4); Assert.True(PeopleIndex.TryLabel("P4", out n4) && n4 == 4); Assert.False(PeopleIndex.TryLabel("A000004", out _)); Assert.False(PeopleIndex.TryLabel("P-4", out _));
     }

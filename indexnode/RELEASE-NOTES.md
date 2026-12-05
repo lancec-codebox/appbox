@@ -1,3 +1,9 @@
+## 0.13.148
+
+An identity's row holds the identity itself: its anchor faces (owner, 2026-12-05: without the face the entry "doesn't really map to anything").
+- The people index build writes three more properties on an identity's row (media table, partition `actor`, RowKey `P` and six digits): **`anchors`**, the anchor vectors (w600k_r50, length 1), each as float16 little-endian, one after the other, in base64: the same numbers as `anchors.f16` (one anchor is 1,024 bytes, 1,368 characters; an identity has one to three); **`anchorKeys`**, the person each anchor came from (`<upload id>#<unit>`, comma-separated, same order); **`anchorFormat`**, a line that says how to read `anchors`. `mergedInto` as before.
+- A row is written when its identity is made, when it merges and when an anchor is added; never otherwise. `actors people --rows` writes every row (it now reads `anchors.f16` too).
+
 ## 0.13.147
 
 The identity rows carry only what the table is for (owner, 2026-12-05). No row had been written with the 0.13.146 shape.

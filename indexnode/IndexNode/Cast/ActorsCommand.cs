@@ -88,10 +88,10 @@ public static class ActorsCommand
             Dictionary<string, VideoJson.Doc?>? aiDocs = null; int pth = a.Get("threads") is { } pt ? int.Parse(pt) : 0;
             if (a.Has("rows"))
             {   // 0.13.146: every identity of the published people index gets (or refreshes) its row; nothing is built. With --dry-run or no table only the counts are printed
-                var (px, _) = await PeopleIndex.LoadAsync(new ActorsIO(store, paths), ct, vec: false, anchors: false);
+                var (px, _) = await PeopleIndex.LoadAsync(new ActorsIO(store, paths), ct, vec: false);
                 if (px == null) { Console.WriteLine("no people index yet"); return 1; }
-                var pstate = PeopleRows.State(px.Reg); var prows = PeopleRows.Rows(null, pstate);
-                Console.WriteLine($"people index v{px.Version}: {px.Uploads.Count} uploads, {px.Count} people, {pstate.Count} identities ever made, {pstate.Values.Count(v => v != 0)} of them merged into another");
+                var pstate = PeopleRows.State(px.Reg); var prows = PeopleRows.Rows(null, px.Reg);
+                Console.WriteLine($"people index v{px.Version}: {px.Uploads.Count} uploads, {px.Count} people, {pstate.Count} identities ever made, {pstate.Values.Count(v => v.Into != 0)} of them merged into another, {px.Reg.ById.Values.Sum(i => i.AnchorKeys.Count)} anchors");
                 if (dry || outLocal != null || MediaTables.For(store) is not { } ptable) { Console.WriteLine($"{(dry ? "dry run" : outLocal != null ? "--out-local" : "no media table configured")}: {prows.Count} rows not written; store ops {StoreMeter.Current.Total - ops0}"); return 0; }
                 int preqs = await PeopleRows.WriteAsync(ptable, prows, ct);
                 Console.WriteLine($"{prows.Count} identity rows written to partition '{PeopleRows.Partition}' ({preqs} table requests); store ops {StoreMeter.Current.Total - ops0}"); return 0;
