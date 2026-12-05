@@ -98,7 +98,7 @@ public sealed class EngineOptions
     /// <summary>0.13.34: the local disk guard. FreeSpace(path) is the free bytes where downloads land (null = unknown, never stops); the node stops cleanly when less than MinFreeBytes is left after a claim failed on the disk.</summary>
     public Func<string, long?> FreeSpace { get; init; } = DiskGuard.Free;
     public long MinFreeBytes { get; init; } = 2L << 30;
-    public Func<int, TimeSpan> TransientBackoff { get; init; } = attempts => TimeSpan.FromMinutes(Math.Pow(2, attempts));
+    public Func<int, TimeSpan> TransientBackoff { get; init; } = Protocol.TransientWait;
     public string? Conditions { get; init; }
     /// <summary>The process steps this node can run (advertised in the registry).</summary>
     public string[]? Steps { get; init; }

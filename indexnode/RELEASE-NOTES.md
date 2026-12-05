@@ -1,3 +1,12 @@
+## 0.13.154
+
+A download that keeps failing is counted, waits longer each time, and is failed for good at the tenth try (owner, 2026-12-05).
+- **What was wrong.** When the download service handed a failed download out again, its work entry started at 0 tries. The node wrote "try 1" again, the service saw nothing new, and the due time in the full queue never moved: the download went out again at once, without end. In round 18 one video was tried 88 times.
+- **Now.** The tries so far go with the hand-out (`att` on the work queue's add line). The node counts on from there: the wait before the next try is 2, 4, 8 ... minutes, at most 6 hours, and the 10th failed try marks the download failed (`Protocol.MaxDownloadAttempts`). Other steps keep 3 tries.
+- **Unavailable videos are not retried at all,** as before: when yt-dlp says the video is unavailable, private, removed, members-only, age-restricted or blocked in the country, the download fails for good on the first try (`YtDlp.Classify`).
+- A bot check or a rate limit is not a failed try, as before.
+- **Download nodes must be 0.13.154 or newer** for the count to work: an older node does not read the tries handed over. The service never lowers the count such a node writes, so with an older node a failing download behaves as before this release.
+
 ## 0.13.153
 
 A download that is tried again no longer fails for ever on a video file the store already holds (found 2026-12-05 in download round 18: 709 failed tries on 9 videos, each one downloading the video from YouTube again).

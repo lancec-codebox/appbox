@@ -59,6 +59,11 @@ public static partial class Protocol
     public static readonly string[] DefaultSteps = ["frames", "sscd", "centers", "thumbs", "transcribe", "ocrsubs"];
     public const int LeaseSeconds = 60;
     public const int MaxAttempts = 3;
+    /// <summary>0.13.154 (owner 2026-12-05: "growing waits ... an actual firm max retry count ... start with a max retry count of 10"): a download is tried this many times before it is failed for good. A video YouTube says is gone (unavailable, private, removed: YtDlp.Classify) never gets here: it fails for good on the first try.</summary>
+    public const int MaxDownloadAttempts = 10;
+    public static int MaxAttemptsFor(string? stage) => stage == "download" ? MaxDownloadAttempts : MaxAttempts;
+    /// <summary>The wait before a step that failed (not for good) is tried again: 2, 4, 8 ... minutes, at most 6 hours.</summary>
+    public static TimeSpan TransientWait(int attempts) => TimeSpan.FromMinutes(Math.Min(360, Math.Pow(2, Math.Clamp(attempts, 0, 30))));
 
     public static readonly JsonSerializerOptions Json = new()
     {

@@ -171,6 +171,35 @@ public class DownloadServiceTests
     }
 
     [Fact]
+    public async Task A_download_that_fails_again_is_counted_on_from_its_earlier_tries_and_waits_until_it_is_due()
+    {   // 0.13.154: the work entry started at 0 tries every time, so the full queue stayed at "pending, 1 try, due long ago" and the download went out again at once, for ever (round 18: one video 88 times)
+        var r = await Rig.Make(10, Checked("v1"));
+        async Task Fail(string node, int expectTriesSoFar, string due)
+        {
+            var dl = new JobQueue(r.S, P.DownloadWork, node, () => T0, downloader: true); await dl.LoadAsync(default);
+            var got = await r.Svc.NextAsync(node, ["download"], default); Assert.Equal("v1", got!.Subject); await dl.PollAsync(default);
+            int sofar = dl.Read(w => w.Entry("v1", "download"))!.Attempts; Assert.Equal(expectTriesSoFar, sofar);   // what the node counts on from
+            var h = dl.AdoptClaim(got.Subject, got.Epoch, got.Lease);
+            await h!.AppendAsync([new QLine { T = "failed", Stage = "download", State = "pending", Attempt = sofar + 1, Error = "Put Block failed", Due = due }], true, default); await h.FinishAsync();
+            await r.Svc.RunOnceAsync(default);
+        }
+        await Fail("dl1", 0, At); Assert.Equal(1, r.Full.Read(f => f.Entry("v1", "download"))!.Attempts);
+        await Fail("dl2", 1, At); Assert.Equal(2, r.Full.Read(f => f.Entry("v1", "download"))!.Attempts);   // was 1 again
+        await Fail("dl3", 2, Protocol.Utc(T0 + Protocol.TransientWait(3)));
+        var e = r.Full.Read(f => f.Entry("v1", "download"))!; Assert.Equal(3, e.Attempts); Assert.Equal("pending", e.State); Assert.Equal(Protocol.Utc(T0.AddMinutes(8)), e.Due);
+        Assert.Null(await r.Svc.NextAsync("dl4", ["download"], default));   // not handed out before it is due
+    }
+
+    [Fact]
+    public void A_download_is_tried_ten_times_with_waits_that_grow_to_six_hours_and_other_steps_three_times()
+    {
+        Assert.Equal(10, Protocol.MaxAttemptsFor("download")); Assert.Equal(3, Protocol.MaxAttemptsFor("sample")); Assert.Equal(3, Protocol.MaxAttemptsFor("process"));
+        Assert.Equal(TimeSpan.FromMinutes(2), Protocol.TransientWait(1)); Assert.Equal(TimeSpan.FromMinutes(256), Protocol.TransientWait(8)); Assert.Equal(TimeSpan.FromHours(6), Protocol.TransientWait(9)); Assert.Equal(TimeSpan.FromHours(6), Protocol.TransientWait(40));
+        var st = new QueueState(); st.Apply(new QLine { T = "add", S = "v1", Stage = "download", Job = new JobDescriptor { Stage = "download", JobId = "v1" }, At = At, Attempt = 4 });
+        Assert.Equal(4, st.Entry("v1", "download")!.Attempts);   // an add line can carry the tries so far
+    }
+
+    [Fact]
     public async Task A_prioritised_item_joins_a_full_work_queue_at_once_and_is_the_next_one_handed_out()
     {
         var lines = Enumerable.Range(0, 30).Select(i => Add("v" + i.ToString("00"), "sample", $"2026-11-{1 + i % 28:00}T00:00:00Z", i == 3 ? 9 : 0)).ToList();

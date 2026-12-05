@@ -689,7 +689,7 @@ public sealed partial class NodeEngine
                 case Outcome.Transient:
                     {
                         var l = L("pending"); l.Attempt = entry.Attempts + 1; l.Job = stage is "download" or "refresh" or "classify" or "availability" ? job : null; job.NodeId = o.NodeId;   // the body carries the network of the attempt
-                        if (l.Attempt >= Protocol.MaxAttempts) l.State = "failed"; else l.Due = Protocol.Utc(NowUtc + o.TransientBackoff(l.Attempt.Value));
+                        if (l.Attempt >= Protocol.MaxAttemptsFor(stage)) l.State = "failed"; else l.Due = Protocol.Utc(NowUtc + o.TransientBackoff(l.Attempt.Value));
                         await h.AppendAsync([l], true, none);
                         ignoreSubject[id] = DateTimeOffset.UtcNow + o.TransientBackoff(l.Attempt.Value);
                         break;

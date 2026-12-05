@@ -330,6 +330,7 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
                     if (!(e.Final || e.Attempts > 0) || e.Job?.Result != null) continue;   // a run with a result is FoldRunsAsync's
                     var cur = st.Entry(id, e.Stage); if (cur == null) { lines.Add(QLine.Add(id, e.Stage, e.Job ?? new JobDescriptor { Stage = e.Stage, JobId = id, AddedAt = at }, at, e.Priority, e.Due, "pending")); continue; }   // a subject the full queue lost: put it back first
                     if (cur.State == e.State && cur.Attempts == e.Attempts) continue;
+                    if (e.State == "pending" && cur.State == "pending" && e.Attempts < cur.Attempts) continue;   // 0.13.154: a node older than this release does not read the tries handed over and counts from 1: the full queue's count is never lowered
                     lines.Add(new QLine { T = e.State == "done" || e.State == "duplicate" ? "done" : "failed", S = id, Stage = e.Stage, State = e.State, Attempt = e.Attempts, Error = e.LastError, Permanent = e.Permanent, Job = e.Job, Due = e.State == "pending" ? e.Due : null, At = e.FinishedAt ?? at });
                 }
                 n += lines.Count; return lines;
@@ -1005,7 +1006,9 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
         {
             if (verify && await VerifyAsync(id, ct) is var v && v != Go) return null;
             var dl = full.Read(st => st.Entry(id, "download")); if (dl is not { State: "pending", Hold: null }) return null;
-            await work.AppendLinesAsync(st => st.Entry(id, "download") != null ? null : [QLine.Add(id, "download", dl.Job ?? new JobDescriptor { Stage = "download", JobId = id, Url = "https://www.youtube.com/watch?v=" + id, AddedAt = now }, now, dl.Priority, now)], ct);
+            // 0.13.154: the tries so far go with it. Before, the work entry started at 0 every time, the node wrote "attempt 1" again, the fold back saw nothing new (pending, 1), and the full queue's due time
+            // never moved: a download that kept failing was handed out again at once, for ever (round 18, 2026-12-05: one video 88 times). Now the node counts on from here, so the waits grow and the limit is reached.
+            await work.AppendLinesAsync(st => { if (st.Entry(id, "download") != null) return null; var add = QLine.Add(id, "download", dl.Job ?? new JobDescriptor { Stage = "download", JobId = id, Url = "https://www.youtube.com/watch?v=" + id, AddedAt = now }, now, dl.Priority, now); if (dl.Attempts > 0) add.Attempt = dl.Attempts; return [add]; }, ct);
             var h = await work.TryClaimForAsync(id, node, (_, sub) => sub.ClaimBy == null && sub.Entries.GetValueOrDefault("download") is { } e && e.Runnable(now) ? ["download"] : null, ct);
             return h == null ? null : new Claimed(id, "download", h.Epoch, h.Lease, work.Paths.Active(id));
         }
