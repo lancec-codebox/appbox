@@ -85,6 +85,23 @@ public sealed class DownloadStage(ITools tools, IStore store, DownloadGate gate)
         return (CueShaper.ToVtt(cues), CueShaper.Stats(cues));
     }
 
+    /// <summary>
+    /// 0.13.153: video.mp4 goes to the store unless a whole copy is already there; returns the bytes of the copy the store holds. A download whose step failed AFTER video.mp4 was committed (round 18, 2026-12-05:
+    /// the step's store limit, a claim that ran out) is retried, and by then Nexis may have ghosted the file (0 bytes committed, the content in one uncommitted block with Nexis's own block id). A Put Block
+    /// with our block ids is refused on such a blob (400 InvalidBlobOrBlock: every uncommitted block id of a blob must have one length), so every retry failed, each after downloading the video again:
+    /// 9 videos, 709 failed tries in that round. A committed video.mp4 is always whole (one Put Block List after every block), and the store's HEAD answers a ghost's real size, so the retry keeps it.
+    /// </summary>
+    public static async Task<long> StoreVideoAsync(IStore store, string name, string localPath, long bytes, string id, IProgress<long>? progress, CancellationToken ct)
+    {
+        if (await store.HeadAsync(name, ct) is { Size: > 0 } have)
+        {
+            Log.Info($"download {id}: video.mp4 is already stored ({have.Size} bytes{(have.Size == bytes ? "" : $"; this download made {bytes}")}): the stored copy is kept, not uploaded again");
+            return have.Size;
+        }
+        await store.PutFileAsync(name, localPath, "video/mp4", progress, ct);
+        return bytes;
+    }
+
     public async Task RunAsync(JobContext ctx)
     {
         var ct = ctx.Token;
@@ -147,7 +164,7 @@ public sealed class DownloadStage(ITools tools, IStore store, DownloadGate gate)
             Traffic.Current.Add(Traffic.YoutubeIn, await work.TotalBytesAsync(ct)); // video, subtitles, info, thumbnail
             var progress = new Progress<long>(n => ctx.Report("upload", $"{n * 100 / Math.Max(1, bytes)}%"));
             ctx.Report("upload", "0%");
-            await store.PutFileAsync(paths.Video(id, "video.mp4"), await work.LocalPathAsync(videoName, ct), "video/mp4", progress, ct);
+            bytes = await StoreVideoAsync(store, paths.Video(id, "video.mp4"), await work.LocalPathAsync(videoName, ct), bytes, id, progress, ct);
             if (await work.ExistsAsync(infoName, ct)) await store.PutFileAsync(paths.Video(id, "info.json"), await work.LocalPathAsync(infoName, ct), "application/json", null, ct);
             if (await work.ExistsAsync("video.jpg", ct)) await store.PutFileAsync(paths.Video(id, "thumb.jpg"), await work.LocalPathAsync("video.jpg", ct), "image/jpeg", null, ct);
             if (await work.ExistsAsync(descriptionName, ct)) await store.PutFileAsync(paths.Video(id, "description.txt"), await work.LocalPathAsync(descriptionName, ct), "text/plain; charset=utf-8", null, ct);

@@ -23,6 +23,22 @@ public class OneOffTests
     }
 
     [Fact]
+    public async Task A_download_retry_keeps_the_video_already_stored_and_uploads_only_when_there_is_none()
+    {   // 0.13.153: a retry's upload onto a video.mp4 Nexis had ghosted was refused by the store every time (round 18: 709 failed tries on 9 videos)
+        var s = new FakeStore(); string name = P.Video("rjzV__OHNR0", "video.mp4"); var local = Path.GetTempFileName();
+        try
+        {
+            await File.WriteAllBytesAsync(local, new byte[] { 1, 2, 3, 4, 5 });
+            Assert.Equal(5, await DownloadStage.StoreVideoAsync(s, name, local, 5, "rjzV__OHNR0", null, default));   // nothing stored: uploaded
+            Assert.Equal(new byte[] { 1, 2, 3, 4, 5 }, (await s.GetAsync(name, default))!.Data);
+            await File.WriteAllBytesAsync(local, new byte[] { 9, 9, 9 });   // the retry's own download (another size)
+            Assert.Equal(5, await DownloadStage.StoreVideoAsync(s, name, local, 3, "rjzV__OHNR0", null, default));   // a whole copy is there: kept, and its size is what the marker records
+            Assert.Equal(new byte[] { 1, 2, 3, 4, 5 }, (await s.GetAsync(name, default))!.Data);
+        }
+        finally { File.Delete(local); }
+    }
+
+    [Fact]
     public async Task No_process_stores_the_video_without_queueing_any_processing_step()
     {
         var (off, offCtx) = await Downloaded(false);

@@ -1,3 +1,10 @@
+## 0.13.153
+
+A download that is tried again no longer fails for ever on a video file the store already holds (found 2026-12-05 in download round 18: 709 failed tries on 9 videos, each one downloading the video from YouTube again).
+- **What happened.** A download's step failed after `video.mp4` was committed (the step's store limit, or a claim that ran out). Nexis ghosts a big file after 20 minutes: 0 bytes committed, the content in one uncommitted block with Nexis's own block id. Every later try uploaded onto that blob and the store refused the first block (`Put Block failed: HTTP 400 InvalidBlobOrBlock`: the uncommitted block ids of one blob must all have the same length).
+- **Now.** Before the upload the download looks at `video.mp4`: when a whole copy is stored (a ghost counts, by its recorded size) it is kept and not uploaded again; `downloaded.json` records the stored copy's size. A committed `video.mp4` is always whole, because it is committed by one block list after every block. One more HEAD per download.
+- Not changed: the video is still downloaded from YouTube on the retry (the info, thumbnail and subtitles come from that run), and how often the service hands a failing download out.
+
 ## 0.13.152
 
 A search no longer fails when the service's local file cache is full (found 2026-12-05 on a local run of the service: 8 of 93 searches answered 500, `FileNotFoundException` on a `frames-cache` file).
