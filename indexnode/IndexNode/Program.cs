@@ -11,7 +11,7 @@ public sealed class Args
     public Dictionary<string, string?> Options { get; } = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>0.13.32: every value of a repeated option (--set a=1 --set b=2).</summary>
     public Dictionary<string, List<string>> Multi { get; } = new(StringComparer.OrdinalIgnoreCase);
-    private static readonly HashSet<string> Flags = new(StringComparer.OrdinalIgnoreCase) { "ids", "once", "keep-sample", "exclude-self", "help", "gpu", "follow-channels", "dry", "qr", "no-sas", "local-analyzer", "force", "json", "delete-loose", "split", "fp32", "download", "shadow", "repair-only", "no-table", "warm", "download-service", "people-lookup", "again", "from-scratch" };
+    private static readonly HashSet<string> Flags = new(StringComparer.OrdinalIgnoreCase) { "ids", "once", "keep-sample", "exclude-self", "help", "gpu", "follow-channels", "dry", "qr", "no-sas", "local-analyzer", "force", "json", "delete-loose", "split", "fp32", "download", "shadow", "repair-only", "no-table", "warm", "download-service", "people-lookup", "again", "from-scratch", "rows" };
 
     public static Args Parse(IEnumerable<string> argv)
     {

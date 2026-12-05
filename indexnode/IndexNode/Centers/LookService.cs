@@ -149,7 +149,7 @@ public sealed class LookServer(IStore store, Paths paths, Tools tools, HttpClien
     }
     /// <summary>For tests: the r50 embedder (the real one is 166 MB).</summary>
     public IFaceEmbedder? R50ForTests { set => emb50 = value; }
-    static string? PersonActor(PeopleIndex px, string upload, string unit) => px.Uploads.FirstOrDefault(u => u.Id == upload).People?.FirstOrDefault(p => p.Key == unit) is { } p ? "P" + p.Who : null;
+    static string? PersonActor(PeopleIndex px, string upload, string unit) => px.Uploads.FirstOrDefault(u => u.Id == upload).People?.FirstOrDefault(p => p.Key == unit) is { } p ? PeopleIndex.Label(p.Who) : null;
     /// <summary>Every person of the index that has the identity: (upload, person key, faces, production).</summary>
     static List<(string Upload, string Unit, int N, string Prod)> Appearances(PeopleIndex px, int who) => px.Uploads.SelectMany(u => u.People.Where(p => p.Who == who).Select(p => (u.Id, p.Key, p.N, u.Prod))).ToList();
 
@@ -168,7 +168,7 @@ public sealed class LookServer(IStore store, Paths paths, Tools tools, HttpClien
             foreach (var (u, k, cos) in best)
             {
                 var p = px.Uploads[u].People[k]; var where = Appearances(px, p.Who);
-                list.Add(new JsonObject { ["actor"] = "P" + p.Who, ["name"] = px.Reg.ById.TryGetValue(p.Who, out var idn) && idn.Name.Length > 0 ? idn.Name : null, ["cosine"] = Math.Round(cos, 4), ["dramas"] = where.Select(x => x.Prod).Distinct(StringComparer.Ordinal).Count(), ["uploads"] = where.Count, ["upload"] = px.Uploads[u].Id, ["unit"] = p.Key });
+                list.Add(new JsonObject { ["actor"] = PeopleIndex.Label(p.Who), ["name"] = px.Reg.ById.TryGetValue(p.Who, out var idn) && idn.Name.Length > 0 ? idn.Name : null, ["cosine"] = Math.Round(cos, 4), ["dramas"] = where.Select(x => x.Prod).Distinct(StringComparer.Ordinal).Count(), ["uploads"] = where.Count, ["upload"] = px.Uploads[u].Id, ["unit"] = p.Key });
             }
             outFaces.Add(new JsonObject
             {
@@ -269,10 +269,10 @@ public sealed class LookServer(IStore store, Paths paths, Tools tools, HttpClien
         List<(string Upload, string Unit, int N, string Prod)> where; int version; string? name = null;
         if (People)
         {
-            if (!(actor.Length > 1 && actor[0] == 'P' && int.TryParse(actor.AsSpan(1), out var num))) throw new ArgumentException("not an actor of the people index (P and a number)");
+            if (!PeopleIndex.TryLabel(actor, out var num)) throw new ArgumentException("not an actor of the people index (P and a number)");
             var px = await PeopleAsync(ct); int who = px.Reg.Resolve(num); where = Appearances(px, who); version = px.Version;   // a merged number leads to the identity it was merged into
             if (where.Count == 0) throw new FileNotFoundException($"the people index (v{px.Version}) has no actor {actor}");
-            actor = "P" + who; name = px.Reg.ById.TryGetValue(who, out var idn) && idn.Name.Length > 0 ? idn.Name : null;
+            actor = PeopleIndex.Label(who); name = px.Reg.ById.TryGetValue(who, out var idn) && idn.Name.Length > 0 ? idn.Name : null;
         }
         else
         {

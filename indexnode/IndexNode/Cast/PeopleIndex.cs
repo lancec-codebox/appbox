@@ -21,6 +21,9 @@ public sealed class PeopleIndex
     public byte[]? Vec; public PeoplePass.Registry Reg = new(); public List<(int A, int B, float Cos)> Possible = [];
     public int Count => Uploads.Sum(u => u.People.Count);
 
+    /// <summary>An identity as the service and the table name it: P and six digits (P004612).</summary>
+    public static string Label(int id) => $"P{id:D6}";
+    public static bool TryLabel(string s, out int id) { id = 0; return s.Length > 1 && s[0] == 'P' && int.TryParse(s.AsSpan(1), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out id) && id > 0; }
     public static string HeadFile(Paths p) => $"{p.Prefix}people/head.json";
     public static string VersionDir(Paths p, int v) => $"{p.Prefix}people/v{v}/";
 
@@ -88,6 +91,7 @@ public sealed class PeopleIndex
         if (!again && !scratch && prev != null && prev.Source == src.Version) return new BuildReport(true, prev.Version, $"up to date (v{prev.Version}, from actor index v{src.Version})") { Uploads = prev.Uploads.Count, People = prev.Count };
         int dim = src.R50Dim; if (dim <= 0) return new BuildReport(true, prev?.Version ?? 0, $"actor index v{src.Version} has no r50 rows: nothing to build from");
         var r50 = (await io.GetAsync(src.Dir + "r50.f16", ct) ?? throw new FileNotFoundException(src.Dir + "r50.f16")).Data;
+        var rowsBefore = scratch || prev == null ? null : PeopleRows.Stats(prev.Uploads, prev.Reg);   // before this build changes the registry
         var reg = scratch || prev == null ? new PeoplePass.Registry() : prev.Reg; var old = scratch || prev == null ? [] : prev.Uploads.ToDictionary(u => u.Id, StringComparer.Ordinal);
         var ups = new List<(string Id, string Src, string Prod, List<Person> People)>(); var fresh = new List<PeoplePass.Person>(); var vecs = new List<float[]>(); int carried = 0, ai = 0, noVec = 0;
         foreach (var u in src.Uploads.OrderBy(u => u.Id, StringComparer.Ordinal))
@@ -136,6 +140,49 @@ public sealed class PeopleIndex
         var hb = B(new JsonObject { ["version"] = ver, ["dim"] = dim, ["source"] = src.Version, ["uploads"] = ups.Count, ["people"] = nPeople, ["identities"] = live, ["identitiesMulti"] = multi, ["anchors"] = nAnch, ["same"] = s.Same, ["mergeCentres"] = s.MergeCentres, ["builtAt"] = Protocol.NowUtc() });
         if (!await io.PutAsync(HeadFile(paths), hb, headEtag, headEtag == null, false, ct)) throw new IOException("people/head.json moved while this build ran (another build won); nothing is lost, run again");
         for (int o2 = ver - keep; o2 >= 1; o2--) { var names = (await io.ListAsync(VersionDir(paths, o2), ct)).Select(e => e.Name).ToList(); if (names.Count == 0) break; foreach (var n in names) await io.DeleteAsync(n, ct); }
+        // 0.13.146: every identity has a row in the media table (after head.json moved: the index is the source). Only the identities whose numbers changed in this build; a table fault is logged and never fails the build (`actors people --rows` rewrites them all).
+        if (io.Writes && MediaTables.For(io.Store) is { } table)
+            try { var rows = PeopleRows.Rows(rowsBefore, PeopleRows.Stats(ups, reg), ver); int reqs = await PeopleRows.WriteAsync(table, rows, ct); rep = rep with { Note = rep.Note + $"; {rows.Count} person rows written ({reqs} table requests)" }; }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception e) { Log.Info($"people-index: the person rows were not written ({e.Message}); 'indexnode actors people --rows' rewrites them"); }
         return rep;
+    }
+}
+
+/// <summary>
+/// 0.13.146 (owner, 2026-12-05: "creating table entries for all the actor identities"): one row per identity of the people index in the media table (PartitionKey "person", RowKey P and six
+/// digits, e.g. P004612) with what the index knows of it: productions, uploads, people, faces, the index version that last changed it, and `into` (the identity it was merged into; empty
+/// when live). The row is where an identity's display name and name votes live (written by other steps; nothing here touches them: every write is an Insert Or Merge).
+/// An identity that has no people any more (merged, or its uploads left the index) keeps its row with people = 0. The index stays the source of the numbers; the rows are its queryable copy.
+/// The old actors' rows (partition "actor") are not touched.
+/// </summary>
+public static class PeopleRows
+{
+    public const string Partition = "person";
+    public sealed record Stat(int Prods, int Uploads, int People, int Faces, int Into);
+
+    /// <summary>What the index holds of every identity ever made.</summary>
+    public static Dictionary<int, Stat> Stats(IEnumerable<(string Id, string Src, string Prod, List<PeopleIndex.Person> People)> uploads, PeoplePass.Registry reg)
+    {
+        var prods = new Dictionary<int, HashSet<string>>(); var ups = new Dictionary<int, int>(); var people = new Dictionary<int, int>(); var faces = new Dictionary<int, int>();
+        foreach (var u in uploads)
+        {
+            foreach (var who in u.People.Select(p => p.Who).Distinct()) ups[who] = ups.GetValueOrDefault(who) + 1;
+            foreach (var p in u.People) { (prods.TryGetValue(p.Who, out var h) ? h : prods[p.Who] = new(StringComparer.Ordinal)).Add(u.Prod.Length > 0 ? u.Prod : u.Id); people[p.Who] = people.GetValueOrDefault(p.Who) + 1; faces[p.Who] = faces.GetValueOrDefault(p.Who) + p.N; }
+        }
+        return reg.ById.Values.ToDictionary(i => i.Id, i => people.TryGetValue(i.Id, out var n) ? new Stat(prods[i.Id].Count, ups[i.Id], n, faces[i.Id], i.Into) : new Stat(0, 0, 0, 0, i.Into));
+    }
+
+    /// <summary>The rows to write: every identity whose numbers differ from <paramref name="before"/> (all of them when it is null).</summary>
+    public static List<(string RowKey, JsonObject Props)> Rows(Dictionary<int, Stat>? before, Dictionary<int, Stat> now, int version) =>
+        now.OrderBy(kv => kv.Key).Where(kv => before == null || !before.TryGetValue(kv.Key, out var b) || b != kv.Value)
+            .Select(kv => (PeopleIndex.Label(kv.Key), new JsonObject { ["prods"] = kv.Value.Prods, ["uploads"] = kv.Value.Uploads, ["people"] = kv.Value.People, ["faces"] = kv.Value.Faces, ["into"] = kv.Value.Into == 0 ? "" : PeopleIndex.Label(kv.Value.Into), ["ver"] = version })).ToList();
+
+    /// <summary>Writes the rows in batches of 100 (one request each). Returns the requests made.</summary>
+    public static async Task<int> WriteAsync(IMediaTable table, List<(string RowKey, JsonObject Props)> rows, CancellationToken ct)
+    {
+        int n = 0;
+        for (int i = 0; i < rows.Count; i += 100) { await table.BatchInsertOrMergeAsync(Partition, rows.Skip(i).Take(100).ToList(), ct); n++; }
+        return n;
     }
 }

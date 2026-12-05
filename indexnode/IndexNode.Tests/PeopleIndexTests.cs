@@ -99,4 +99,30 @@ public class PeopleIndexTests
         // the actor index's own files were only read
         Assert.Equal(5, fs.Names("index/actors/").Count);
     }
+
+    [Fact]
+    public async Task Every_identity_has_a_row_only_changed_ones_are_rewritten_and_a_name_on_the_row_stays()
+    {
+        var fs = new FakeStore(); var t = new FakeMediaTable(); MediaTables.Attach(fs, t); var io = new ActorsIO(fs, P);
+        var u1 = ("u1", "e1", new[] { ("u1#0", 80, V(0)), ("u1#1", 60, V(1)) }); var u2 = ("u2", "e2", new[] { ("u2#0", 70, V(0, 5, 0.3)), ("u2#1", 10, V(2)) });
+        await PutActorIndex(fs, 1, u1, u2);
+        await PeopleIndex.BuildAsync(io, default, null, null, 1);
+        // three identities: three rows in one request; identity 1 is in both uploads
+        Assert.Equal((3, 1), (t.Count, t.Batches)); Assert.Equal(["P000001", "P000002", "P000003"], t.Keys().Select(k => k.R)); Assert.All(t.Keys(), k => Assert.Equal("person", k.P));
+        var r1 = t.Props("person", "P000001")!; Assert.Equal((2, 2, 2, 150, "", 1), ((int)r1["prods"]!, (int)r1["uploads"]!, (int)r1["people"]!, (int)r1["faces"]!, (string)r1["into"]!, (int)r1["ver"]!));
+        // someone names identity 1 on its row (another step's write)
+        await t.MergeAsync("person", "P000001", new JsonObject { ["name"] = "Zhao Lusi" }, default);
+        // the actor index has not moved: no table request
+        int reqs = t.Requests; await PeopleIndex.BuildAsync(io, default, null, null, 1); Assert.Equal(reqs, t.Requests);
+        // a third upload: one more person for the identity of u1#1 and a new identity. Only those two rows are written; the name stays
+        var u3 = ("u3", "e3", new[] { ("u3#0", 99, V(1, 6, 0.2)), ("u3#1", 5, V(3)) });
+        await PutActorIndex(fs, 2, u1, u2, u3); t.Log.Clear();
+        await PeopleIndex.BuildAsync(io, default, null, null, 1);
+        int who = (await PeopleIndex.LoadAsync(io, default)).Item1!.Uploads.SelectMany(u => u.People).First(p => p.Key == "u1#1").Who;
+        Assert.Equal(new[] { PeopleIndex.Label(who), "P000004" }.Order(), t.Log.Select(l => l.R).Order()); Assert.Equal(4, t.Count);
+        var r2 = t.Props("person", PeopleIndex.Label(who))!; Assert.Equal((2, 2, 159, 2), ((int)r2["prods"]!, (int)r2["people"]!, (int)r2["faces"]!, (int)r2["ver"]!));
+        Assert.Equal("Zhao Lusi", (string)t.Props("person", "P000001")!["name"]!); Assert.Equal(1, (int)t.Props("person", "P000001")!["ver"]!);
+        // a label reads back; other spellings of an id do not
+        Assert.True(PeopleIndex.TryLabel("P000004", out int n4) && n4 == 4); Assert.True(PeopleIndex.TryLabel("P4", out n4) && n4 == 4); Assert.False(PeopleIndex.TryLabel("A000004", out _)); Assert.False(PeopleIndex.TryLabel("P-4", out _));
+    }
 }

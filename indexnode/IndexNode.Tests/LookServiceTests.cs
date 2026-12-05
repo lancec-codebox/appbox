@@ -60,7 +60,7 @@ public class LookServiceTests
         try
         {
             var (code, body) = await Get(url + "/v1/actors/P1", Token);
-            Assert.Equal(HttpStatusCode.OK, code); Assert.Equal("P1", (string)body["actor"]!);
+            Assert.Equal(HttpStatusCode.OK, code); Assert.Equal("P000001", (string)body["actor"]!);
             Assert.Equal(["u1aaaa", "u2bbbb"], ((JsonArray)body["dramas"]!).Select(d => (string)d!["drama"]!).OrderBy(x => x).ToArray());
             Assert.Equal(HttpStatusCode.BadRequest, (await Get(url + "/v1/actors/A000001", Token)).Code);
             Assert.Equal(HttpStatusCode.NotFound, (await Get(url + "/v1/actors/P99", Token)).Code);

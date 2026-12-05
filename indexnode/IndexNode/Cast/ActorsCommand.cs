@@ -28,7 +28,7 @@ public static class ActorsCommandSupport
 
 public static class ActorsCommand
 {
-    const string Use = "actors build --ids <file> --out-local <dir> [...]  |  actors add <id>... [--dry-run]  |  actors run <id>... [--dry-run] [--out-local <dir>] [--prefix <p>] [--manual] [--preds all|listed]  |  actors index [--dry-run] [--out-local <dir>] [--prefix <p>]  |  actors who <image>... [--people-lookup] [--top 5] [--input-local <dir>]  |  actors people [--dry-run] [--out-local <dir>] [--again] [--from-scratch] [--threads <n>]  |  actors rows [--dry-run]   (0.13.38: the actor count of the published index, and one row per actor into the media table)   (shared: [--child-probe <file>] [--tiebreak-cut 0.64] [--threads N])";
+    const string Use = "actors build --ids <file> --out-local <dir> [...]  |  actors add <id>... [--dry-run]  |  actors run <id>... [--dry-run] [--out-local <dir>] [--prefix <p>] [--manual] [--preds all|listed]  |  actors index [--dry-run] [--out-local <dir>] [--prefix <p>]  |  actors who <image>... [--people-lookup] [--top 5] [--input-local <dir>]  |  actors people [--dry-run] [--out-local <dir>] [--again] [--from-scratch] [--rows] [--threads <n>]  |  actors rows [--dry-run]   (0.13.38: the actor count of the published index, and one row per actor into the media table)   (shared: [--child-probe <file>] [--tiebreak-cut 0.64] [--threads N])";
 
     /// <summary>0.13.32: the cast step's repair mode for the claimed upload: the repaired cast state under index/actors/; false when its grouping record is not there yet (the step then records v1).</summary>
     public static async Task<bool> CastRepairAsync(ActorsStage stage, JobContext ctx, CancellationToken ct)
@@ -86,6 +86,16 @@ public static class ActorsCommand
         if (sub == "people")
         {   // 0.13.145: the people index (the new actor index, built beside the old one from its head: uploads.json + r50.f16); AI uploads are left out by their video.json (the aggregate, read once)
             Dictionary<string, VideoJson.Doc?>? aiDocs = null; int pth = a.Get("threads") is { } pt ? int.Parse(pt) : 0;
+            if (a.Has("rows"))
+            {   // 0.13.146: every identity of the published people index gets (or refreshes) its row; nothing is built. With --dry-run or no table only the counts are printed
+                var (px, _) = await PeopleIndex.LoadAsync(new ActorsIO(store, paths), ct, vec: false, anchors: false);
+                if (px == null) { Console.WriteLine("no people index yet"); return 1; }
+                var pstats = PeopleRows.Stats(px.Uploads, px.Reg); var prows = PeopleRows.Rows(null, pstats, px.Version);
+                Console.WriteLine($"people index v{px.Version}: {px.Uploads.Count} uploads, {px.Count} people, {pstats.Count} identities ever made, {pstats.Values.Count(s => s.People > 0)} with people, {pstats.Values.Count(s => s.Prods >= 2)} in 2+ productions, {pstats.Values.Count(s => s.Into != 0)} merged into another");
+                if (dry || outLocal != null || MediaTables.For(store) is not { } ptable) { Console.WriteLine($"{(dry ? "dry run" : outLocal != null ? "--out-local" : "no media table configured")}: {prows.Count} rows not written; store ops {StoreMeter.Current.Total - ops0}"); return 0; }
+                int preqs = await PeopleRows.WriteAsync(ptable, prows, ct);
+                Console.WriteLine($"{prows.Count} person rows written to partition '{PeopleRows.Partition}' ({preqs} table requests); store ops {StoreMeter.Current.Total - ops0}"); return 0;
+            }
             var rep = await PeopleIndex.BuildAsync(io, ct, async id => { aiDocs ??= await VideoJson.ReadManyAsync(store, paths, new List<string>(), ct, all: true); return ActorsStage.AiFlag((aiDocs.TryGetValue(id, out var d) ? d : await VideoJson.ReadAsync(store, paths, id, ct))?.Root); }, null, pth, 2, a.Has("again"), a.Has("from-scratch"));
             Console.WriteLine(rep.Note); foreach (var l in io.Log) Console.WriteLine("  " + l);
             Console.WriteLine($"{(dry ? "dry run, nothing written; " : outLocal != null ? $"written under {outLocal}, the store was only read; " : "")}store ops {StoreMeter.Current.Total - ops0}"); return 0;
