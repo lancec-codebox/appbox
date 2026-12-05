@@ -1,3 +1,10 @@
+## 0.13.152
+
+A search no longer fails when the service's local file cache is full (found 2026-12-05 on a local run of the service: 8 of 93 searches answered 500, `FileNotFoundException` on a `frames-cache` file).
+- **The frames cache never deletes a file it handed out a moment ago.** A search opens about 90 frames files in parallel. With the cache at its limit, each download evicts; the eviction listed the folder, a parallel reader then took an old file (touching it), and the eviction deleted that file by the time it had listed. The cache now remembers in memory when it handed each file out and takes a lock around each delete, so a file handed out in the last 60 s is never deleted, whatever the listing said.
+- **A reader whose cached copy is gone reads the store instead** (by range), for the case where a path was held longer than those 60 s.
+- No change to what is stored or to any answer.
+
 ## 0.13.151
 
 A source is found by its @handle, by the name YouTube shows, by its id or by a pasted address (owner, 2026-12-05: a channel pasted as `youtube.com/@Heart-beating-Screening` was "already a source" but could not be found in the app's list, where it is stored as 花间短剧场).

@@ -19,6 +19,24 @@ public class FramesCacheScaleTests
     static async Task<bool> Look(FramesCache c, FakeStore st, int i) => (await c.LocalOrFetchAsync(st, N(i), "abcdef0123456789" + i, Size, default)).Fetched == false;   // true = a hit
 
     [Fact]
+    public async Task Eviction_never_deletes_a_file_this_process_handed_out_a_moment_ago_whatever_its_file_time_says()
+    {   // 0.13.152: an eviction that listed the folder before a parallel reader's touch saw that file's old time and deleted it under the reader (a 500 from the search service once its cache was full)
+        var st = await Store(6); var dir = Tmp();
+        try
+        {
+            var first = new FramesCache(dir, 10L * Size); for (int i = 0; i < 3; i++) Assert.False(await Look(first, st, i));
+            var old = DateTime.UtcNow.AddHours(-3); foreach (var (f, k) in Directory.GetFiles(dir, "*.bin").OrderBy(x => x).Select((f, k) => (f, k))) File.SetLastWriteTimeUtc(f, old.AddMinutes(k));   // all three long unused, u00000 the oldest
+            var c = new FramesCache(dir, 3L * Size + 500) { ProtectSeconds = 60 }; var gone = new List<string>(); c.OnEvicted = p => gone.Add(Path.GetFileName(p));   // as after a restart: nothing handed out yet
+            var p0 = c.TryLocal(N(0), "abcdef0123456789" + 0, Size); Assert.NotNull(p0);   // a reader takes u00000 ...
+            File.SetLastWriteTimeUtc(p0!, old);   // ... while the eviction's listing still shows its old time
+            Assert.False(await Look(c, st, 3));   // a fourth file: one must go
+            Assert.True(File.Exists(p0)); Assert.Single(gone); Assert.StartsWith("u00001.", gone[0]);   // not the one in use: the next least recently used
+            Assert.Equal(3, Directory.GetFiles(dir, "*.bin").Length);
+        }
+        finally { try { Directory.Delete(dir, true); } catch { } }
+    }
+
+    [Fact]
     public async Task A_miss_fetches_the_whole_file_now_a_hit_touches_it_and_eviction_deletes_the_least_recently_used()
     {
         var st = await Store(6); var dir = Tmp();

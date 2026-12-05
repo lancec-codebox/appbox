@@ -160,13 +160,17 @@ public abstract class CentersBlob
             if (off < 0 || off + len > Memory.Length) throw new InvalidDataException($"{Blob}: asked for {len} bytes at {off}, the copy has {Memory.Length}");
             return Memory.AsSpan((int)off, len).ToArray();
         }
-        if (LocalPath != null)
+        if (LocalPath is { } lp)
         {
-            Interlocked.Increment(ref LocalReads);
-            using var fh = File.OpenHandle(LocalPath); var lb = new byte[len]; int got = 0;
-            while (got < len) { int n = RandomAccess.Read(fh, lb.AsSpan(got), off + got); if (n <= 0) break; got += n; }
-            if (got != len) throw new InvalidDataException($"{Blob}: asked for {len} bytes at {off}, the local copy has {got}");
-            return lb;
+            try
+            {
+                using var fh = File.OpenHandle(lp); var lb = new byte[len]; int got = 0;
+                while (got < len) { int n = RandomAccess.Read(fh, lb.AsSpan(got), off + got); if (n <= 0) break; got += n; }
+                if (got != len) throw new InvalidDataException($"{Blob}: asked for {len} bytes at {off}, the local copy has {got}");
+                Interlocked.Increment(ref LocalReads);
+                return lb;
+            }
+            catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { LocalPath = null; }   // 0.13.152: the cached copy went away while this reader held its path (held longer than the cache protects a file): this and the reader's later reads go to the store by range instead of failing the search
         }
         Interlocked.Increment(ref Requests); Interlocked.Add(ref BytesRead, len);
         await InFlightGate.WaitAsync(ct); int now = Interlocked.Increment(ref inFlight); int pk; while (now > (pk = peakInFlight)) Interlocked.CompareExchange(ref peakInFlight, now, pk);

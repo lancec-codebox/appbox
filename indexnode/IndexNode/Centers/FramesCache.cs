@@ -26,6 +26,19 @@ public sealed class FramesCache(string dir, long maxBytes)
     static int mirrorWarned;
     readonly ConcurrentDictionary<string, Lazy<Task<string>>> inflight = new(StringComparer.Ordinal);
     readonly object evictGate = new();
+    /// <summary>0.13.152: when this process last handed each file out (file name -> Environment.TickCount64). A search opens about 90 files in parallel; an eviction that had listed the folder before a parallel reader's touch judged that file by its old time and deleted it under the reader (FileNotFoundException: a 500 from the search service once its cache was full). A hand-out takes the read side of <see cref="useGate"/>, each delete the write side, so no file is deleted between a reader's check and its mark.</summary>
+    readonly ConcurrentDictionary<string, long> used = new(StringComparer.Ordinal);
+    readonly ReaderWriterLockSlim useGate = new();
+    void Mark(string path) => used[Path.GetFileName(path)] = Environment.TickCount64;
+    bool InUse(string name) => ProtectSeconds > 0 && used.TryGetValue(name, out var t) && Environment.TickCount64 - t < ProtectSeconds * 1000L;
+    /// <summary>True when the file is here: it is marked as in use (eviction leaves it alone for <see cref="ProtectSeconds"/>) and its time is refreshed for the LRU order.</summary>
+    bool Use(string path)
+    {
+        useGate.EnterReadLock();
+        try { if (!File.Exists(path)) return false; Mark(path); }
+        finally { useGate.ExitReadLock(); }
+        Touch(path); return true;
+    }
 
     public string PathOf(string blob, string? sha, long size)
     {
@@ -37,7 +50,7 @@ public sealed class FramesCache(string dir, long maxBytes)
     public async Task<string> EnsureAsync(IStore store, string blob, string? sha, long size, CancellationToken ct)
     {
         var path = PathOf(blob, sha, size);
-        if (File.Exists(path)) { Touch(path); return path; }
+        if (Use(path)) return path;
         var lazy = inflight.GetOrAdd(path, _ => new Lazy<Task<string>>(() => DownloadAsync(store, blob, path, size)));
         try { return await lazy.Value.WaitAsync(ct); }
         finally { if (lazy.Value.IsCompleted) inflight.TryRemove(path, out _); }
@@ -53,7 +66,7 @@ public sealed class FramesCache(string dir, long maxBytes)
             try
             {
                 if (await mirror.DownloadAsync(mrel, tmp, CancellationToken.None) && (size <= 0 || new FileInfo(tmp).Length == size))
-                { File.Move(tmp, path, true); Interlocked.Increment(ref MirrorHits); OnAdded?.Invoke(path); Evict(path); return path; }
+                { Mark(path); File.Move(tmp, path, true); Interlocked.Increment(ref MirrorHits); OnAdded?.Invoke(path); Evict(path); return path; }
             }
             catch (Exception e) when (e is IOException or HttpRequestException or TaskCanceledException) { if (Interlocked.Exchange(ref mirrorWarned, 1) == 0) Log.Info($"frames cache: the cache mirror did not answer ({e.Message}); the store is read"); }
             finally { try { if (File.Exists(tmp)) File.Delete(tmp); } catch { } }
@@ -64,7 +77,7 @@ public sealed class FramesCache(string dir, long maxBytes)
             try { await store.DownloadToFileAsync(blob, tmp, CancellationToken.None); } finally { FetchGate.Release(); }
             var len = new FileInfo(tmp).Length;
             if (size > 0 && len != size) throw new StaleZipException(blob);
-            File.Move(tmp, path, true);
+            Mark(path); File.Move(tmp, path, true);
             Interlocked.Increment(ref Downloads); Interlocked.Add(ref DownloadedBytes, len); OnAdded?.Invoke(path);
             if (mirror != null) _ = UploadToMirrorAsync(mirror, mrel, path);   // 0.13.91: in the background; a failure only means the next restart reads the store
         }
@@ -90,7 +103,7 @@ public sealed class FramesCache(string dir, long maxBytes)
     public string? TryLocal(string blob, string? sha, long size)
     {
         var path = PathOf(blob, sha, size);
-        if (File.Exists(path)) { Touch(path); Interlocked.Increment(ref Hits); return path; }
+        if (Use(path)) { Interlocked.Increment(ref Hits); return path; }
         return null;
     }
 
@@ -98,7 +111,7 @@ public sealed class FramesCache(string dir, long maxBytes)
     public async Task<(string? Path, bool Fetched)> LocalOrFetchAsync(IStore store, string blob, string? sha, long size, CancellationToken ct)
     {
         var path = PathOf(blob, sha, size);
-        if (File.Exists(path)) { Touch(path); Interlocked.Increment(ref Hits); return (path, false); }
+        if (Use(path)) { Interlocked.Increment(ref Hits); return (path, false); }
         if (size > MaxBytes) return (null, false);
         return (await EnsureAsync(store, blob, sha, size, ct), true);
     }
@@ -113,7 +126,17 @@ public sealed class FramesCache(string dir, long maxBytes)
             try
             {
                 var files = new DirectoryInfo(Dir).GetFiles("*.bin").OrderBy(f => f.LastWriteTimeUtc).ToList(); long total = files.Sum(f => f.Length);
-                foreach (var f in files) { if (total <= MaxBytes) break; if (f.FullName == keep || DateTime.UtcNow - f.LastWriteTimeUtc < TimeSpan.FromSeconds(ProtectSeconds)) continue; { long len = f.Length; try { f.Delete(); total -= len; Interlocked.Increment(ref Evicted); OnEvicted?.Invoke(f.FullName); } catch { } } }
+                var keepName = Path.GetFileName(keep);
+                foreach (var f in files)
+                {
+                    if (total <= MaxBytes) break;
+                    if (f.Name == keepName || DateTime.UtcNow - f.LastWriteTimeUtc < TimeSpan.FromSeconds(ProtectSeconds)) continue;
+                    long len = f.Length; bool gone = false;
+                    useGate.EnterWriteLock();   // 0.13.152: no hand-out is between its check and its mark while this decides
+                    try { if (!InUse(f.Name)) { try { f.Delete(); gone = true; } catch { } } }
+                    finally { useGate.ExitWriteLock(); }
+                    if (gone) { total -= len; used.TryRemove(f.Name, out _); Interlocked.Increment(ref Evicted); OnEvicted?.Invoke(f.FullName); }
+                }
             }
             catch (DirectoryNotFoundException) { }
         }

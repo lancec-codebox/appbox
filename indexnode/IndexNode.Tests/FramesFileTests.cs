@@ -143,6 +143,9 @@ public class FramesFileTests
                 var again = await Query(fs, q); Assert.Equal(remote, again);
                 Assert.Equal(3, FramesCache.Current.Downloads);   // warm: nothing more fetched
                 Assert.Empty(Directory.GetFiles(dir, "*.part"));
+                // 0.13.152: a reader whose cached copy goes away while it holds the path reads the store by range instead of failing
+                var held = await FramesReader.OpenAsync(fs, P.FramesFile("l0"), default); Assert.NotNull(held.LocalPath); int before = held.Requests; var viaDisk = await held.ReadAsync(0, 16, default);
+                File.Delete(held.LocalPath!); var viaStore = await held.ReadAsync(0, 16, default); Assert.Equal(viaDisk, viaStore); Assert.Null(held.LocalPath); Assert.Equal(before + 1, held.Requests);
                 // bounded: a cache with room for two evicts the least recently used
                 var small = new FramesCache(Tmp(), size * 5L / 2) { ProtectSeconds = 0 };
                 var trace = new List<string>(); foreach (var id in new[] { "l0", "l1", "l2" }) { await small.EnsureAsync(fs, P.FramesFile(id), null, size, default); trace.Add(string.Join('|', Directory.GetFiles(small.Dir).Select(Path.GetFileName))); }
