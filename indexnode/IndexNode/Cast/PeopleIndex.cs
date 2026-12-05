@@ -142,23 +142,23 @@ public sealed class PeopleIndex
         for (int o2 = ver - keep; o2 >= 1; o2--) { var names = (await io.ListAsync(VersionDir(paths, o2), ct)).Select(e => e.Name).ToList(); if (names.Count == 0) break; foreach (var n in names) await io.DeleteAsync(n, ct); }
         // 0.13.146: every identity has a row in the media table (after head.json moved: the index is the source). Only the identities whose numbers changed in this build; a table fault is logged and never fails the build (`actors people --rows` rewrites them all).
         if (io.Writes && MediaTables.For(io.Store) is { } table)
-            try { var rows = PeopleRows.Rows(rowsBefore, PeopleRows.Stats(ups, reg), ver); int reqs = await PeopleRows.WriteAsync(table, rows, ct); rep = rep with { Note = rep.Note + $"; {rows.Count} person rows written ({reqs} table requests)" }; }
+            try { var rows = PeopleRows.Rows(rowsBefore, PeopleRows.Stats(ups, reg), ver); int reqs = await PeopleRows.WriteAsync(table, rows, ct); rep = rep with { Note = rep.Note + $"; {rows.Count} identity rows written ({reqs} table requests)" }; }
             catch (OperationCanceledException) { throw; }
-            catch (Exception e) { Log.Info($"people-index: the person rows were not written ({e.Message}); 'indexnode actors people --rows' rewrites them"); }
+            catch (Exception e) { Log.Info($"people-index: the identity rows were not written ({e.Message}); 'indexnode actors people --rows' rewrites them"); }
         return rep;
     }
 }
 
 /// <summary>
-/// 0.13.146 (owner, 2026-12-05: "creating table entries for all the actor identities"): one row per identity of the people index in the media table (PartitionKey "person", RowKey P and six
+/// 0.13.146 (owner, 2026-12-05: "creating table entries for all the actor identities"): one row per identity of the people index in the media table (PartitionKey "actor", RowKey P and six
 /// digits, e.g. P004612) with what the index knows of it: productions, uploads, people, faces, the index version that last changed it, and `into` (the identity it was merged into; empty
 /// when live). The row is where an identity's display name and name votes live (written by other steps; nothing here touches them: every write is an Insert Or Merge).
 /// An identity that has no people any more (merged, or its uploads left the index) keeps its row with people = 0. The index stays the source of the numbers; the rows are its queryable copy.
-/// The old actors' rows (partition "actor") are not touched.
+/// The partition is the old actors' own ("actor": a row there is an actor under the id the service answers with); the two kinds are told apart by the key (A... the old index's actors, P... identities). The old rows are not touched.
 /// </summary>
 public static class PeopleRows
 {
-    public const string Partition = "person";
+    public const string Partition = ActorRows.Partition;
     public sealed record Stat(int Prods, int Uploads, int People, int Faces, int Into);
 
     /// <summary>What the index holds of every identity ever made.</summary>

@@ -94,7 +94,7 @@ public static class ActorsCommand
                 Console.WriteLine($"people index v{px.Version}: {px.Uploads.Count} uploads, {px.Count} people, {pstats.Count} identities ever made, {pstats.Values.Count(s => s.People > 0)} with people, {pstats.Values.Count(s => s.Prods >= 2)} in 2+ productions, {pstats.Values.Count(s => s.Into != 0)} merged into another");
                 if (dry || outLocal != null || MediaTables.For(store) is not { } ptable) { Console.WriteLine($"{(dry ? "dry run" : outLocal != null ? "--out-local" : "no media table configured")}: {prows.Count} rows not written; store ops {StoreMeter.Current.Total - ops0}"); return 0; }
                 int preqs = await PeopleRows.WriteAsync(ptable, prows, ct);
-                Console.WriteLine($"{prows.Count} person rows written to partition '{PeopleRows.Partition}' ({preqs} table requests); store ops {StoreMeter.Current.Total - ops0}"); return 0;
+                Console.WriteLine($"{prows.Count} identity rows written to partition '{PeopleRows.Partition}' ({preqs} table requests); store ops {StoreMeter.Current.Total - ops0}"); return 0;
             }
             var rep = await PeopleIndex.BuildAsync(io, ct, async id => { aiDocs ??= await VideoJson.ReadManyAsync(store, paths, new List<string>(), ct, all: true); return ActorsStage.AiFlag((aiDocs.TryGetValue(id, out var d) ? d : await VideoJson.ReadAsync(store, paths, id, ct))?.Root); }, null, pth, 2, a.Has("again"), a.Has("from-scratch"));
             Console.WriteLine(rep.Note); foreach (var l in io.Log) Console.WriteLine("  " + l);
