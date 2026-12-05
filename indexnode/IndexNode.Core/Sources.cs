@@ -9,6 +9,14 @@ public static partial class Sources
     [GeneratedRegex(@"[?&]list=([A-Za-z0-9_-]+)")] private static partial Regex ListParam();
     [GeneratedRegex(@"youtube\.com/channel/(UC[A-Za-z0-9_-]{22})")] private static partial Regex ChannelPath();
 
+    [GeneratedRegex(@"youtube\.com/(@[^/?#\s]+)", RegexOptions.IgnoreCase)] private static partial Regex HandlePath();
+    /// <summary>0.13.151: the @handle a channel address names (percent-decoded), or null.</summary>
+    public static string? HandleOf(string? url)
+    {
+        var m = HandlePath().Match(url ?? ""); if (!m.Success) return null;
+        try { return Uri.UnescapeDataString(m.Groups[1].Value); } catch (UriFormatException) { return m.Groups[1].Value; }
+    }
+
     public static string[] ParseTabs(string? s) =>
         string.IsNullOrWhiteSpace(s) ? ["videos"] : s.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(t =>
             t is "videos" or "shorts" ? t : throw new ArgumentException($"unknown tab '{t}' (videos, shorts)")).ToArray();

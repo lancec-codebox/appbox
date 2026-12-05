@@ -2,7 +2,7 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <!-- The page has its own version: CI publishes it on the rolling release when this number is new, and the app loads the newest page that is newer than the one inside it.
      Raise ui-version with every change to this file; ui-min-host is the oldest app whose bridge this page needs. -->
-<meta name="ui-version" content="0.1.11.3"><meta name="ui-min-host" content="0.1.8">
+<meta name="ui-version" content="0.1.11.4"><meta name="ui-min-host" content="0.1.8">
 <title>IndexNode</title>
 <style>
  :root{--bg:#f4f5f7;--card:#fff;--ink:#16181d;--mute:#5d6470;--line:#dfe2e8;--accent:#1f5fbf;--accent-ink:#fff;--ok:#1a7f43;--bad:#b3261e;--warn:#9a5b00;--chip:#e7eaf0;--log-bg:#11141a;--log-ink:#d5d9e0}
@@ -125,7 +125,7 @@
  <div class="card"><h2>Sources</h2><div class="pad">
   <div id="srsum" style="color:var(--mute)">Open this tab to load the list.</div>
   <div class="seg" style="margin-top:8px"><button class="b on" data-m="all">All</button><button class="b" data-m="work">Work waiting</button><button class="b" data-m="trusted">Trusted</button><button class="b" data-m="halted">Halted</button><button class="b" id="srload">Refresh</button></div>
-  <input type="search" id="srq" placeholder="Filter by name" style="margin-top:8px">
+  <input type="search" id="srq" placeholder="Name, @handle, id or YouTube address" autocomplete="off" autocapitalize="off" spellcheck="false" style="margin-top:8px">
   <div class="msg" id="srmsg"></div></div></div>
  <div class="card"><h2>Add a source</h2><div class="pad">
   <input type="url" id="sraurl" placeholder="YouTube channel, playlist or video address" autocomplete="off" autocapitalize="off" spellcheck="false">
@@ -346,7 +346,18 @@ $('pltable').onclick=e=>{const r=e.target.closest('.plrow');if(!r)return;plKey=r
 // The list and every change go through the service (GET /v1/sources, POST /v1/sources/<id>); nothing is decided on the phone.
 let SR=null, SRWALK=null, srMode='all', srShown=0, srLoading=false; const SRPAGE=30;
 const srList=()=>{const q=$('srq').value.trim().toLowerCase();let l=(SR||[]).filter(x=>srMode==='work'?(x.waiting+x.ready+x.unclassified)>0:srMode==='trusted'?x.trusted:srMode==='halted'?x.halted:true);
- if(q)l=l.filter(x=>((x.name||'')+' '+x.id).toLowerCase().includes(q));return l;};
+ if(q){const k=srKeys($('srq').value);l=l.filter(x=>{const h=srHay(x);return k.some(y=>h.includes(y));});}return l;};
+// 0.1.11.4 (IndexNode 0.13.151; owner 2026-12-05: "if I paste a channel URL or the name or whatever into the search box, I want it to actually show up"): the filter takes a name, the name YouTube shows,
+// a @handle, an id, or a pasted YouTube address (its channel id, playlist id or @handle). Case, spaces and dashes do not matter.
+const srNorm=s=>String(s||'').normalize('NFKC').toLowerCase().replace(/[\s\-_.·|,'"()\[\]]+/g,'');
+const srHay=x=>[x.name,x.title,x.handle,x.id,x.url].map(srNorm).join('\u00a7');
+function srKeys(q){let s=String(q||'').trim();try{s=decodeURIComponent(s);}catch(e){}
+ const k=[];let m;
+ if(m=s.match(/UC[A-Za-z0-9_-]{22}/))k.push(srNorm(m[0]));
+ if(m=s.match(/[?&]list=([A-Za-z0-9_-]+)/))k.push(srNorm(m[1]));
+ if(m=s.match(/youtube\.com\/(@[^\/?#\s]+)/i))k.push(srNorm(m[1]));
+ if(!k.length&&!/^https?:\/\//i.test(s)){const n=srNorm(s);if(n)k.push(n);}
+ return k;}
 // 0.1.10.3 (IndexNode 0.13.132; owner, 2026-12-02: "it says that there are 25 things listed, it doesn't account for all of those 25"): every upload of a source in exactly one place.
 // The list gives the uploads whose queue entries record the source; for a source with member rows in the table the card then asks for its members' places, which add up to what was listed
 // (a playlist's videos are often queued under their channels).
@@ -364,6 +375,7 @@ const srVer=(a,b)=>{const x=String(a||'0').split('.').map(Number),y=b.split('.')
 const srDirect=()=>!!S&&srVer(S.hostVersion,'0.1.11')&&srVer(S.pluginVersion,'0.1.6');
 const srCard=x=>'<div class="card res src" id="sr_'+esc(x.id)+'" data-id="'+esc(x.id)+'">'
  +'<div class="trow">'+(x.thumb?'<img loading="lazy" alt="" src="https://i.ytimg.com/vi/'+encodeURIComponent(x.thumb)+'/mqdefault.jpg">':'')+'<div class="t">'+esc(x.name||x.id)+'</div></div>'
+ +(x.handle||(x.title&&x.title!==x.name)?'<div class="sub">'+esc([x.handle,x.title&&x.title!==x.name?x.title:''].filter(Boolean).join(' \u00b7 '))+'</div>':'')
  +'<div class="head">'+(x.halted?'<span class="chip bad">Halted</span>':'')+(x.trusted?'<span class="chip ok">Trusted</span>':'')+(x.listingQueued?'<span class="chip warn">Listing queued</span>':'')+'<span class="chip">Priority '+x.priority+'</span>'+(x.walk?'<span class="chip">Walk #'+x.walk+'</span>':'')+'</div>'
  +'<div class="sub">'+esc([x.kind,x.subscribers?x.subscribers.toLocaleString()+' subscribers':'',x.members!=null?x.members+' listed':'',x.lastListed?'last listed '+plWhen(x.lastListed):'never listed',x.schedule?'schedule '+x.schedule:''].filter(Boolean).join(' · '))+'</div>'
  +(x.lastResult?'<div class="sub">'+esc('Last listing: '+x.lastResult)+'</div>':'')
@@ -393,7 +405,7 @@ $('sradd').onclick=async()=>{const u=$('sraurl').value.trim(),m=$('sramsg'),p=pa
  try{const r=srCanAdd()?await call('plugin',{op:'addSource',url:u,priority:p}):await api('POST','/v1/sources',{json:{url:u,priority:p,by:(S&&S.nodeName)||''}});
   m.className='msg ok';m.textContent=(r.added?'Added ':'Already a source: ')+(r.name||r.id)+(r.added?' at priority '+r.priority:'')+'. '
    +(r.listed!=null?r.listed+' listed through Medusa'+(r.result?' ('+r.result+')':'')+'.':r.listError?'Not listed yet: '+r.listError:r.added?'Its first listing is queued for a node.':'');
-  $('sraurl').value='';await srLoad();}
+  $('sraurl').value='';if(r.id){$('srq').value=r.id;srMode='all';for(const o of document.querySelectorAll('#t-sources .seg button[data-m]'))o.classList.toggle('on',o.dataset.m==='all');}await srLoad();}   // 0.1.11.4: the list shows the source that was added or was there already
  catch(e){m.className='msg bad';m.textContent='Not added: '+String(e&&e.message||e).replace(/^[A-Za-z]+Exception: /,'');}
  $('sradd').disabled=false;};
 // 0.1.11.2 (IndexNode 0.13.140, plugin 0.1.8; owner 2026-12-03: "add videos from a source without adding a source"): Medusa lists the address, the service queues each video

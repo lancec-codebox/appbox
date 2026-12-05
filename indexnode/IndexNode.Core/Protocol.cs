@@ -301,6 +301,9 @@ public sealed class JobDescriptor
     public string? Source { get; set; }
     /// <summary>0.13.128, on a channel source: its subscriber count as its last listing reported it (the walk takes channels with more subscribers first). Null: not known.</summary>
     public long? Subscribers { get; set; }
+    /// <summary>0.13.151, on a channel source: its @handle and YouTube's title for the channel, as a listing, whoever added it or the uploads' records said them, so the list of sources can be searched by them. Null: not known.</summary>
+    public string? Handle { get; set; }
+    public string? ChannelTitle { get; set; }
     /// <summary>0.13.128, on a source: when the download service last folded a FULL listing of it (every video, with the subscriber count). Null: never; in walk mode such a source is listed before anything is downloaded.</summary>
     public string? ListedFull { get; set; }
     /// <summary>Claim priority (idx_priority): higher first, default 0. Jobs this job creates carry it; a source's priority goes to its downloads.</summary>
@@ -380,6 +383,9 @@ public sealed class RunResult
     public bool? Full { get; set; }
     /// <summary>0.13.128: the channel's subscriber count, when the listing gave one.</summary>
     public long? Subscribers { get; set; }
+    /// <summary>0.13.151: the channel's @handle and title, when the listing gave them.</summary>
+    public string? Handle { get; set; }
+    public string? ChannelTitle { get; set; }
     public const int InlineMax = 8_000;   // 0.13.117: a full listing is big; the done line (body + result) must stay under JobQueue.MaxLineBytes (16 KiB)
 }
 

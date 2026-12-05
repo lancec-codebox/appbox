@@ -123,4 +123,24 @@ public class SourceAdminTests
         Assert.Equal(["ch-A", "pl-B"], SourceAdmin.List(q).Select(r => r.Id));
         Assert.Equal(0, await SourceAdmin.SetPriorityAsync(q, "ch-A", 300, null, false, default));
     }
+
+    [Fact]
+    public async Task A_channel_source_gets_its_handle_and_title_from_the_listing_line_and_from_the_uploads_records()
+    {
+        // 0.13.151 (owner 2026-12-05): youtube.com/@Heart-beating-Screening was a source already, stored as 花间短剧场, and the app's filter could not find it
+        var a = RefreshStage.ParseAbout(RefreshStage.SubsMark + "\t20900\t@Heart-beating-Screening\t花间短剧场")!; Assert.Equal((20900L, "@Heart-beating-Screening", "花间短剧场"), (a.Subscribers, a.Handle, a.Title));
+        var na = RefreshStage.ParseAbout(RefreshStage.SubsMark + "\tNA\tNA\tNA")!; Assert.Null(na.Subscribers); Assert.Null(na.Handle); Assert.Null(na.Title);
+        Assert.Equal(12345, RefreshStage.ParseAbout(RefreshStage.SubsMark + "\t12345")!.Subscribers);   // an older node's line
+        Assert.Null(RefreshStage.ParseAbout("abcdefghijk\tUCx\tChan\t100\tpublic\tNA\tNA\tT"));
+        Assert.Equal("@甜椰子剧场", Sources.HandleOf("https://m.youtube.com/@%E7%94%9C%E6%A4%B0%E5%AD%90%E5%89%A7%E5%9C%BA/videos")); Assert.Null(Sources.HandleOf("https://www.youtube.com/channel/UCx"));
+        static System.Text.Json.Nodes.JsonObject Rec(string channel, string date, string? handle, string? title) => new() { ["youtube"] = new System.Text.Json.Nodes.JsonObject { ["channelId"] = channel, ["uploadDate"] = date, ["channel"] = title, ["info"] = handle == null ? null : new System.Text.Json.Nodes.JsonObject { ["uploader_id"] = handle } } };
+        var names = SourceAdmin.NamesFromRecords([Rec("A", "20260801", "@old-handle", "Old Title"), Rec("A", "20260907", "@alpha", "Alpha Short Drama"), Rec("A", "20260910", null, null), Rec("B", "20260101", "@beta", "Beta"), new()]);
+        Assert.Equal(("@alpha", "Alpha Short Drama"), names["A"]);                                        // the channel's newest upload says it
+        var q = await QueueAsync();
+        Assert.Equal((1, 1), await SourceAdmin.SetNamesAsync(q, names, true, default)); Assert.Null(q.Read(st => st.Entry("ch-A", "refresh")!.Job!.Handle));   // dry
+        Assert.Equal((1, 1), await SourceAdmin.SetNamesAsync(q, names, false, default));
+        var row = SourceAdmin.List(q).First(r => r.Id == "ch-A"); Assert.Equal(("@alpha", "Alpha Short Drama", "Alpha", 0), (row.Handle, row.Title, row.Name, row.Priority));
+        Assert.Null(SourceAdmin.List(q).First(r => r.Id == "pl-B").Handle);                                   // a playlist is left alone
+        Assert.Equal((1, 0), await SourceAdmin.SetNamesAsync(q, new Dictionary<string, (string? Handle, string? Title)> { ["A"] = ("@other", "Other") }, false, default));   // what a source has is kept
+    }
 }

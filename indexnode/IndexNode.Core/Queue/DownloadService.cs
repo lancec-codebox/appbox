@@ -240,6 +240,7 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
         if (res.Follow is { Count: > 0 } follow) await Sources.AddBatchAsync(full, follow, ct);
         var body = Sources.Clone(job); body.Result = null; if (res.Modified != null) body.LastModified = res.Modified;
         if (res.Subscribers is { } subs) body.Subscribers = subs;   // 0.13.128: the walk takes channels with more subscribers first
+        if (job.Kind == "channel") { if (res.Handle is { Length: > 0 } hd) body.Handle = hd; if (res.ChannelTitle is { Length: > 0 } tl) body.ChannelTitle = tl; }   // 0.13.151: what the list of sources is searched by
         if (fullListing) body.ListedFull = at;
         body.Found = (body.Found ?? 0) + added;
         if (plan != null && known is { Count: > 0 } && plan.New.Count > 0) body.LastModified = at;   // a later new upload moves the source's modified time (the first look keeps the downloader's)
@@ -678,9 +679,16 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
         }
         var job = JobDescriptor.NewSource(kind, ytId!.Trim(), string.IsNullOrWhiteSpace(name) ? ytId.Trim() : name.Trim(), "dynamic", ["videos"], false, kind == "playlist" ? -1 : 0, 480);
         job.Priority = priority;
+        string? handle = kind == "channel" ? Sources.HandleOf(url) : null;   // 0.13.151: whoever resolved a @handle address has shown which channel the handle is: kept, so the list finds the source by it
+        job.Handle = handle;
         await full.PollAsync(ct);
         bool made = await Sources.AddAsync(full, job, ct);
         var e = full.Read(st => st.Entry(job.JobId, "refresh"))!;
+        if (!made && handle != null && e.Job is { Handle: null } had)
+        {
+            var upd = Sources.Clone(had); upd.Handle = handle; await full.AppendLinesAsync([new QLine { T = "upd", S = job.JobId, Stage = "refresh", Job = upd }], ct);
+            e = full.Read(st => st.Entry(job.JobId, "refresh"))!;
+        }
         Log.Info($"download service: source {job.JobId} ({job.Name}) {(made ? "added" : "exists already")} by {by}");
         return new AddedSource(job.JobId, e.Job?.Kind ?? kind, e.Job?.Name ?? job.Name!, made, SourceWalk.PriorityOf(e));
     }

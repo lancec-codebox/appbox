@@ -75,6 +75,7 @@ public static class Program
         indexnode enqueue --listing <file> [--priority N] [--dry-run]   (0.13.140: the videos of a listing made elsewhere: lines "url<TAB>id<TAB>channel_id<TAB>channel<TAB>duration<TAB>availability<TAB>upload_date<TAB>timestamp<TAB>title"; no yt-dlp call, one batch append per chunk)
         indexnode priority set <N> --job <id>... | --from <file> | --channel <id|url> [--stage download] [--with-steps]
         indexnode priority list [--stage S] [--top 20]
+        indexnode sources names [--dry]   (0.13.151: channel sources get the @handle and YouTube title their uploads' records say, for the app's source filter; no YouTube call)
         indexnode sources priority <source id|url|video url> N   (re-tags the source's pending jobs; lists the playlist/channel with yt-dlp to match older jobs: run it on a machine YouTube allows, e.g. a residential one)
         indexnode enqueue --from watch-later [--max-height 480]
         indexnode browser login | status
@@ -572,6 +573,16 @@ public static class Commands
                 }
                 var r = await PriorityTool.SetSourceAsync(queue, sid, np, listed, default);
                 Console.WriteLine($"{sid}: priority {np}; {r.Videos} video(s), {r.Changed} job(s) changed, skipped {r.Skipped.Values.Sum()}{(r.Skipped.Count > 0 ? " (" + string.Join(", ", r.Skipped.Select(k => $"{k.Value} {k.Key}")) + ")" : "")}{(r.Matched > 0 ? $"; {r.Matched} older job(s) matched by the listing" : "")}");
+                return 0;
+            }
+            case "names":
+            {
+                // 0.13.151: `sources names [--dry]`: every channel source without a @handle or a YouTube title gets the one its uploads' records say (one read of videos.agg, no YouTube call),
+                // so the list of sources (GET /v1/sources, the app's filter) finds it by them
+                var docs = await VideoAggregate.ReadManyAsync(store, paths, null, default) ?? throw new ArgumentException("this store has no videos.agg");
+                var names = SourceAdmin.NamesFromRecords(docs.Values.Select(d => d.Root));
+                var (chans, changed) = await SourceAdmin.SetNamesAsync(queue, names, a.Has("dry"), default);
+                Console.WriteLine($"{chans} channel source(s); the records name {names.Count} channel(s); {changed} source(s) {(a.Has("dry") ? "would get" : "got")} a @handle or a title{(a.Has("dry") ? " (dry run: nothing written)" : "")}");
                 return 0;
             }
             case "trust":

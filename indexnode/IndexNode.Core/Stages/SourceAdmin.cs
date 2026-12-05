@@ -14,7 +14,7 @@ public static class SourceAdmin
     /// <summary>The kinds of rejection the rules themselves give: a trusted source's upload turned down for one of these stays turned down.</summary>
     static readonly string[] RuleKinds = ["short", "no length", "unavailable"];
 
-    public sealed record Row(string Id, string? Kind, string? Name, string Url, int Priority, string? Schedule, bool Trusted, bool Halted, string? HaltReason, int? Members, string? LastListed, string? NextListing, int Waiting, int Ready, int HeldAi, int Unclassified, string? LastResult = null, bool ListingQueued = false, int? Walk = null, long? Subscribers = null, bool ListedFull = false, SortedDictionary<string, int>? Account = null, string? Thumb = null);
+    public sealed record Row(string Id, string? Kind, string? Name, string Url, int Priority, string? Schedule, bool Trusted, bool Halted, string? HaltReason, int? Members, string? LastListed, string? NextListing, int Waiting, int Ready, int HeldAi, int Unclassified, string? LastResult = null, bool ListingQueued = false, int? Walk = null, long? Subscribers = null, bool ListedFull = false, SortedDictionary<string, int>? Account = null, string? Thumb = null, string? Handle = null, string? Title = null);
 
     /// <summary>0.13.127: since 0.13.117 a listing's outcome is written to the source's row in the media table (lastFullAt, present, lastResult), not to the queue job, so the list takes it from there:
     /// one query of the <c>source</c> partition. Without it a source listed an hour ago still read "never listed" on the phone (2026-12-02, pl-PLGLAUWiHi0zo). Null table: the rows as they are.</summary>
@@ -63,7 +63,7 @@ public static class SourceAdmin
             var e = s.Entries["refresh"]; var j = e.Job; var c = counts.GetValueOrDefault(s.Id) ?? new int[4];
             bool halted = e.State == "failed" && (e.LastError?.StartsWith("source halted: ", StringComparison.Ordinal) ?? false);
             bool queued = e.State == "pending" && e.Priority == Protocol.RefreshNowPriority;   // a listing asked for by hand (or a new source's first look) that no node has taken yet
-            return new Row(s.Id, j?.Kind, j?.Name, UrlOf(j, s.Id), j?.Priority ?? (queued ? 0 : e.Priority), j?.Schedule ?? j?.Every, j?.Trusted == true, halted, halted ? e.LastError : null, j?.Members, j?.LastRefresh ?? j?.LastLookup, j?.NextRefresh, c[0], c[1], c[2], c[3], null, queued, place.TryGetValue(s.Id, out var pl) ? pl : null, j?.Subscribers, j?.ListedFull != null, null, newest.TryGetValue(s.Id, out var th) ? th.Id : null);
+            return new Row(s.Id, j?.Kind, j?.Name, UrlOf(j, s.Id), j?.Priority ?? (queued ? 0 : e.Priority), j?.Schedule ?? j?.Every, j?.Trusted == true, halted, halted ? e.LastError : null, j?.Members, j?.LastRefresh ?? j?.LastLookup, j?.NextRefresh, c[0], c[1], c[2], c[3], null, queued, place.TryGetValue(s.Id, out var pl) ? pl : null, j?.Subscribers, j?.ListedFull != null, null, newest.TryGetValue(s.Id, out var th) ? th.Id : null, j?.Handle, j?.ChannelTitle);
         }).OrderByDescending(r => r.Priority).ThenBy(r => r.Name ?? r.Id, StringComparer.OrdinalIgnoreCase).ToList();
     });
 
@@ -136,5 +136,40 @@ public static class SourceAdmin
         lines.AddRange(ids.Select(id => new QLine { T = "pri", S = id, Pri = priority }));
         if (!dry) foreach (var chunk in JobQueue.Chunks(lines, _ => 60)) await full.AppendLinesAsync(chunk, ct);
         return ids.Count;
+    }
+
+    /// <summary>0.13.151 (owner 2026-12-05: a source was not found in the app by its @handle or by the name YouTube shows): each channel's @handle and YouTube title from the uploads we hold a record of
+    /// (video.json's youtube section; the channel's newest upload says it). No YouTube call. For <see cref="SetNamesAsync"/>.</summary>
+    public static Dictionary<string, (string? Handle, string? Title)> NamesFromRecords(IEnumerable<System.Text.Json.Nodes.JsonObject> roots)
+    {
+        var best = new Dictionary<string, (string Date, string? Handle, string? Title)>(StringComparer.Ordinal);
+        foreach (var root in roots)
+        {
+            if (root["youtube"] is not System.Text.Json.Nodes.JsonObject yt || yt["channelId"]?.ToString() is not { Length: > 0 } cid) continue;
+            string date = yt["uploadDate"]?.ToString() ?? "";
+            string? handle = (yt["info"] as System.Text.Json.Nodes.JsonObject)?["uploader_id"]?.ToString() is { Length: > 1 } h && h[0] == '@' ? h : null, title = yt["channel"]?.ToString() is { Length: > 0 } t ? t : null;
+            if (handle == null && title == null) continue;
+            if (!best.TryGetValue(cid, out var b)) { best[cid] = (date, handle, title); continue; }
+            bool newer = string.CompareOrdinal(date, b.Date) > 0;
+            best[cid] = (newer ? date : b.Date, newer ? handle ?? b.Handle : b.Handle ?? handle, newer ? title ?? b.Title : b.Title ?? title);
+        }
+        return best.ToDictionary(k => k.Key, k => (k.Value.Handle, k.Value.Title), StringComparer.Ordinal);
+    }
+
+    /// <summary>0.13.151: every channel source that has no @handle or no title gets the one <paramref name="byChannel"/> has for its channel id (an upd line each, 60 to an append); what a source has already is kept.
+    /// Returns (channel sources, sources changed).</summary>
+    public static async Task<(int Channels, int Changed)> SetNamesAsync(JobQueue full, IReadOnlyDictionary<string, (string? Handle, string? Title)> byChannel, bool dry, CancellationToken ct)
+    {
+        await full.PollAsync(ct); var lines = new List<QLine>(); int channels = 0;
+        foreach (var (id, job) in full.Read(st => st.Subjects.Values.Where(s => s.Entries.TryGetValue("refresh", out var e) && e.Job is { Kind: "channel" }).Select(s => (s.Id, s.Entries["refresh"].Job!)).ToList()))
+        {
+            channels++;
+            if (job.Id is not { Length: > 0 } cid || !byChannel.TryGetValue(cid, out var n)) continue;
+            string? handle = job.Handle ?? n.Handle, title = job.ChannelTitle ?? n.Title;
+            if (handle == job.Handle && title == job.ChannelTitle) continue;
+            var upd = Sources.Clone(job); upd.Handle = handle; upd.ChannelTitle = title; lines.Add(new QLine { T = "upd", S = id, Stage = "refresh", Job = upd });
+        }
+        if (!dry) foreach (var chunk in JobQueue.Chunks(lines, _ => 60)) await full.AppendLinesAsync(chunk, ct);
+        return (channels, lines.Count);
     }
 }

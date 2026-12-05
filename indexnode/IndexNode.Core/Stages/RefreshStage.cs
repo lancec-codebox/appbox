@@ -51,17 +51,30 @@ public sealed partial class RefreshStage(ITools tools, IStore store, Func<DateTi
     }
 
     /// <summary>0.13.128: one more line, printed once per listed tab after its videos: the channel's subscriber count (yt-dlp's channel_follower_count of the listing itself).</summary>
-    public const string SubsMark = "##subs", SubsPrint = "playlist:" + SubsMark + "\t%(channel_follower_count)s";
+    public const string SubsMark = "##subs", SubsPrint = "playlist:" + SubsMark + "\t%(channel_follower_count)s\t%(uploader_id)s\t%(channel)s";   // 0.13.151: and the channel's @handle and title
     /// <summary>The subscriber count the last <see cref="ListAsync"/> saw; null when the listing gave none (a playlist, an older yt-dlp).</summary>
     public long? LastSubscribers { get; private set; }
     public static long? ParseSubs(string line) { var p = line.TrimEnd('\r').Split('\t'); return p.Length > 1 && p[0] == SubsMark && long.TryParse(p[1].Trim(), out var n) && n >= 0 ? n : null; }
 
-    public async Task<List<Entry>> ListAsync(JobDescriptor j, int end, CancellationToken ct) { var (all, subs) = await ListWithAsync(tools, j, end, ct); LastSubscribers = subs; return all; }
+    /// <summary>0.13.151: what the listing's channel line said: the subscriber count, the @handle, YouTube's title for the channel. Each null when the line did not give it.</summary>
+    public sealed record About(long? Subscribers, string? Handle, string? Title);
+    public static About? ParseAbout(string line)
+    {
+        var p = line.TrimEnd('\r').Split('\t'); if (p[0] != SubsMark) return null;
+        string? F(int i) => p.Length > i && p[i].Trim() is { Length: > 0 } v && v != "NA" ? v : null;
+        return new About(F(1) is { } s && long.TryParse(s, out var n) && n >= 0 ? n : null, F(2) is { Length: > 1 } h && h[0] == '@' ? h : null, F(3));
+    }
+    public About LastAbout { get; private set; } = new(null, null, null);
+
+    public async Task<List<Entry>> ListAsync(JobDescriptor j, int end, CancellationToken ct) { var (all, about) = await ListAboutAsync(tools, j, end, ct); LastSubscribers = about.Subscribers; LastAbout = about; return all; }
 
     /// <summary>0.13.133: the listing itself, with nothing but the tools (the phone's direct listing uses it): every video of the source's tabs, and the subscriber count when the listing gave one.</summary>
-    public static async Task<(List<Entry> Listed, long? Subscribers)> ListWithAsync(ITools tools, JobDescriptor j, int end, CancellationToken ct)
+    public static async Task<(List<Entry> Listed, long? Subscribers)> ListWithAsync(ITools tools, JobDescriptor j, int end, CancellationToken ct) { var (all, about) = await ListAboutAsync(tools, j, end, ct); return (all, about.Subscribers); }
+
+    /// <summary>0.13.151: the listing with everything its channel line said (<see cref="About"/>).</summary>
+    public static async Task<(List<Entry> Listed, About About)> ListAboutAsync(ITools tools, JobDescriptor j, int end, CancellationToken ct)
     {
-        var all = new List<Entry>(); long? LastSubscribers = null;
+        var all = new List<Entry>(); var about = new About(null, null, null);
         string? lastError = null; int failed = 0;
         var urls = ListingUrls(j);
         foreach (var url in urls)
@@ -70,18 +83,18 @@ public sealed partial class RefreshStage(ITools tools, IStore store, Func<DateTi
             if (r.ExitCode != 0 && (r.Stderr ?? "").Contains("does not have a", StringComparison.OrdinalIgnoreCase) && r.Stderr!.Contains(" tab", StringComparison.OrdinalIgnoreCase)) continue;   // 0.13.2: a missing tab (a channel with no Shorts tab) is an empty listing, not a failure
             if (r.ExitCode != 0) { failed++; lastError = r.Stderr; continue; }
             foreach (var line in r.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries))
-                if (ParseSubs(line) is { } subs) LastSubscribers = Math.Max(LastSubscribers ?? 0, subs);
+                if (ParseAbout(line) is { } ab) about = new About(ab.Subscribers is { } subs ? Math.Max(about.Subscribers ?? 0, subs) : about.Subscribers, about.Handle ?? ab.Handle, about.Title ?? ab.Title);
                 else if (ParseLine(line) is { } e && all.All(x => x.Id != e.Id)) all.Add(e);
         }
         if (failed > 0 && failed == urls.Length) YtDlp.Throw(lastError ?? "");
-        return (all, LastSubscribers);
+        return (all, about);
     }
 
     /// <summary>A full listing as the result the download service folds (what a refresh run reports).</summary>
-    public static RunResult FullResult(JobDescriptor job, IReadOnlyList<Entry> listed, long? subscribers, DateTimeOffset now)
+    public static RunResult FullResult(JobDescriptor job, IReadOnlyList<Entry> listed, long? subscribers, DateTimeOffset now, About? about = null)
     {
         var pubs = PubsOf(listed, now);
-        return new RunResult { Full = true, Subscribers = job.Kind == "channel" ? subscribers : null, Listed = listed.Select(e => new ListedEntry { Id = e.Id, Title = e.Title, Duration = e.Duration, ChannelId = e.ChannelId, ChannelName = e.ChannelName, Availability = e.Availability, Pub = pubs[e.Id].Pub, PubSource = pubs[e.Id].Source }).ToList() };
+        return new RunResult { Full = true, Subscribers = job.Kind == "channel" ? subscribers : null, Handle = job.Kind == "channel" ? about?.Handle : null, ChannelTitle = job.Kind == "channel" ? about?.Title : null, Listed = listed.Select(e => new ListedEntry { Id = e.Id, Title = e.Title, Duration = e.Duration, ChannelId = e.ChannelId, ChannelName = e.ChannelName, Availability = e.Availability, Pub = pubs[e.Id].Pub, PubSource = pubs[e.Id].Source }).ToList() };
     }
 
     public static string RequestsDir(Paths p) => $"{p.Prefix}requests/sources/";
@@ -145,7 +158,7 @@ public sealed partial class RefreshStage(ITools tools, IStore store, Func<DateTi
         var pubs = PubsOf(listed, now());
         var result = new RunResult
         {
-            Full = true, Subscribers = job.Kind == "channel" ? LastSubscribers : null,
+            Full = true, Subscribers = job.Kind == "channel" ? LastSubscribers : null, Handle = job.Kind == "channel" ? LastAbout.Handle : null, ChannelTitle = job.Kind == "channel" ? LastAbout.Title : null,
             Listed = listed.Select(e => new ListedEntry { Id = e.Id, Title = e.Title, Duration = e.Duration, ChannelId = e.ChannelId, ChannelName = e.ChannelName, Availability = e.Availability, Pub = pubs[e.Id].Pub, PubSource = pubs[e.Id].Source }).ToList(),
         };
 

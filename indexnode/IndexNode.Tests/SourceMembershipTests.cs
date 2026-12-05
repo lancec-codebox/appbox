@@ -78,11 +78,13 @@ public class SourceMembershipTests
         var r = await Rig.Make("ch-UCdddddddddddddddddddddd");
         await r.Svc.TopUpAsync(default); Assert.NotNull(r.Work.Read(w => w.Entry(r.Source, "refresh")));   // its listing is due: a copy waits on the work queue for a node
         var spec = await r.Svc.ListingSpecAsync(r.Source, default); Assert.Equal(("channel", r.Source[3..]), (spec!.Kind, spec.Id));
-        var res = Full(Enumerable.Range(0, 5)); res.Subscribers = 1234;
+        var res = Full(Enumerable.Range(0, 5)); res.Subscribers = 1234; res.Handle = "@delta-drama"; res.ChannelTitle = "Delta Drama";
         var said = await r.Svc.FoldDirectListingAsync(r.Source, res, "phone-1", default);
         Assert.Contains("5 listed", said);
         Assert.Equal(5, r.Samples); Assert.Equal(r.Now, r.Row(0)["firstSeen"]!.GetValue<string>()); Assert.Equal(5, r.T.Props("source", r.Source)!["listed"]!.GetValue<int>());
         var e = r.Full.Read(f => f.Entry(r.Source, "refresh"))!; Assert.Equal(("pending", 1234L, r.Now), (e.State, e.Job!.Subscribers, e.Job.ListedFull));
+        Assert.Equal(("@delta-drama", "Delta Drama"), (e.Job.Handle, e.Job.ChannelTitle));                 // 0.13.151: the listing's handle and title stay on the source
+        var listedRow = (await r.Svc.SourcesAsync(default)).First(x => x.Id == r.Source); Assert.Equal(("@delta-drama", "Delta Drama"), (listedRow.Handle, listedRow.Title));
         Assert.True(string.CompareOrdinal(e.Due, r.Now) > 0);                                            // satisfied: due again at its schedule's next time (1d), not now
         Assert.Null(r.Work.Read(w => w.Entry(r.Source, "refresh")));                                    // the copy that waited for a node is gone
         await r.Svc.FoldDirectListingAsync(r.Source, Full(Enumerable.Range(0, 6)), "phone-1", default); // again, one more video: only that one is new
@@ -101,6 +103,10 @@ public class SourceMembershipTests
         var e = r.Full.Read(f => f.Entry("pl-PLnewlist123", "refresh"))!; Assert.Equal(("pending", Protocol.RefreshNowPriority, "dynamic", 250), (e.State, e.Priority, e.Job!.Schedule, e.Job.Priority));   // its first listing is due now
         var c = await r.Svc.AddSourceAsync("https://www.youtube.com/@somehandle", "channel", "UCresolved0000000000000", "Some Channel", 0, "phone-1", default);   // the phone resolved the handle through Medusa
         Assert.Equal(("ch-UCresolved0000000000000", "Some Channel", true), (c.Id, c.Name, c.Added));
+        Assert.Equal("@somehandle", r.Full.Read(f => f.Entry(c.Id, "refresh"))!.Job!.Handle);                // 0.13.151: the handle the phone resolved is kept
+        Assert.Null(r.Full.Read(f => f.Entry(r.Source, "refresh"))!.Job!.Handle);
+        var known = await r.Svc.AddSourceAsync("https://m.youtube.com/@%E8%8A%B1%E9%97%B4", "channel", r.Source[3..], "x", 0, "phone-1", default);   // a source that is there and has no handle yet gets it
+        Assert.False(known.Added); Assert.Equal("@花间", r.Full.Read(f => f.Entry(r.Source, "refresh"))!.Job!.Handle);
         var again = await r.Svc.AddSourceAsync("https://www.youtube.com/playlist?list=PLnewlist123", null, null, null, 0, "phone-1", default);
         Assert.Equal((false, 250), (again.Added, again.Priority));                                        // there already: left as it is
         var ex = await Assert.ThrowsAsync<ArgumentException>(() => r.Svc.AddSourceAsync("https://www.youtube.com/@somehandle", null, null, null, 0, "x", default)); Assert.Contains("@handle", ex.Message);

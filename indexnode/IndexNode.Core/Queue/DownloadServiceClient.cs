@@ -92,8 +92,8 @@ public static class DownloadServiceClient
         var spec = await Send(HttpMethod.Get, null);
         var job = new JobDescriptor { Stage = "refresh", JobId = id, Kind = (string?)spec["kind"], Id = (string?)spec["ytId"], Name = (string?)spec["name"], Tabs = (spec["tabs"] as JsonArray)?.Select(x => (string)x!).ToArray() };
         if (job.Kind is not ("playlist" or "channel") || string.IsNullOrEmpty(job.Id)) throw new InvalidOperationException("the service gave no kind or id for " + id);
-        var (listed, subs) = await RefreshStage.ListWithAsync(tools, job, 0, ct);
-        var result = RefreshStage.FullResult(job, listed, subs, now());
+        var (listed, about) = await RefreshStage.ListAboutAsync(tools, job, 0, ct);
+        var result = RefreshStage.FullResult(job, listed, about.Subscribers, now(), about);
         var body = System.Text.Json.JsonSerializer.SerializeToNode(result, Protocol.Json)!.AsObject(); body["node"] = node;
         var said = await Send(HttpMethod.Post, body.ToJsonString());
         return new JsonObject { ["id"] = id, ["listed"] = listed.Count, ["subscribers"] = result.Subscribers, ["result"] = (string?)said["result"] };

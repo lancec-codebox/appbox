@@ -1,3 +1,11 @@
+## 0.13.151
+
+A source is found by its @handle, by the name YouTube shows, by its id or by a pasted address (owner, 2026-12-05: a channel pasted as `youtube.com/@Heart-beating-Screening` was "already a source" but could not be found in the app's list, where it is stored as 花间短剧场).
+- **A channel source keeps its @handle and YouTube's title for the channel** (`handle`, `channelTitle` on the source's job; `handle`, `title` in `GET /v1/sources`). They come from three places: a listing (the listing's channel line now also prints `uploader_id` and `channel`), an add from an address with a @handle that the phone resolved (`POST /v1/sources`; an existing source without a handle gets it too), and the uploads' records.
+- **`indexnode sources names [--dry]`** fills them for the sources that exist, from `videos.agg` (the channel's newest upload says it): one read of the aggregate, no YouTube call, one queue line per changed source, 60 to an append. What a source has is kept.
+- **Android page 0.1.11.4:** the Sources filter matches the stored name, the YouTube title, the @handle and the id, ignoring case, spaces and dashes; a pasted YouTube address is read for its channel id, playlist id or @handle. After Add, the list shows the source that was added or was there already. A card shows the @handle and, when it differs from the stored name, the YouTube title.
+- A playlist source gets neither (its listing names the playlist's owner, not a channel of ours).
+
 ## 0.13.150
 
 The service can keep the pictures it is searched with, and its answers (owner, 2026-12-05: for comparing a new version's answers with these before a release).
