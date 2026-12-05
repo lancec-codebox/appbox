@@ -64,7 +64,7 @@ public sealed class ActorsIndex
 
     void Index() { RowUpload = new int[Uploads.Sum(u => u.Units.Sum(x => x.Rows))]; RowUnit = new int[RowUpload.Length]; for (int i = 0; i < Uploads.Count; i++) for (int k = 0; k < Uploads[i].Units.Count; k++) { var u = Uploads[i].Units[k]; for (int r = 0; r < u.Rows; r++) { RowUpload[u.Row + r] = i; RowUnit[u.Row + r] = k; } } }
 
-    public static async Task<(ActorsIndex? Idx, string? HeadETag)> LoadAsync(ActorsIO io, CancellationToken ct, bool withVec = false, BlobContent? head = null, long vecCap = long.MaxValue, bool links = true, int? announced = null, int dim = 512)
+    public static async Task<(ActorsIndex? Idx, string? HeadETag)> LoadAsync(ActorsIO io, CancellationToken ct, bool withVec = false, BlobContent? head = null, long vecCap = long.MaxValue, bool links = true, int? announced = null, int dim = 512, bool codes = true)
     {
         var paths = io.Paths; BlobContent? hc = null; JsonObject h;
         if (announced is > 0) h = new JsonObject { ["version"] = announced, ["dim"] = dim };   // 0.13.28: the queue announced the version: its immutable files are read directly, head.json is not
@@ -76,6 +76,7 @@ public sealed class ActorsIndex
         foreach (var o in up.OfType<JsonObject>()) { if ((string?)o["r50etag"] is { Length: > 0 } re) x.R50ETags[(string)o["id"]!] = re; if ((int?)o["r50dim"] is > 0 and var rd) x.R50Dim = rd; }
         if (withVec && links && await io.GetAsync(dir + "links.json", ct) is { } lk && JsonNode.Parse(Encoding.UTF8.GetString(lk.Data)) is JsonObject lo) foreach (var kv in lo) x.Links[kv.Key] = (kv.Value as JsonArray ?? []).OfType<JsonArray>().Select(p => ((string)p[0]!, (string)p[1]!)).ToList();
         if (withVec && links && await io.GetAsync(dir + "pending.json", ct) is { } pj && JsonNode.Parse(Encoding.UTF8.GetString(pj.Data)) is JsonObject po) foreach (var kv in po) x.Pending[kv.Key] = (kv.Value as JsonArray ?? []).OfType<JsonArray>().Select(p => ((string)p[0]!, (string)p[1]!, (double)p[2]!)).ToList();
+        if (!codes) { x.Index(); return (x, hc?.ETag); }   // 0.13.145: the people index reads only uploads.json here (and r50.f16 itself)
         var mean = (await io.GetAsync(dir + "mean.f32", ct) ?? throw new FileNotFoundException(dir + "mean.f32")).Data; x.Mean = new float[mean.Length / 4]; Buffer.BlockCopy(mean, 0, x.Mean, 0, mean.Length);
         x.Codes = (await io.GetAsync(dir + "codes.bin", ct) ?? throw new FileNotFoundException(dir + "codes.bin")).Data; x.Index();
         if (x.Codes.Length != (long)x.Count * SearchData.CodeBytes) throw new InvalidDataException("actors index: codes.bin does not match uploads.json");

@@ -1,3 +1,14 @@
+## 0.13.145
+
+The people index: the new actor index, built beside the old one (owner 2026-12-04: R50 is the identity; every per-drama person keeps its vector and a lookup scans them; stable actor identities with anchors; no in-place replacement). Nothing the service or the nodes do today changes in this release.
+- **`index/people/vN/`** (head.json moves with If-Match; the last two versions are kept): `people.json` (every person of every upload: its row, its identity, how alike it was to the anchor it joined by), `r50.f16` (one w600k_r50 row per person, length 1), `identities.json` (every identity ever made: number, anchors, `into` when merged, `name`), `anchors.f16`, `possible.json`.
+- **Built from the actor index's own files** (`uploads.json` and `r50.f16` of its head): no face is embedded. An upload whose unit file and r50 file did not change keeps its people's identities, so a number never moves; AI uploads are left out.
+- **The identity pass** (`PeoplePass`): people are taken most-seen first; a person 0.75 or more alike to an anchor takes that anchor's identity, otherwise starts a new one (0.70 to under 0.75: a recorded possible match, not linked). An identity gains a second or third anchor for a clearly different look of the same person. Then identities whose centres are 0.80 or more alike merge: the newer number becomes a redirect to the older, and nothing is deleted.
+- **`actors people [--dry-run] [--out-local <dir>] [--again] [--from-scratch] [--threads <n>]`** builds the next version; `--again` builds even when the actor index has not moved (a changed AI verdict drops an upload's people); `--from-scratch` starts a new generation (numbers from 1).
+- **`actors.people-index`** (config, off): the actors-index stage builds the people index after the actor index.
+- Measured 2026-12-05 on actor index v783: 8,534 uploads, 96,018 people, 26,956 identities (12,974 in 2+ productions), 34,763 anchors, 1,134 merged, 1,673 possible matches; 191 AI uploads and 12 units without an r50 vector left out; the pass takes 15 s on the host, the build reads 6 blobs. On v742 the same rules keep 98.0% of the old index's cross-production links, 98.7% of their links are also in the old index, and the identities are tighter than the old actors (drama-index scripts/aidx_identity_*.py).
+- Not in this release: the service's lookup over the people index, the nodes' switch, names on identities.
+
 ## 0.13.144
 
 The AI hold is decided by two probes and no LLM (owner 2026-12-04: "it should be between the frame probe and the face probe"; the models "are essentially useless for determining AI versus real"):

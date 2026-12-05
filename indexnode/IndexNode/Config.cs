@@ -61,6 +61,8 @@ public sealed class NodeConfig
     /// <summary>0.13.15 (config describe.main-min-screen / describe.main-max): the main-cast gate; null = 0.10 and 6 (the env INDEXNODE_DESCRIBE_MAIN_MIN_SCREEN / _MAIN_MAX override).</summary>
     public double? DescribeMainMinScreen { get; set; }
     public int? DescribeMainMax { get; set; }
+    /// <summary>0.13.145 (actors.people-index): the actors-index stage also builds the people index (the new actor index, beside the old one). Off until the switchover.</summary>
+    public bool? ActorsPeopleIndex { get; set; }
     /// <summary>0.13.1 (config key search.keep-versions): how many search-index versions to keep behind the head. Null = 3.</summary>
     public SearchSettings? Search { get; set; }
     /// <summary>0.13.24 (config actors.*): when the actors-index singleton is ready.</summary>

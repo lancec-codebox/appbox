@@ -4,6 +4,8 @@ namespace IndexNode;
 public sealed class ActorsIndexStage(IStore store) : IStageHandler
 {
     public ActorsIndex.BuildReport? Last { get; private set; }
+    /// <summary>0.13.145 (config actors.people-index, off): after the actor index, the people index (the new actor index, index/people/) is built from it. A fault there is logged and never fails the job.</summary>
+    public bool People { get; set; }
     public async Task RunAsync(JobContext ctx)
     {
         ctx.Report("actors-index", "building"); var ct = ctx.Token; var io = new ActorsIO(ctx.Store, ctx.Paths);
@@ -11,5 +13,9 @@ public sealed class ActorsIndexStage(IStore store) : IStageHandler
         var q = ctx.Queue;
         var rep = await ActorsIndex.BuildAsync(io, ct, id => Task.FromResult(q != null && q.Read(st => st.Entry(id, "actors")?.Hold == "ai" || st.Entry(id, "process")?.Hold == "ai")), 2);   // 0.13.30: queue state only, no video.json read per upload
         Last = rep; if (!rep.UpToDate) ctx.PublishedVersion = rep.Version; Log.Info("actors-index: " + rep.Note);
+        if (!People) return;
+        try { var pr = await PeopleIndex.BuildAsync(io, ct, id => Task.FromResult(q != null && q.Read(st => st.Entry(id, "actors")?.Hold == "ai" || st.Entry(id, "process")?.Hold == "ai")), null, Math.Max(1, ctx.ThreadShare())); Log.Info("people-index: " + pr.Note); }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception e) { Log.Info($"people-index: not built ({e.GetType().Name}: {e.Message}); the next actors-index job builds it"); }
     }
 }

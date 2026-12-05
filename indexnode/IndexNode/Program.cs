@@ -337,7 +337,7 @@ public static class Commands
             ["process"] = new ProcessStage(tools, store, cfg, http) { GpuFlag = gpuFlag },
             ["group"] = new GroupStage(store, cfg.PreCheck),
             ["search-index"] = new SearchIndexStage(store, cfg.Search?.KeepVersions ?? 3, cfg.PreCheck),
-            ["actors-index"] = new ActorsIndexStage(store),
+            ["actors-index"] = new ActorsIndexStage(store) { People = cfg.ActorsPeopleIndex == true },
             ["classify"] = new ClassifyStage(store) { Ai = () => ProcessStage.Ai is { Configured: true } ai0 ? (new AiClient(http, ai0), ai0.TextModel ?? ai0.VisionModel!) : null },
         };
         if (childProbe != null)
@@ -1353,6 +1353,7 @@ public static class Commands
                 case "precheck.window-position": (file.PreCheck ??= new()).WindowPosition = double.Parse(val, System.Globalization.CultureInfo.InvariantCulture); break;
                 case "ai.review-models": file.AiReviewModels = val.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries); break;
                 case "ai.review-arbiter": file.AiReviewArbiter = val.Trim(); break;
+                case "actors.people-index": file.ActorsPeopleIndex = val.Trim().ToLowerInvariant() is "on" or "true" or "1"; break;
                 case "precheck.ai-flag": (file.PreCheck ??= new()).AiFlag = double.Parse(val, System.Globalization.CultureInfo.InvariantCulture); break;
                 case "precheck.ai-rule": (file.PreCheck ??= new()).AiRule = val.Trim().ToLowerInvariant() is "on" or "true" or "1"; break;
                 case "precheck.ai-frame-ai": (file.PreCheck ??= new()).AiFrameAi = double.Parse(val, System.Globalization.CultureInfo.InvariantCulture); break;
