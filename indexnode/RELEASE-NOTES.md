@@ -1,3 +1,9 @@
+## 0.13.147
+
+The identity rows carry only what the table is for (owner, 2026-12-05). No row had been written with the 0.13.146 shape.
+- A row of an identity (media table, partition `actor`, RowKey `P` and six digits) gets one property from the people index build: **`mergedInto`**, the live identity it was merged into (empty when live). The `prods`, `uploads`, `people`, `faces`, `into` and `ver` properties of 0.13.146 are gone: the counts change with every build, the index has them, and nothing uses them from the table. They come back when something needs them (then as `stats`, counts named `...Count`).
+- So a row is written when its identity is made and when it merges, and never otherwise (0.13.146 rewrote a row whenever a count moved). Still Insert Or Merge: a name kept on the row stays. `actors people --rows` writes every row.
+
 ## 0.13.146
 
 The service can answer the actor routes from the people index (the new actor index); off unless switched on, so nothing changes for a running service.

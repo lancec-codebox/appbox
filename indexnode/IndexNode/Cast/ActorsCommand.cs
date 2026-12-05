@@ -90,8 +90,8 @@ public static class ActorsCommand
             {   // 0.13.146: every identity of the published people index gets (or refreshes) its row; nothing is built. With --dry-run or no table only the counts are printed
                 var (px, _) = await PeopleIndex.LoadAsync(new ActorsIO(store, paths), ct, vec: false, anchors: false);
                 if (px == null) { Console.WriteLine("no people index yet"); return 1; }
-                var pstats = PeopleRows.Stats(px.Uploads, px.Reg); var prows = PeopleRows.Rows(null, pstats, px.Version);
-                Console.WriteLine($"people index v{px.Version}: {px.Uploads.Count} uploads, {px.Count} people, {pstats.Count} identities ever made, {pstats.Values.Count(s => s.People > 0)} with people, {pstats.Values.Count(s => s.Prods >= 2)} in 2+ productions, {pstats.Values.Count(s => s.Into != 0)} merged into another");
+                var pstate = PeopleRows.State(px.Reg); var prows = PeopleRows.Rows(null, pstate);
+                Console.WriteLine($"people index v{px.Version}: {px.Uploads.Count} uploads, {px.Count} people, {pstate.Count} identities ever made, {pstate.Values.Count(v => v != 0)} of them merged into another");
                 if (dry || outLocal != null || MediaTables.For(store) is not { } ptable) { Console.WriteLine($"{(dry ? "dry run" : outLocal != null ? "--out-local" : "no media table configured")}: {prows.Count} rows not written; store ops {StoreMeter.Current.Total - ops0}"); return 0; }
                 int preqs = await PeopleRows.WriteAsync(ptable, prows, ct);
                 Console.WriteLine($"{prows.Count} identity rows written to partition '{PeopleRows.Partition}' ({preqs} table requests); store ops {StoreMeter.Current.Total - ops0}"); return 0;
