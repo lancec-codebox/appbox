@@ -29,6 +29,8 @@ public sealed class LookServer(IStore store, Paths paths, Tools tools, HttpClien
     ActorsIndex? actors; DateTimeOffset actorsChecked;
     /// <summary>0.13.146 (`--people-lookup` or config actors.people-lookup; off): the actor routes answer from the people index (index/people/). A face of the picture is embedded with w600k_r50 and compared with every person's vector (a scan); the actor of a hit is its identity, "P" and its number. Off: the actor index, as before.</summary>
     public bool People { get; set; }
+    /// <summary>0.13.150 (`serve --capture-searches`): every actor search's picture and answer are kept (see <see cref="SearchCapture"/>). Null: nothing is kept.</summary>
+    public SearchCapture? Capture { get; set; }
     PeopleIndex? people; DateTimeOffset peopleChecked; IFaceEmbedder? emb50;
     /// <summary>Every unit's centre as floats, one row per unit, and the unit each row is: a face is compared with all of them exactly (about 25,000 rows of 512 today: a few milliseconds), so nothing depends on a shortlist.</summary>
     float[] centres = []; (int Upload, int Unit)[] centreOf = [];
@@ -459,7 +461,10 @@ public sealed class LookServer(IStore store, Paths paths, Tools tools, HttpClien
             var form = await c.Request.ReadFormAsync(c.RequestAborted);
             if (form.Files.GetFile("image") is not { } file) throw new ArgumentException("send an image (multipart 'image', JPEG/PNG/WebP)");
             using var ms = new MemoryStream(); await file.CopyToAsync(ms, c.RequestAborted);
-            return await ActorsSearchAsync(ms.ToArray(), I(c, "top", 5), c.RequestAborted, form.TryGetValue("upload", out var up) && up.ToString().Length > 0 ? up.ToString() : Q(c, "upload"));
+            var image = ms.ToArray(); int top = I(c, "top", 5); string upload = form.TryGetValue("upload", out var up) && up.ToString().Length > 0 ? up.ToString() : Q(c, "upload");
+            var found = await ActorsSearchAsync(image, top, c.RequestAborted, upload);
+            Capture?.Save("actors", image, file.FileName, new JsonObject { ["top"] = top, ["upload"] = upload.Length > 0 ? upload : null }, found);
+            return found;
         }); });
         app.MapGet("/v1/actors/shots", async (HttpContext c) => { return await Run(c, "actor shots", () => ShotsAsync(Q(c, "upload"), Q(c, "unit"), I(c, "count", 6), I(c, "width", 240), c.RequestAborted)); });
         app.MapGet("/v1/ai/holds", async (HttpContext c) => { return await Run(c, "ai holds", () => HoldsAsync(c.RequestAborted)); });

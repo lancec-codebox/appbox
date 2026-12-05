@@ -69,6 +69,8 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
     public string? SearchToken { get; init; }
     /// <summary>0.13.62: frames around a moment and the actor lookup (GET /v1/frames, POST /v1/actors/search, GET /v1/actors/...), for a person's search page. They need the serve token or the search token; with neither set they answer 401.</summary>
     public LookServer? Look { get; init; }
+    /// <summary>0.13.150 (`serve --capture-searches`): every scene search's picture and answer are kept (see <see cref="SearchCapture"/>). Null: nothing is kept.</summary>
+    public SearchCapture? Capture { get; set; }
     /// <summary>0.13.69: the local copy of the frame codes log and the view of the loaded version (route=frames).</summary>
     public FrameCodesCache Codes { get; init; } = new(Path.Combine(NodeConfig.ConfigDir(), "frame-codes"));
     bool SearchTokenOk(HttpContext c) => !string.IsNullOrEmpty(SearchToken) && c.Request.Headers.Authorization.ToString() is { } auth && auth.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)
@@ -148,7 +150,7 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
             ["ready"] = Ready, ["readyAfterSeconds"] = ReadyAfterSeconds == null ? null : Math.Round(ReadyAfterSeconds.Value, 1),
             ["ok"] = true, ["name"] = "indexnode", ["version"] = version, ["pid"] = Environment.ProcessId, ["indexVersion"] = indexVersion < 0 ? null : indexVersion, ["models"] = new JsonArray(analyzer.Loaded.Select(m => (JsonNode?)m).ToArray()),
             ["uptimeSeconds"] = Math.Round((DateTimeOffset.UtcNow - started).TotalSeconds, 1), ["threads"] = threads, ["requests"] = Interlocked.Read(ref requests), ["searches"] = Interlocked.Read(ref searches), ["failures"] = Interlocked.Read(ref failures),
-            ["framesCache"] = FramesCache.Current?.Stats(),
+            ["framesCache"] = FramesCache.Current?.Stats(), ["captures"] = Capture?.Counters(),
             ["workingSetMB"] = Process.GetCurrentProcess().WorkingSet64 / (1024 * 1024),
             ["blockCache"] = new JsonObject { ["entries"] = b.Entries, ["mb"] = b.Bytes / (1024 * 1024), ["maxMb"] = b.MaxBytes / (1024 * 1024), ["hits"] = b.Hits, ["misses"] = b.Misses },
         };
@@ -480,7 +482,10 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
                 string Field(string n) => form.TryGetValue(n, out var v) && v.ToString().Length > 0 ? v.ToString() : c.Request.Query[n].ToString();
                 int Int(string n, int d, int max) => Field(n) is { Length: > 0 } s ? Math.Clamp(int.Parse(s, System.Globalization.CultureInfo.InvariantCulture), 1, max) : d;
                 bool trim = Field("trim") is var tv && (tv.Equals("true", StringComparison.OrdinalIgnoreCase) || tv == "1");
-                var res = await SearchAsync(await Part("image"), form.Files.GetFile("image")?.FileName ?? "", await Part("vector"), trim, Field("topCenters").Length > 0 ? Int("topCenters", 300, 5000) : 0, Int("top", 20, 200), c.RequestAborted, Field("maxUploads") is { Length: > 0 } mu ? Math.Clamp(int.Parse(mu, System.Globalization.CultureInfo.InvariantCulture), 0, 5000) : -1, Field("ranged") is { Length: > 0 } rg ? rg.Equals("true", StringComparison.OrdinalIgnoreCase) || rg == "1" : null, Field("route") is { Length: > 0 } rt ? rt : null);
+                var image = await Part("image");
+                var res = await SearchAsync(image, form.Files.GetFile("image")?.FileName ?? "", await Part("vector"), trim, Field("topCenters").Length > 0 ? Int("topCenters", 300, 5000) : 0, Int("top", 20, 200), c.RequestAborted, Field("maxUploads") is { Length: > 0 } mu ? Math.Clamp(int.Parse(mu, System.Globalization.CultureInfo.InvariantCulture), 0, 5000) : -1, Field("ranged") is { Length: > 0 } rg ? rg.Equals("true", StringComparison.OrdinalIgnoreCase) || rg == "1" : null, Field("route") is { Length: > 0 } rt ? rt : null);
+                if (Capture != null && image is { Length: > 0 })   // 0.13.150: the picture and the answer are kept (in the background); the fields as they were sent
+                    Capture.Save("search", image, form.Files.GetFile("image")?.FileName, new JsonObject(new[] { "trim", "topCenters", "top", "maxUploads", "ranged", "route" }.Where(n => Field(n).Length > 0).Select(n => KeyValuePair.Create(n, (JsonNode?)Field(n)))), res);
                 return Results.Text(res.ToJsonString(), "application/json");
             }
             catch (Exception e) when (e is ArgumentException or FormatException or OverflowException or InvalidDataException or BadHttpRequestException) { Interlocked.Increment(ref failures); return Results.BadRequest(new { error = e.Message }); }
@@ -542,6 +547,11 @@ public static class ServeCommand
         _ = server.RefreshLoopAsync(TimeSpan.FromMinutes(5), cts.Token);
         if (a.Has("warm"))   // 0.13.31: every frames file into the local cache once (paced at 80% of the per-minute cap); from then on a search reads nothing from the store
             _ = Task.Run(async () => { var w = Stopwatch.StartNew(); var r = await PreCheckServer.WarmFramesAsync(store, await server.IndexAsync(cts.Token), new OpPacer(() => StoreMeter.Current.Total, () => StoreMeter.Current.Limits.MaxPerMin), Console.WriteLine, cts.Token); Console.WriteLine($"serve: warm done in {w.Elapsed.TotalMinutes:0.0} min: {r.Fetched} fetched, {r.Cached} already cached, {r.Failed} failed"); });
+        if (a.Has("capture-searches"))   // 0.13.150 (owner 2026-12-05): scene and actor searches keep their picture and answer under captures/ of the index
+        {
+            var cap = new SearchCapture(store, paths, Commands.VersionString); server.Capture = cap; if (server.Look != null) server.Look.Capture = cap;
+            Console.WriteLine($"serve: capturing searches: each picture and its answer go to {SearchCapture.Dir(paths)}<day>/");
+        }
         if (server.Look is { People: true } look)   // 0.13.149: the people lookup's index and models load now, in the background, not under the first actor search (42 s on the service, 2026-12-05); a fault is logged and the first search loads them as before
             _ = Task.Run(async () => { try { Console.WriteLine("serve: actor lookup warm: " + await look.WarmPeopleAsync(cts.Token)); } catch (OperationCanceledException) { } catch (Exception e) { Console.WriteLine($"serve: actor lookup not warmed ({e.GetType().Name}: {e.Message}); the first actor search loads it"); } });
         if (a.Has("download-service")) await DownloadServiceHost.StartAsync(server, store, paths, cfg, a, cts.Token);

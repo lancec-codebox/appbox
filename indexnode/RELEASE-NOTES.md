@@ -1,3 +1,10 @@
+## 0.13.150
+
+The service can keep the pictures it is searched with, and its answers (owner, 2026-12-05: for comparing a new version's answers with these before a release).
+- **`serve --capture-searches`** (off): every scene search (`POST /v1/search` with a picture) and actor search (`POST /v1/actors/search`) writes two blobs under `captures/<day>/` of the index, named `<HHmmss>-<search|actors>-<first 12 of the picture's sha256>`: the picture exactly as it was sent (`.jpg`, `.png` or `.webp`), and a `.json` with the time, the route, the service version, the picture's name, size and sha256, the request's fields, and the answer. The answer is stored without its `jpeg` values (pictures the service cut from the one it keeps).
+- The two writes happen after the answer is made, in the background: a capture does not delay a search, and a failed write is counted and logged, never returned. `GET /v1/health` shows `captures: {saved, failed}`.
+- Not kept: a search by vector (no picture), a search that failed.
+
 ## 0.13.149
 
 The service loads the people lookup at start (owner, 2026-12-05: the first actor search after a start took 42 s on the service).

@@ -94,6 +94,34 @@ public class LookServiceTests
         Assert.Contains("people index v1 (1 uploads, 2 people)", note); Assert.Equal(1, r50.Runs); Assert.Equal(1, (int)look.Counters()["peopleIndex"]!);
     }
 
+    /// <summary>0.13.150: with the capture on, an actor search leaves its picture (the bytes as sent) and a record of the request and the answer; the answer's own pictures are not stored.</summary>
+    [Fact]
+    public async Task A_captured_actor_search_keeps_the_picture_and_the_answer()
+    {
+        var s = new FakeStore();
+        await PeopleIndexTests.PutActorIndex(s, 1, ("u1aaaa", "e1", new[] { ("u1aaaa#0", 80, PeopleIndexTests.V(0)) }));
+        await PeopleIndex.BuildAsync(new ActorsIO(s, P), default, null, null, 1);
+        var cap = new SearchCapture(s, P, "9.9.9"); var jpg = Imaging.EncodeJpeg(Square(180, 320, 1), 90);
+        var (app, url) = await Start(s, setup: l => { l.People = true; l.Capture = cap; l.R50ForTests = new CountingEmbedder(); l.FaceModelsForTests = (new NoFaces(), new CountingEmbedder()); });
+        try
+        {
+            using var c = new HttpClient(); var req = new HttpRequestMessage(HttpMethod.Post, url + "/v1/actors/search?top=3");
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", Token);
+            var img = new ByteArrayContent(jpg); img.Headers.ContentType = new MediaTypeHeaderValue("image/jpeg"); req.Content = new MultipartFormDataContent { { img, "image", "shot.jpg" } };
+            using var r = await c.SendAsync(req); Assert.Equal(HttpStatusCode.OK, r.StatusCode);
+            await cap.Last;
+            var kept = s.Blobs.Keys.Where(k => k.StartsWith("index/captures/", StringComparison.Ordinal)).OrderBy(k => k, StringComparer.Ordinal).ToList();
+            Assert.Equal(2, kept.Count); Assert.EndsWith(".jpg", kept[0]); Assert.EndsWith(".json", kept[1]); Assert.Contains("-actors-", kept[0]);
+            Assert.Equal(jpg, s.Blobs[kept[0]].Data);
+            var doc = (JsonObject)JsonNode.Parse(s.Blobs[kept[1]].Data)!;
+            Assert.Equal("actors", (string)doc["route"]!); Assert.Equal("9.9.9", (string)doc["service"]!); Assert.Equal(kept[0], (string)doc["image"]!["blob"]!); Assert.Equal("shot.jpg", (string)doc["image"]!["fileName"]!);
+            Assert.Equal(3, (int)doc["fields"]!["top"]!); Assert.True((bool)doc["answer"]!["people"]!); Assert.Equal(1, (long)cap.Counters()["saved"]!);
+        }
+        finally { await app.StopAsync(); await app.DisposeAsync(); }
+        var stripped = SearchCapture.Strip(new JsonObject { ["faces"] = new JsonArray(new JsonObject { ["jpeg"] = "abc", ["score"] = 1 }), ["n"] = 2 });
+        Assert.Equal("{\"faces\":[{\"score\":1}],\"n\":2}", stripped.ToJsonString());
+    }
+
     [Fact]
     public async Task Every_look_route_needs_a_token_and_answers_with_a_body()
     {

@@ -813,6 +813,28 @@ public class PreCheckTests : IDisposable
         Assert.True((await (await new HttpClient().GetAsync(s.Url + "/v1/health")).Content.ReadAsStringAsync()).Contains("\"searches\":2"));
     }
 
+    /// <summary>0.13.150 (`serve --capture-searches`): a scene search by picture leaves the picture as sent and a record of the fields and the answer; a search by vector leaves nothing.</summary>
+    [Fact]
+    public async Task A_captured_scene_search_keeps_the_picture_and_the_answer()
+    {
+        var v = await BuildIndexAsync();
+        await using var s = await StartServiceAsync(v, "sc", n => []);
+        s.Server.ImageEmbedder = (bytes, trim, ct) => Task.FromResult((v["b2"].AsSpan(200 * D, D).ToArray(), BarCrop.None));
+        var kept = new FakeStore(); var cap = new SearchCapture(kept, P, "9.9.9"); s.Server.Capture = cap;
+        var jpg = NoiseJpeg(7);
+        await SearchPostAsync(s, b => { var c = new ByteArrayContent(jpg); c.Headers.ContentType = new("image/jpeg"); b.Add(c, "image", "shot.jpg"); b.Add(new StringContent("true"), "trim"); }, "?top=3");
+        await cap.Last;
+        await SearchPostAsync(s, b => b.Add(new ByteArrayContent(Take(v["b2"], 77, 1)), "vector", "q.bin"));
+        await cap.Last;
+        var names = kept.Blobs.Keys.OrderBy(k => k, StringComparer.Ordinal).ToList();
+        Assert.Equal(2, names.Count); Assert.StartsWith(P.Prefix + "captures/", names[0]); Assert.Contains("-search-", names[0]); Assert.EndsWith(".jpg", names[0]); Assert.EndsWith(".json", names[1]);
+        Assert.Equal(jpg, kept.Blobs[names[0]].Data);
+        var doc = JsonDocument.Parse(kept.Blobs[names[1]].Data).RootElement;
+        Assert.Equal("search", doc.GetProperty("route").GetString()); Assert.Equal("true", doc.GetProperty("fields").GetProperty("trim").GetString()); Assert.Equal("3", doc.GetProperty("fields").GetProperty("top").GetString());
+        Assert.Equal("b2", doc.GetProperty("answer").GetProperty("hits")[0].GetProperty("upload").GetString()); Assert.Equal(jpg.Length, doc.GetProperty("image").GetProperty("bytes").GetInt32());
+        Assert.Contains("\"captures\":{\"saved\":1,\"failed\":0}", await (await new HttpClient().GetAsync(s.Url + "/v1/health")).Content.ReadAsStringAsync());
+    }
+
     [Fact]
     public async Task Search_without_a_query_or_with_a_bad_vector_is_a_400()
     {
