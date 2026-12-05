@@ -1,3 +1,12 @@
+## 0.13.146
+
+The service can answer the actor routes from the people index (the new actor index); off unless switched on, so nothing changes for a running service.
+- **`serve --people-lookup`** (or config `actors.people-lookup`): `POST /v1/actors/search` embeds each face of the picture with w600k_r50 as well and compares it with every person's vector (a scan of `index/people/vN/r50.f16`); one line per identity, its closest person first. An actor is then `P` and the identity's number (`P4612`), with `name` when the identity has one. `GET /v1/actors/P<n>` lists the identity's dramas (a merged number leads to the identity it was merged into; an old `A...` id is a 400); `/v1/actors/shots` labels the unit with its identity. The answer says `people: true` and gives `r50Ms`.
+- The people index is loaded on the first actor call and its head looked at again at most every ten minutes, on a request. The w600k_r50 model (166 MB) is fetched on the first search.
+- **`actors who <image>... [--people-lookup] [--top 5] [--input-local <dir>]`** (dev, read-only): the service's actor search for local pictures, without a server.
+- `--people-lookup`, `--again` and `--from-scratch` are known as options without a value.
+- Measured 2026-12-05 on the people index built locally from actor index v783: six face pictures of known people each found their own person first (cosine 0.70 to 0.85; the next identity 0.50 to 0.63); a search takes about 160 ms on the host once the models are loaded (r50: 56 ms a face).
+
 ## 0.13.145
 
 The people index: the new actor index, built beside the old one (owner 2026-12-04: R50 is the identity; every per-drama person keeps its vector and a lookup scans them; stable actor identities with anchors; no in-place replacement). Nothing the service or the nodes do today changes in this release.

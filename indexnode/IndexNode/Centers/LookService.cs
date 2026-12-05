@@ -27,12 +27,15 @@ public sealed class LookServer(IStore store, Paths paths, Tools tools, HttpClien
     readonly SemaphoreSlim faceGate = new(1, 1), actorsGate = new(1, 1);
     IFaceDetector? det; IFaceEmbedder? emb;
     ActorsIndex? actors; DateTimeOffset actorsChecked;
+    /// <summary>0.13.146 (`--people-lookup` or config actors.people-lookup; off): the actor routes answer from the people index (index/people/). A face of the picture is embedded with w600k_r50 and compared with every person's vector (a scan); the actor of a hit is its identity, "P" and its number. Off: the actor index, as before.</summary>
+    public bool People { get; set; }
+    PeopleIndex? people; DateTimeOffset peopleChecked; IFaceEmbedder? emb50;
     /// <summary>Every unit's centre as floats, one row per unit, and the unit each row is: a face is compared with all of them exactly (about 25,000 rows of 512 today: a few milliseconds), so nothing depends on a shortlist.</summary>
     float[] centres = []; (int Upload, int Unit)[] centreOf = [];
     /// <summary>The whole vector file is kept in memory up to this size (120 MB at 2,400 uploads); past it a face is routed by bit code and re-checked by ranged reads, as the actors stage does.</summary>
     public static long MaxVecBytes = 1L << 30;
     long frameCalls, actorSearches, shotCalls;
-    public JsonObject Counters() => new() { ["frames"] = Interlocked.Read(ref frameCalls), ["actorSearches"] = Interlocked.Read(ref actorSearches), ["shots"] = Interlocked.Read(ref shotCalls), ["actorIndex"] = actors?.Version };
+    public JsonObject Counters() => new() { ["frames"] = Interlocked.Read(ref frameCalls), ["actorSearches"] = Interlocked.Read(ref actorSearches), ["shots"] = Interlocked.Read(ref shotCalls), ["actorIndex"] = actors?.Version, ["peopleIndex"] = people?.Version };
 
     static void CheckId(string id) { if (!System.Text.RegularExpressions.Regex.IsMatch(id, "^[A-Za-z0-9_-]{6,40}$")) throw new ArgumentException("not a video id"); }
 
@@ -115,6 +118,68 @@ public sealed class LookServer(IStore store, Paths paths, Tools tools, HttpClien
         finally { actorsGate.Release(); }
     }
 
+    /// <summary>The people index, loaded on the first call and looked at again (head.json, one read) at most every ten minutes, on a request: no timer.</summary>
+    async Task<PeopleIndex> PeopleAsync(CancellationToken ct)
+    {
+        var io = new ActorsIO(store, paths, dry: true);
+        await actorsGate.WaitAsync(ct);
+        try
+        {
+            if (people != null && DateTimeOffset.UtcNow - peopleChecked < TimeSpan.FromMinutes(10)) return people;
+            var head = await io.GetAsync(PeopleIndex.HeadFile(paths), ct) ?? throw new FileNotFoundException("there is no people index yet");
+            int v = (int?)(JsonNode.Parse(Encoding.UTF8.GetString(head.Data)) as JsonObject)?["version"] ?? 0;
+            if (people == null || people.Version != v)
+            {
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                people = (await PeopleIndex.LoadAsync(io, ct, vec: true, anchors: false)).Idx ?? throw new InvalidOperationException("the people index could not be read");
+                Log.Info($"serve: people index v{people.Version} loaded ({people.Uploads.Count} uploads, {people.Count} people) in {sw.Elapsed.TotalSeconds:0.0}s");
+            }
+            peopleChecked = DateTimeOffset.UtcNow; return people;
+        }
+        finally { actorsGate.Release(); }
+    }
+
+    /// <summary>The aligned faces as w600k_r50 vectors of length 1 (what the people index holds).</summary>
+    async Task<List<float[]>> R50Async(List<Rgb> aligned, CancellationToken ct)
+    {
+        if (aligned.Count == 0) return [];
+        await faceGate.WaitAsync(ct);
+        try { emb50 ??= new ArcFace(await CastReembed.ModelPathAsync("w600k_r50", http, ct), Math.Max(1, threads)); return emb50.EmbedBatch(aligned).Select(v => PeoplePass.Unit(v)).ToList(); }
+        finally { faceGate.Release(); }
+    }
+    /// <summary>For tests: the r50 embedder (the real one is 166 MB).</summary>
+    public IFaceEmbedder? R50ForTests { set => emb50 = value; }
+    static string? PersonActor(PeopleIndex px, string upload, string unit) => px.Uploads.FirstOrDefault(u => u.Id == upload).People?.FirstOrDefault(p => p.Key == unit) is { } p ? "P" + p.Who : null;
+    /// <summary>Every person of the index that has the identity: (upload, person key, faces, production).</summary>
+    static List<(string Upload, string Unit, int N, string Prod)> Appearances(PeopleIndex px, int who) => px.Uploads.SelectMany(u => u.People.Where(p => p.Who == who).Select(p => (u.Id, p.Key, p.N, u.Prod))).ToList();
+
+    async Task<JsonObject> PeopleSearchAsync(Rgb im, List<(FaceDet Det, float[] Vec, Rgb Aligned)> faces, int top, double faceMs, System.Diagnostics.Stopwatch sw, string? upload, CancellationToken ct)
+    {
+        var px = await PeopleAsync(ct); var v50 = await R50Async(faces.Select(f => f.Aligned).ToList(), ct); double r50Ms = sw.Elapsed.TotalMilliseconds - faceMs;
+        UnitDoc? own = null;
+        if (!string.IsNullOrEmpty(upload)) { CheckId(upload); if (await store.GetAsync(ActorsData.UnitFile(paths, upload), ct) is { } ub) own = UnitDoc.FromBytes(ub.Data, ActorsData.UnitFile(paths, upload)); }
+        var outFaces = new JsonArray();
+        for (int i = 0; i < faces.Count; i++)
+        {
+            var (d, v, al) = faces[i];
+            // one line per identity: its closest person; how many dramas and uploads it is in comes from the whole index
+            var best = px.Scan(v50[i], MinCosine, 400, Math.Max(1, threads)).GroupBy(h => px.Uploads[h.Upload].People[h.Person].Who).Select(g => g.First()).Take(top).ToList();
+            var list = new JsonArray();
+            foreach (var (u, k, cos) in best)
+            {
+                var p = px.Uploads[u].People[k]; var where = Appearances(px, p.Who);
+                list.Add(new JsonObject { ["actor"] = "P" + p.Who, ["name"] = px.Reg.ById.TryGetValue(p.Who, out var idn) && idn.Name.Length > 0 ? idn.Name : null, ["cosine"] = Math.Round(cos, 4), ["dramas"] = where.Select(x => x.Prod).Distinct(StringComparer.Ordinal).Count(), ["uploads"] = where.Count, ["upload"] = px.Uploads[u].Id, ["unit"] = p.Key });
+            }
+            outFaces.Add(new JsonObject
+            {
+                ["box"] = new JsonArray(Rel(d.X, im.W), Rel(d.Y, im.H), Rel(d.W, im.W), Rel(d.H, im.H)), ["score"] = Math.Round(d.Score, 3),
+                ["jpeg"] = Convert.ToBase64String(Imaging.EncodeJpeg(al, 85)), ["actors"] = list, ["inUpload"] = own == null ? null : OwnUnits(own, v, x => PersonActor(px, own.Id, x.Key)),
+            });
+        }
+        Interlocked.Increment(ref actorSearches);
+        return new JsonObject { ["actorIndex"] = px.Version, ["people"] = true, ["image"] = new JsonObject { ["width"] = im.W, ["height"] = im.H }, ["faces"] = outFaces, ["timings"] = new JsonObject { ["faceMs"] = Math.Round(faceMs, 1), ["r50Ms"] = Math.Round(r50Ms, 1), ["totalMs"] = Math.Round(sw.Elapsed.TotalMilliseconds, 1) } };
+    }
+
     async Task<Rgb> DecodeAsync(byte[] image, CancellationToken ct)
     {
         try
@@ -160,6 +225,7 @@ public sealed class LookServer(IStore store, Paths paths, Tools tools, HttpClien
         var sw = System.Diagnostics.Stopwatch.StartNew(); top = Math.Clamp(top, 1, 20);
         var im = await DecodeAsync(image, ct);
         var faces = await FacesAsync(im, ct); double faceMs = sw.Elapsed.TotalMilliseconds;
+        if (People) return await PeopleSearchAsync(im, faces, top, faceMs, sw, upload, ct);
         var (idx, io) = await ActorsAsync(ct);
         // the drama is already known (a scene search found it): the face is also compared with that upload's own units, straight from its units file
         UnitDoc? own = null;
@@ -179,16 +245,16 @@ public sealed class LookServer(IStore store, Paths paths, Tools tools, HttpClien
             outFaces.Add(new JsonObject
             {
                 ["box"] = new JsonArray(Rel(d.X, im.W), Rel(d.Y, im.H), Rel(d.W, im.W), Rel(d.H, im.H)), ["score"] = Math.Round(d.Score, 3),
-                ["jpeg"] = Convert.ToBase64String(Imaging.EncodeJpeg(al, 85)), ["actors"] = list, ["inUpload"] = own == null ? null : OwnUnits(own, v, idx),
+                ["jpeg"] = Convert.ToBase64String(Imaging.EncodeJpeg(al, 85)), ["actors"] = list, ["inUpload"] = own == null ? null : OwnUnits(own, v, x => ActorOf(idx, own.Id, x.Key) ?? x.Actor),
             });
         }
         Interlocked.Increment(ref actorSearches);
         return new JsonObject { ["actorIndex"] = idx.Version, ["image"] = new JsonObject { ["width"] = im.W, ["height"] = im.H }, ["faces"] = outFaces, ["timings"] = new JsonObject { ["faceMs"] = Math.Round(faceMs, 1), ["totalMs"] = Math.Round(sw.Elapsed.TotalMilliseconds, 1) } };
     }
     /// <summary>The upload's own units nearest the face (centre cosine, and the best of the unit's representative faces), best three.</summary>
-    static JsonArray OwnUnits(UnitDoc doc, float[] v, ActorsIndex idx) => new(doc.Units.Where(u => u.Vec.Length > 0 && u.Vec[0].Length == v.Length)
+    static JsonArray OwnUnits(UnitDoc doc, float[] v, Func<UnitRec, string?> actor) => new(doc.Units.Where(u => u.Vec.Length > 0 && u.Vec[0].Length == v.Length)
         .Select(u => (U: u, Cos: CastLogic.Cosine(v, u.Vec[0]), Best: u.Vec.Max(r => CastLogic.Cosine(v, r)))).OrderByDescending(x => x.Cos).Take(3)
-        .Select(x => (JsonNode?)new JsonObject { ["upload"] = doc.Id, ["unit"] = x.U.Key, ["actor"] = ActorOf(idx, doc.Id, x.U.Key) ?? x.U.Actor, ["cosine"] = Math.Round(x.Cos, 4), ["best"] = Math.Round(x.Best, 4), ["faces"] = x.U.N }).ToArray());
+        .Select(x => (JsonNode?)new JsonObject { ["upload"] = doc.Id, ["unit"] = x.U.Key, ["actor"] = actor(x.U), ["cosine"] = Math.Round(x.Cos, 4), ["best"] = Math.Round(x.Best, 4), ["faces"] = x.U.N }).ToArray());
     /// <summary>The actor a unit belongs to, as the index has it (a units file written before the index build carries no actor id).</summary>
     static string? ActorOf(ActorsIndex idx, string upload, string unit) => idx.Uploads.FirstOrDefault(u => u.Id == upload).Units?.FirstOrDefault(x => x.Key == unit)?.Actor is { Length: > 0 } a ? a : null;
     static JsonNode Rel(float v, int of) => JsonValue.Create(Math.Round(Math.Clamp(v / Math.Max(1, of), 0, 1), 4));
@@ -200,8 +266,21 @@ public sealed class LookServer(IStore store, Paths paths, Tools tools, HttpClien
     public async Task<JsonObject> ActorAsync(string actor, CancellationToken ct)
     {
         if (actor.Length is 0 or > 64) throw new ArgumentException("not an actor id");
-        var (idx, _) = await ActorsAsync(ct); var cat = (await index.GetAsync(store, paths, ct))?.Catalog;
-        var where = Appearances(idx, actor); if (where.Count == 0) throw new FileNotFoundException($"the actor index (v{idx.Version}) has no actor {actor}");
+        List<(string Upload, string Unit, int N, string Prod)> where; int version; string? name = null;
+        if (People)
+        {
+            if (!(actor.Length > 1 && actor[0] == 'P' && int.TryParse(actor.AsSpan(1), out var num))) throw new ArgumentException("not an actor of the people index (P and a number)");
+            var px = await PeopleAsync(ct); int who = px.Reg.Resolve(num); where = Appearances(px, who); version = px.Version;   // a merged number leads to the identity it was merged into
+            if (where.Count == 0) throw new FileNotFoundException($"the people index (v{px.Version}) has no actor {actor}");
+            actor = "P" + who; name = px.Reg.ById.TryGetValue(who, out var idn) && idn.Name.Length > 0 ? idn.Name : null;
+        }
+        else
+        {
+            var (idx, _) = await ActorsAsync(ct); where = Appearances(idx, actor); version = idx.Version;
+            if (where.Count == 0) throw new FileNotFoundException($"the actor index (v{idx.Version}) has no actor {actor}");
+        }
+        var cat = (await index.GetAsync(store, paths, ct))?.Catalog;
+
         // a drama = a production of the index; inside it the uploads the actor was seen in, the one with most faces first
         var dramas = where.GroupBy(x => x.Prod.Length > 0 ? x.Prod : x.Upload, StringComparer.Ordinal).Select(g => (Prod: g.Key, Ups: g.GroupBy(x => x.Upload, StringComparer.Ordinal).Select(ug => ug.OrderByDescending(x => x.N).First()).OrderByDescending(x => x.N).ToList()))
             .OrderByDescending(d => d.Ups.Sum(x => x.N)).ToList();
@@ -209,7 +288,7 @@ public sealed class LookServer(IStore store, Paths paths, Tools tools, HttpClien
         foreach (var x in dramas.SelectMany(d => d.Ups)) names[x.Upload] = await TitleAsync(cat, x.Upload, ct);
         return new JsonObject
         {
-            ["actor"] = actor, ["actorIndex"] = idx.Version,
+            ["actor"] = actor, ["name"] = name, ["actorIndex"] = version,
             ["dramas"] = new JsonArray(dramas.Select(d => (JsonNode?)new JsonObject
             {
                 ["drama"] = d.Prod, ["title"] = names[d.Ups[0].Upload].Title, ["faces"] = d.Ups.Sum(x => x.N),
@@ -242,7 +321,7 @@ public sealed class LookServer(IStore store, Paths paths, Tools tools, HttpClien
             }
         }
         Interlocked.Increment(ref shotCalls);
-        return new JsonObject { ["info"] = await InfoAsync(upload, ct), ["unit"] = unitKey, ["actor"] = actors is { } ai ? ActorOf(ai, upload, unitKey) ?? unit.Actor : unit.Actor, ["faces"] = unit.N, ["first"] = Math.Round(unit.First, 2), ["last"] = Math.Round(unit.Last, 2), ["shots"] = shots };
+        return new JsonObject { ["info"] = await InfoAsync(upload, ct), ["unit"] = unitKey, ["actor"] = People ? (people is { } px ? PersonActor(px, upload, unitKey) : null) : actors is { } ai ? ActorOf(ai, upload, unitKey) ?? unit.Actor : unit.Actor, ["faces"] = unit.N, ["first"] = Math.Round(unit.First, 2), ["last"] = Math.Round(unit.Last, 2), ["shots"] = shots };
     }
 
     // ---- AI holds (0.13.63)

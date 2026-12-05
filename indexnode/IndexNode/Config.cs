@@ -63,6 +63,8 @@ public sealed class NodeConfig
     public int? DescribeMainMax { get; set; }
     /// <summary>0.13.145 (actors.people-index): the actors-index stage also builds the people index (the new actor index, beside the old one). Off until the switchover.</summary>
     public bool? ActorsPeopleIndex { get; set; }
+    /// <summary>0.13.146 (actors.people-lookup, or `serve --people-lookup`): the service's actor routes answer from the people index. Off: the actor index.</summary>
+    public bool? ActorsPeopleLookup { get; set; }
     /// <summary>0.13.1 (config key search.keep-versions): how many search-index versions to keep behind the head. Null = 3.</summary>
     public SearchSettings? Search { get; set; }
     /// <summary>0.13.24 (config actors.*): when the actors-index singleton is ready.</summary>

@@ -49,6 +49,25 @@ public class LookServiceTests
         return (r.StatusCode, (JsonObject)JsonNode.Parse(text)!);
     }
 
+    /// <summary>0.13.146: with the people lookup on, an actor is an identity of the people index ("P" and its number); the old ids are not answered.</summary>
+    [Fact]
+    public async Task With_the_people_lookup_on_an_actor_is_an_identity_of_the_people_index()
+    {
+        var s = new FakeStore();
+        await PeopleIndexTests.PutActorIndex(s, 1, ("u1aaaa", "e1", new[] { ("u1aaaa#0", 80, PeopleIndexTests.V(0)), ("u1aaaa#1", 60, PeopleIndexTests.V(1)) }), ("u2bbbb", "e2", new[] { ("u2bbbb#0", 70, PeopleIndexTests.V(0, 5, 0.3)) }));
+        Assert.Equal(2, (await PeopleIndex.BuildAsync(new ActorsIO(s, P), default, null, null, 1)).Identities);
+        var (app, url) = await Start(s, setup: l => l.People = true);
+        try
+        {
+            var (code, body) = await Get(url + "/v1/actors/P1", Token);
+            Assert.Equal(HttpStatusCode.OK, code); Assert.Equal("P1", (string)body["actor"]!);
+            Assert.Equal(["u1aaaa", "u2bbbb"], ((JsonArray)body["dramas"]!).Select(d => (string)d!["drama"]!).OrderBy(x => x).ToArray());
+            Assert.Equal(HttpStatusCode.BadRequest, (await Get(url + "/v1/actors/A000001", Token)).Code);
+            Assert.Equal(HttpStatusCode.NotFound, (await Get(url + "/v1/actors/P99", Token)).Code);
+        }
+        finally { await app.StopAsync(); await app.DisposeAsync(); }
+    }
+
     [Fact]
     public async Task Every_look_route_needs_a_token_and_answers_with_a_body()
     {

@@ -28,7 +28,7 @@ public static class ActorsCommandSupport
 
 public static class ActorsCommand
 {
-    const string Use = "actors build --ids <file> --out-local <dir> [...]  |  actors add <id>... [--dry-run]  |  actors run <id>... [--dry-run] [--out-local <dir>] [--prefix <p>] [--manual] [--preds all|listed]  |  actors index [--dry-run] [--out-local <dir>] [--prefix <p>]  |  actors people [--dry-run] [--out-local <dir>] [--again] [--from-scratch] [--threads <n>]  |  actors rows [--dry-run]   (0.13.38: the actor count of the published index, and one row per actor into the media table)   (shared: [--child-probe <file>] [--tiebreak-cut 0.64] [--threads N])";
+    const string Use = "actors build --ids <file> --out-local <dir> [...]  |  actors add <id>... [--dry-run]  |  actors run <id>... [--dry-run] [--out-local <dir>] [--prefix <p>] [--manual] [--preds all|listed]  |  actors index [--dry-run] [--out-local <dir>] [--prefix <p>]  |  actors who <image>... [--people-lookup] [--top 5] [--input-local <dir>]  |  actors people [--dry-run] [--out-local <dir>] [--again] [--from-scratch] [--threads <n>]  |  actors rows [--dry-run]   (0.13.38: the actor count of the published index, and one row per actor into the media table)   (shared: [--child-probe <file>] [--tiebreak-cut 0.64] [--threads N])";
 
     /// <summary>0.13.32: the cast step's repair mode for the claimed upload: the repaired cast state under index/actors/; false when its grouping record is not there yet (the step then records v1).</summary>
     public static async Task<bool> CastRepairAsync(ActorsStage stage, JobContext ctx, CancellationToken ct)
@@ -50,7 +50,20 @@ public static class ActorsCommand
     public static async Task<int> RunAsync(Args a)
     {
         var sub = a.Positional.FirstOrDefault(); if (sub == "build") return await ActorsBuild.Main2(a);
-        if (sub is not ("add" or "run" or "index" or "rows" or "announce" or "people")) throw new ArgumentException(Use);
+        if (sub is not ("add" or "run" or "index" or "rows" or "announce" or "people" or "who")) throw new ArgumentException(Use);
+        if (sub == "who")
+        {   // 0.13.146 (dev, read-only): the service's actor search for local pictures, without a server: the faces of each picture and the nearest actors (the actor index, or with --people-lookup the people index); --input-local reads the index from a folder (what `actors people --out-local` wrote)
+            var wcfg = NodeConfig.Load(); using var whttp = Commands.NewHttp(); var wpaths = new Paths(a.Get("prefix") ?? "index/");
+            IStore wstore = a.Get("input-local") is { } il ? new LocalStore(Path.GetFullPath(il)) : CentersCommands.OpenStore(a).Item2;
+            var look = new LookServer(wstore, wpaths, new Tools(whttp, wcfg), whttp, new SearchIndexCache(Path.Combine(Path.GetTempPath(), "who-" + Guid.NewGuid().ToString("N")[..8]), TimeSpan.FromMinutes(5)), a.Get("threads") is { } wt ? int.Parse(wt) : wcfg.EffectiveThreads) { People = a.Has("people-lookup") };
+            foreach (var img in a.Positional.Skip(1))
+            {
+                var r = await look.ActorsSearchAsync(await File.ReadAllBytesAsync(img), a.Get("top") is { } tp ? int.Parse(tp) : 5, CancellationToken.None);
+                Console.WriteLine($"{Path.GetFileName(img)}: index v{r["actorIndex"]}, {(r["faces"] as System.Text.Json.Nodes.JsonArray)!.Count} face(s), {r["timings"]!.ToJsonString()}");
+                foreach (var f in (r["faces"] as System.Text.Json.Nodes.JsonArray)!) Console.WriteLine("  face: " + string.Join("; ", (f!["actors"] as System.Text.Json.Nodes.JsonArray)!.Select(x => $"{x!["actor"]} {x["cosine"]} ({x["dramas"]} dramas, {x["upload"]} {x["unit"]})")));
+            }
+            return 0;
+        }
         var (cfg, store, paths, http) = CentersCommands.OpenStore(a); using var _h = http; bool dry = a.Has("dry-run"); var ct = CancellationToken.None; var outLocal = a.Get("out-local");
         if (outLocal != null) outLocal = Path.GetFullPath(outLocal);
         var ids = a.Positional.Skip(1).Where(x => x.Length > 0).Distinct(StringComparer.Ordinal).ToList(); var ops0 = StoreMeter.Current.Total;

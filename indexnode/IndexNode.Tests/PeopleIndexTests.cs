@@ -11,7 +11,7 @@ public class PeopleIndexTests
     const int Dim = 16;
 
     /// <summary>A length-1 vector: person <paramref name="axis"/>, leaning <paramref name="lean"/> towards axis <paramref name="to"/>.</summary>
-    static float[] V(int axis, int to = -1, double lean = 0) { var v = new float[Dim]; v[axis] = 1; if (to >= 0) v[to] = (float)lean; return PeoplePass.Unit(v); }
+    internal static float[] V(int axis, int to = -1, double lean = 0) { var v = new float[Dim]; v[axis] = 1; if (to >= 0) v[to] = (float)lean; return PeoplePass.Unit(v); }
     static PeoplePass.Person Pn(string key, int n, float[] v) => new(key, n, v);
 
     [Fact]
@@ -59,7 +59,7 @@ public class PeopleIndexTests
         var later = PeoplePass.Attach(reg, [Pn("c#0", 5, b)], s, 1); Assert.Equal(1, later.Who["c#0"].Who);
     }
 
-    static async Task PutActorIndex(FakeStore fs, int ver, params (string Id, string ETag, (string Key, int N, float[] Vec)[] Units)[] ups)
+    internal static async Task PutActorIndex(FakeStore fs, int ver, params (string Id, string ETag, (string Key, int N, float[] Vec)[] Units)[] ups)
     {
         var rows = ups.SelectMany(u => u.Units).ToList(); var f16 = new byte[rows.Count * Dim * 2]; int r = 0; var uj = new JsonArray();
         foreach (var u in ups)

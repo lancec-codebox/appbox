@@ -11,7 +11,7 @@ public sealed class Args
     public Dictionary<string, string?> Options { get; } = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>0.13.32: every value of a repeated option (--set a=1 --set b=2).</summary>
     public Dictionary<string, List<string>> Multi { get; } = new(StringComparer.OrdinalIgnoreCase);
-    private static readonly HashSet<string> Flags = new(StringComparer.OrdinalIgnoreCase) { "ids", "once", "keep-sample", "exclude-self", "help", "gpu", "follow-channels", "dry", "qr", "no-sas", "local-analyzer", "force", "json", "delete-loose", "split", "fp32", "download", "shadow", "repair-only", "no-table", "warm", "download-service" };
+    private static readonly HashSet<string> Flags = new(StringComparer.OrdinalIgnoreCase) { "ids", "once", "keep-sample", "exclude-self", "help", "gpu", "follow-channels", "dry", "qr", "no-sas", "local-analyzer", "force", "json", "delete-loose", "split", "fp32", "download", "shadow", "repair-only", "no-table", "warm", "download-service", "people-lookup", "again", "from-scratch" };
 
     public static Args Parse(IEnumerable<string> argv)
     {
@@ -1353,6 +1353,7 @@ public static class Commands
                 case "precheck.window-position": (file.PreCheck ??= new()).WindowPosition = double.Parse(val, System.Globalization.CultureInfo.InvariantCulture); break;
                 case "ai.review-models": file.AiReviewModels = val.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries); break;
                 case "ai.review-arbiter": file.AiReviewArbiter = val.Trim(); break;
+                case "actors.people-lookup": file.ActorsPeopleLookup = val.Trim().ToLowerInvariant() is "on" or "true" or "1"; break;
                 case "actors.people-index": file.ActorsPeopleIndex = val.Trim().ToLowerInvariant() is "on" or "true" or "1"; break;
                 case "precheck.ai-flag": (file.PreCheck ??= new()).AiFlag = double.Parse(val, System.Globalization.CultureInfo.InvariantCulture); break;
                 case "precheck.ai-rule": (file.PreCheck ??= new()).AiRule = val.Trim().ToLowerInvariant() is "on" or "true" or "1"; break;
