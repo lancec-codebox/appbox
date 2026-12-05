@@ -1,3 +1,19 @@
+## 0.13.144
+
+The AI hold is decided by two probes and no LLM (owner 2026-12-04: "it should be between the frame probe and the face probe"; the models "are essentially useless for determining AI versus real"):
+- **Face probe** (`ai-faces-v1`, new): the check finds the faces on its sample frames with the cast step's models (buffalo_s), groups them into people and scores each person with at least two faces; the sample's score is the average over the six most-seen people, weighted by how often each is seen (one AI scene is not an AI drama). Real below 0.2, AI from 0.8, unsure between (`precheck.ai-face-real`, `precheck.ai-face-ai`). About 2 s per check on 60 frames.
+- **Frame probe** (`ai-frames-v5`, unchanged score): real below the flag 0.45, AI from 0.85 (`precheck.ai-frame-ai`), unsure between.
+- **The rule** (`precheck.ai-rule`, on): a sure real with the other real or unsure releases; a sure AI with the other AI or unsure is AI; both unsure, or AI against real, is held for the owner. The check record's `ai` section carries `rule` (release | ai | held), `frameBand`, `faceBand` and `face` (score, people, faces, each person's score); `ai.flag` is true for everything but a release, so the existing hold follows the rule. A check that cannot run the face probe decides by the frame probe alone, as before. video.json's `ai` section carries the same fields.
+- **The review pass asks no model** (`--ai-review-every` on the classify node, `ai review`): a hold whose record says rule ai gets the verdict ai by `probes:ai-faces-v1+ai-frames-v5`; rule held is left for the owner (`ai.review` unsure); a hold checked before this release (no rule) is left for the owner untouched. `--ai-review-models` (node) or `ai review --models/--arbiter/--use-models` asks the models as before.
+- Measured 2026-12-04 (drama-index scripts/aiface_*.py): 119 owner verdicts with a face score, none contradicted; 815 processed uploads judged real, 813 released and none called AI; the built-in probe on 208 uploads gives the outcomes of the test it was measured with.
+
+Also:
+- **The length rule at sampling** (`precheck.min-minutes`, 60): the sampler stops with the permanent failure "short: ..." when yt-dlp says the video is shorter, before any segment is downloaded (owner: a 3-second upload reached the AI review; its listing had no length, so classify's length rule never saw it).
+- `ai faces <id>...|--ids=<file> --out-local=<dir>` (dev, read-only): the faces of stored samples at 1 fps, in the cast step's file shapes; `--probe` runs the check's own face probe on the check's 60 frames and writes `probe.tsv`; `--keep-segments=<dir>` keeps the sample files.
+- Face detection and embedding fill their input through the tensor's buffer (same values, several times faster for the small models): the cast step's face pass is quicker too.
+- Describe: cast-5, an ML/FL credit goes with the lead the story shows; it is decided in the prompt, not enforced in code (owner on NQ6Wav17WsI).
+- Dev tools: `cast recluster --dump` saves the stored face list and vectors; `cast reembed --only-faces=<dir>` re-embeds listed faces only.
+
 ## 0.13.143
 
 Describe (the entry pipeline; nothing here changes processing, the check server or the downloaders):

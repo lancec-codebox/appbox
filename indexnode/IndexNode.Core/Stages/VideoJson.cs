@@ -226,10 +226,12 @@ public static class VideoJson
     }
 
     public static void SetSpeech(JsonObject root, string? language, bool? dubbed, string source) => root["speech"] = new JsonObject { ["language"] = language, ["dubbed"] = dubbed, ["source"] = source };
-    public static void SetAi(JsonObject root, double? score, bool? flag, string source)
+    /// <param name="from">0.13.144: the check record's ai section; its two-probe fields (rule, frameBand, faceBand, face) are copied when it has them.</param>
+    public static void SetAi(JsonObject root, double? score, bool? flag, string source, JsonObject? from = null)
     {
         var old = root["ai"] as JsonObject;
         var ai = new JsonObject { ["score"] = score == null ? null : Math.Round(score.Value, 4), ["flag"] = flag, ["source"] = source };
+        if (from != null) foreach (var k in new[] { "rule", "frameBand", "faceBand", "face" }) if (from[k] is { } pv) ai[k] = pv.DeepClone();
         // 0.13.44: the owner's verdict (ai set real|ai) outlives every probe result
         if (old != null) foreach (var k in new[] { "verdict", "verdictBy", "verdictAt", "verdictReason", "review", "reviewAt" }) if (old[k] is { } v) ai[k] = v.DeepClone();
         root["ai"] = ai;

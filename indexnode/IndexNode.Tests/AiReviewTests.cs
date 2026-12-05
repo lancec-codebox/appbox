@@ -29,7 +29,7 @@ public class AiReviewTests
         }
     }
     static AiReview.Case C(string id) => new(id, Encoding.UTF8.GetBytes(id));
-    static AiReview Review(FakeStore s, FakeChat chat, Func<string, byte[]?>? sheet = null) => new(s, P, null!, chat) { Pair = ["DeepSeek-V4.1-Flash", "claude-haiku-5.5"], Arbiter = "claude-sonnet-5.5", SheetFor = (id, _) => Task.FromResult(sheet != null ? sheet(id) : Encoding.UTF8.GetBytes(id)) };
+    static AiReview Review(FakeStore s, FakeChat chat, Func<string, byte[]?>? sheet = null) => new(s, P, null!, chat) { Pair = ["DeepSeek-V4.1-Flash", "claude-haiku-5.5"], Arbiter = "claude-sonnet-5.5", UseModels = true, SheetFor = (id, _) => Task.FromResult(sheet != null ? sheet(id) : Encoding.UTF8.GetBytes(id)) };
 
     [Fact]
     public void An_answer_is_read_from_its_array_or_from_bare_objects_and_anything_else_gives_nothing()
@@ -131,5 +131,71 @@ public class AiReviewTests
         Assert.Equal((1, 1, 0, 1), (next.Listed, next.Taken, next.Ai, next.Real)); Assert.Null(dl.Read(st => st.Entry("later", "download")!.Hold));
         var again = await review.RunAsync(proc, dl, 10, true, true, TimeSpan.Zero, default);
         Assert.Equal((2, 1, 1), (again.Listed, again.Unsure, again.NoPictures));
+    }
+
+    /// <summary>0.13.144 (owner, 2026-12-04): the two-probe rule decides and no model is asked.</summary>
+    [Fact]
+    public async Task Without_models_a_hold_is_settled_from_the_two_probe_rule_and_one_without_the_rule_waits_for_the_owner()
+    {
+        var s = new FakeStore();
+        foreach (var id in new[] { "ruleAi", "ruleHeld", "noRule" }) await Doc(s, id);
+        await VideoJson.UpdateAsync(s, P, "ruleAi", r => { var ai = (JsonObject)r["ai"]!; ai["rule"] = AiRule.Ai; ai["faceBand"] = "ai"; ai["frameBand"] = "unsure"; ai["face"] = new JsonObject { ["score"] = 0.93 }; }, default);
+        await VideoJson.UpdateAsync(s, P, "ruleHeld", r => { var ai = (JsonObject)r["ai"]!; ai["rule"] = AiRule.Held; ai["faceBand"] = "unsure"; ai["frameBand"] = "unsure"; ai["face"] = new JsonObject { ["score"] = 0.5 }; }, default);
+        var proc = new JobQueue(s, P, "t"); await proc.LoadAsync(default);
+        var dl = new JobQueue(s, P.DownloadQueue, "t"); await dl.LoadAsync(default);
+        await dl.AppendLinesAsync([Add("ruleAi", "download", "ai"), Add("ruleHeld", "download", "ai"), Add("noRule", "download", "ai")], default);
+        VideoJson.ClearCache(s);
+        var chat = new FakeChat(new());
+        var review = new AiReview(s, P, null!, chat) { SheetFor = (id, _) => throw new InvalidOperationException("no sheet is made when no model is asked") };
+        var r = await review.RunAsync(proc, dl, 10, false, false, TimeSpan.Zero, default);
+        Assert.Empty(chat.Calls);
+        Assert.Equal((3, 2, 1, 0, 1, 0), (r.Listed, r.Taken, r.Ai, r.Real, r.Unsure, r.NoPictures));
+        VideoJson.ClearCache(s);
+        JsonObject Ai(string id) => (JsonObject)VideoJson.ReadAsync(s, P, id, default).Result!.Root["ai"]!;
+        Assert.Equal(("ai", AiReview.ProbesBy), ((string)Ai("ruleAi")["verdict"]!, (string)Ai("ruleAi")["verdictBy"]!)); Assert.Contains("faces 0.93 (ai)", (string)Ai("ruleAi")["verdictReason"]!);
+        Assert.Equal("ai", dl.Read(st => st.Entry("ruleAi", "download")!.Hold));
+        Assert.Null(Ai("ruleHeld")["verdict"]); Assert.Equal("unsure", (string)Ai("ruleHeld")["review"]!); Assert.Equal("ai", dl.Read(st => st.Entry("ruleHeld", "download")!.Hold));
+        Assert.Null(Ai("noRule")["verdict"]); Assert.Null(Ai("noRule")["review"]); Assert.Equal("ai", dl.Read(st => st.Entry("noRule", "download")!.Hold));
+        var next = await review.RunAsync(proc, dl, 10, false, false, TimeSpan.Zero, default);   // nothing is taken twice, and the one without a rule is not read again
+        Assert.Equal((0, 0), (next.Listed, next.Taken));
+    }
+
+    [Fact]
+    public void The_two_probe_rule_releases_on_a_sure_real_marks_ai_on_a_sure_ai_and_holds_the_rest()
+    {
+        var st = new PreCheckSettings();
+        Assert.Equal((AiRule.Real, AiRule.Unsure, AiRule.Ai, AiRule.Unsure), (AiRule.FaceBand(0.19, st), AiRule.FaceBand(0.2, st), AiRule.FaceBand(0.8, st), AiRule.FaceBand(null, st)));
+        Assert.Equal((AiRule.Real, AiRule.Unsure, AiRule.Ai), (AiRule.FrameBand(0.44, st), AiRule.FrameBand(0.45, st), AiRule.FrameBand(0.85, st)));
+        Assert.Equal(AiRule.Release, AiRule.Decide(0.05, 0.6, st));    // faces real, frames unsure
+        Assert.Equal(AiRule.Release, AiRule.Decide(0.5, 0.3, st));     // faces unsure, frames real
+        Assert.Equal(AiRule.Release, AiRule.Decide(null, 0.3, st));    // no faces, frames real
+        Assert.Equal(AiRule.Ai, AiRule.Decide(0.9, 0.6, st));          // faces ai, frames unsure
+        Assert.Equal(AiRule.Ai, AiRule.Decide(0.5, 0.9, st));          // faces unsure, frames ai
+        Assert.Equal(AiRule.Ai, AiRule.Decide(null, 0.9, st));
+        Assert.Equal(AiRule.Held, AiRule.Decide(0.5, 0.6, st));        // both unsure
+        Assert.Equal(AiRule.Held, AiRule.Decide(null, 0.6, st));
+        Assert.Equal(AiRule.Held, AiRule.Decide(0.9, 0.3, st));        // they disagree
+        Assert.Equal(AiRule.Held, AiRule.Decide(0.05, 0.9, st));
+        // a check that ran no face probe (or with the rule off) keeps the frame probe's flag alone
+        var a = new PreCheckAnalysis(null, 1, 60, 0, [], 0.5, new Dictionary<string, double>());
+        Assert.True(AiRule.Flag(a, st)); Assert.Equal(AiRule.Held, AiRule.Outcome(a, st));
+        Assert.False(AiRule.Flag(a with { AiScore = 0.3 }, st));
+        var real = a with { Face = new AiFaceResult(0.05, 4, 30, [0.05], "ai-faces-v1") };
+        Assert.False(AiRule.Flag(real, st)); Assert.True(AiRule.Flag(real, new PreCheckSettings { AiRule = false }));
+        var lowFramesAiFaces = a with { AiScore = 0.3, Face = new AiFaceResult(0.95, 4, 30, [0.95], "ai-faces-v1") };
+        Assert.True(AiRule.Flag(lowFramesAiFaces, st)); Assert.Equal(AiRule.Held, AiRule.Outcome(lowFramesAiFaces, st));   // the probes disagree: held for the owner
+    }
+
+    [Fact]
+    public void The_face_probe_weights_people_by_how_often_they_are_seen_and_needs_two_faces_of_a_person()
+    {
+        static FaceRec F(int cluster, float seed) { var e = new float[512]; var rnd = new Random((int)(seed * 1000)); for (int i = 0; i < e.Length; i++) e[i] = (float)(rnd.NextDouble() - 0.5); FaceMath.L2(e); return new FaceRec { Cluster = cluster, Emb = e, T = seed }; }
+        var none = AiFaceProbe.Score([F(0, 1), F(1, 2), F(-1, 3)]);   // one face each, one ungrouped: nobody to score
+        Assert.Null(none.Score); Assert.Equal((0, 3), (none.People, none.Faces));
+        var faces = new List<FaceRec> { F(0, 1), F(0, 1.1f), F(0, 1.2f), F(0, 1.3f), F(1, 2), F(1, 2.1f), F(2, 3) };
+        var r = AiFaceProbe.Score(faces);
+        Assert.Equal((2, 7, 2), (r.People, r.Faces, r.PersonScores.Count)); Assert.Equal("ai-faces-v1", r.Model);
+        Assert.InRange(r.Score!.Value, 0, 1);
+        Assert.Equal((r.PersonScores[0] * 4 + r.PersonScores[1] * 2) / 6, r.Score.Value, 9);   // weighted by faces: person 0 has four, person 1 two
     }
 }

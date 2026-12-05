@@ -139,7 +139,8 @@ public sealed class Scrfd : IFaceDetector
         var (lb, scale) = NativeSize ? FaceMath.FitTo32(im, Side) : FaceMath.Letterbox(im, Side);
         int W = lb.W, H = lb.H;
         var t = new DenseTensor<float>([1, 3, H, W]);
-        for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) for (int c = 0; c < 3; c++) t[0, c, y, x] = (lb.Data[(y * W + x) * 3 + c] - 127.5f) / 128f;
+        // 0.13.144: the same values written through the tensor's buffer (planar c, y, x) instead of the four-index setter, which took most of a small model's time
+        { var buf = t.Buffer.Span; var src = lb.Data; int hw = H * W; for (int i = 0, p = 0; i < hw; i++, p += 3) { buf[i] = (src[p] - 127.5f) / 128f; buf[hw + i] = (src[p + 1] - 127.5f) / 128f; buf[2 * hw + i] = (src[p + 2] - 127.5f) / 128f; } }
         using var r = s.Run([NamedOnnxValue.CreateFromTensor(s.InputMetadata.Keys.First(), t)]);
         var outs = r.Select(o => (Dims: o.AsTensor<float>().Dimensions.ToArray(), Data: o.AsTensor<float>().ToArray())).ToList();
         var res = new List<FaceDet>();
@@ -196,7 +197,7 @@ public sealed class ArcFace : IFaceEmbedder
         for (int g = 0; g < faces.Count; g += MaxBatch)
         {
             int n = Math.Min(MaxBatch, faces.Count - g); var t = new DenseTensor<float>([n, 3, 112, 112]);
-            for (int k = 0; k < n; k++) { var f = faces[g + k]; for (int y = 0; y < 112; y++) for (int x = 0; x < 112; x++) for (int c = 0; c < 3; c++) t[k, c, y, x] = (f.Data[(y * 112 + x) * 3 + c] - 127.5f) / 127.5f; }
+            { var buf = t.Buffer.Span; const int hw = 112 * 112; for (int k = 0; k < n; k++) { var src = faces[g + k].Data; int o = k * 3 * hw; for (int i = 0, p = 0; i < hw; i++, p += 3) { buf[o + i] = (src[p] - 127.5f) / 127.5f; buf[o + hw + i] = (src[p + 1] - 127.5f) / 127.5f; buf[o + 2 * hw + i] = (src[p + 2] - 127.5f) / 127.5f; } } }   // 0.13.144: as in Scrfd.Detect
             using var r = s.Run([NamedOnnxValue.CreateFromTensor(s.InputMetadata.Keys.First(), t)]);
             var flat = r.First().AsTensor<float>().ToArray();
             if (flat.Length != n * Dim) throw new InvalidOperationException($"face embedder returned {flat.Length} values for {n} faces");

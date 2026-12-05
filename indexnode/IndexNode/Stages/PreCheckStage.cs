@@ -50,7 +50,7 @@ public sealed class PreCheckStage(Tools tools, IPreCheckAnalyzer analyzer, PreCh
         root["precheck"] = JsonNode.Parse(rec.ToJsonString());
         var sp = rec["speech"] as JsonObject; var ai = rec["ai"] as JsonObject;
         if ((string?)sp?["speechLanguage"] is { Length: > 0 } lang) VideoJson.SetSpeech(root, lang, (bool?)sp?["dubbed"], "precheck");
-        if ((double?)ai?["score"] is { } score) VideoJson.SetAi(root, score, (bool?)ai?["flag"], "precheck");
+        if ((double?)ai?["score"] is { } score) VideoJson.SetAi(root, score, (bool?)ai?["flag"], "precheck", ai);
     }, ct);
 
     /// <summary>What one pre-check found (no store write).</summary>
@@ -173,7 +173,7 @@ public sealed class PreCheckStage(Tools tools, IPreCheckAnalyzer analyzer, PreCh
             decision = PreCheck.Decide(analysis, duration, _ => null, s);
         }
         { var sd = new Dictionary<string, double>(analysis.Seconds) { ["cut"] = cutSeconds }; if (!sd.ContainsKey("speech")) sd["speechSkipped"] = 1; analysis = analysis with { Seconds = sd }; }
-        bool ai = analysis.AiScore >= s.AiFlag;
+        bool ai = AiRule.Flag(analysis, s);   // 0.13.144
         if (PreCheckSettings.AiThresholdWarning(s, analysis.Frames) is { } warn) Log.Info($"process {id}: WARNING {warn}");
         var rec = PreCheck.Record(id, decision, analysis, info, DownloadedFormats.FromInfo(info), (start, end), duration, s, ctx.NodeId, version, ai, 0, !PreCheckDecision.IsSkip(decision.Decision));
         rec["youtube"] = new JsonObject { ["id"] = id, ["url"] = ctx.Job.Url ?? (string?)info["webpage_url"] ?? "https://www.youtube.com/watch?v=" + id };

@@ -53,7 +53,7 @@ public sealed class InlineCheckClient(HttpClient http, string url, string? token
         root["precheck"] = JsonNode.Parse(rec.ToJsonString());
         var sp = rec["speech"] as JsonObject; var ai = rec["ai"] as JsonObject;
         if ((string?)sp?["speechLanguage"] is { Length: > 0 } lang) VideoJson.SetSpeech(root, lang, (bool?)sp?["dubbed"], "precheck");
-        if ((double?)ai?["score"] is { } score) VideoJson.SetAi(root, score, (bool?)ai?["flag"], "precheck");
+        if ((double?)ai?["score"] is { } score) VideoJson.SetAi(root, score, (bool?)ai?["flag"], "precheck", ai);
     }, ct);
 
     /// <summary>The lines the check stage's outcome amounts to, to go in the sample's own final append: the check entry, finished (duplicate/subset: state duplicate, metadata-only, no download; anything else: done, and the full download added).</summary>

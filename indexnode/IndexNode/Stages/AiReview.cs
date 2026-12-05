@@ -16,6 +16,11 @@ public sealed class AiReview(IStore store, Paths paths, Tools tools, IChat chat)
 {
     public string[] Pair { get; init; } = ["DeepSeek-V4.1-Flash", "claude-haiku-5.5"];
     public string Arbiter { get; init; } = "claude-sonnet-5.5";
+    /// <summary>0.13.144 (owner, 2026-12-04: the models "are essentially useless for determining AI versus real"): off by default, no model is asked. A hold whose record carries the
+    /// two-probe rule (<see cref="AiRule"/>) is settled from it: rule ai = the verdict ai, by <see cref="ProbesBy"/>; rule held = left for the owner (ai.review "unsure").
+    /// A hold without the rule (checked before 0.13.144) is left for the owner untouched. On: those go to the models as before.</summary>
+    public bool UseModels { get; init; }
+    public const string ProbesBy = "probes:" + AiFaceProbe.ModelId + "+" + PreCheckSettings.AiModel;
     public int PerCall { get; init; } = 10;
     /// <summary>Tests: the sheet of an upload without ffmpeg or a stored sample.</summary>
     public Func<string, CancellationToken, Task<byte[]?>>? SheetFor { get; init; }
@@ -175,7 +180,19 @@ public sealed class AiReview(IStore store, Paths paths, Tools tools, IChat chat)
         var docs = order.Count == 0 ? new Dictionary<string, VideoJson.Doc?>() : await VideoJson.ReadManyAsync(store, paths, order.Select(x => x.Id).ToList(), ct);
         lock (settled) foreach (var x in order) if (docs.GetValueOrDefault(x.Id)?.Root is { } r0 && (AiHold.Verdict(r0) != null || (string?)(r0["ai"] as JsonObject)?["review"] != null)) settled.Add(x.Id);
         var todo = order.Where(x => docs.GetValueOrDefault(x.Id)?.Root is { } r && AiHold.Verdict(r) == null && (again || (string?)(r["ai"] as JsonObject)?["review"] == null)).Select(x => x.Id).ToList();
-        var take = todo.Take(Math.Max(0, limit)).ToList(); var cases = new List<Case>(); var noPics = new List<string>();
+        // 0.13.144: the holds whose record carries the two-probe rule are settled from it (no sheet, no model call)
+        JsonObject? AiOf(string id) => docs.GetValueOrDefault(id)?.Root?["ai"] as JsonObject;
+        var ruled = todo.Where(id => (string?)AiOf(id)?["rule"] is AiRule.Ai or AiRule.Held).Take(Math.Max(0, limit)).ToList();
+        var noModels = new Dictionary<string, string?>();
+        var byRule = ruled.Select(id =>
+        {
+            var ai = AiOf(id)!; double? face = (double?)(ai["face"] as JsonObject)?["score"], frame = (double?)ai["score"];
+            string why = FormattableString.Invariant($"two probes: faces {(face is { } f ? f.ToString("0.00") : "none")} ({(string?)ai["faceBand"] ?? "unsure"}), frames {(frame is { } p ? p.ToString("0.00") : "none")} ({(string?)ai["frameBand"] ?? "unsure"})");
+            return new Verdict(id, (string?)ai["rule"] == AiRule.Ai ? "ai" : "unsure", ProbesBy, why, noModels);
+        }).ToList();
+        var rest = todo.Where(id => (string?)AiOf(id)?["rule"] is not (AiRule.Ai or AiRule.Held)).ToList();
+        if (!UseModels) lock (settled) foreach (var id in rest) settled.Add(id);   // no rule in the record and no model to ask: it waits for the owner; not read again by this node
+        var take = UseModels ? rest.Take(Math.Max(0, limit - ruled.Count)).ToList() : new List<string>(); var cases = new List<Case>(); var noPics = new List<string>();
         foreach (var id in take)
         {
             byte[]? sheet = null;
@@ -185,7 +202,7 @@ public sealed class AiReview(IStore store, Paths paths, Tools tools, IChat chat)
             if (sheet == null) noPics.Add(id); else cases.Add(new Case(id, sheet));
             if (gap > TimeSpan.Zero) await Task.Delay(gap, ct);
         }
-        var verdicts = cases.Count == 0 ? [] : await JudgeAsync(cases, ct, say);
+        var verdicts = byRule.Concat(cases.Count == 0 ? [] : await JudgeAsync(cases, ct, say)).ToList();
         int released = 0; var at = processing.NowUtc();
         if (!dry)
         {
@@ -199,6 +216,6 @@ public sealed class AiReview(IStore store, Paths paths, Tools tools, IChat chat)
                 await VideoJson.UpdateAsync(store, paths, id, root => Mark(root, mark, at, scoreOf.GetValueOrDefault(id)), ct);
         }
         if (!dry) lock (settled) { foreach (var v in verdicts) settled.Add(v.Upload); foreach (var id in noPics) settled.Add(id); }
-        return new Report(todo.Count, take.Count, noPics.Count, verdicts.Count(v => v.Value == "ai"), verdicts.Count(v => v.Value == "real"), verdicts.Count(v => v.Value == "unsure"), released, verdicts);
+        return new Report(todo.Count, take.Count + ruled.Count, noPics.Count, verdicts.Count(v => v.Value == "ai"), verdicts.Count(v => v.Value == "real"), verdicts.Count(v => v.Value == "unsure"), released, verdicts);
     }
 }

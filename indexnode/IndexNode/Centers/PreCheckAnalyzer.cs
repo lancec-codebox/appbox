@@ -169,12 +169,22 @@ public sealed class PreCheckAnalyzer(Tools tools, NodeConfig cfg, HttpClient htt
         for (int i = 0; i < best.Length; i++) if (best[i] is { } b && b.Cosine >= s.Tau && b.Upload >= 0 && b.Upload < upIds.Count) hits.Add(new FrameHit(i, upIds[b.Upload], b.Time, b.Cosine));
         var ofGroup = gs?.GroupOf() ?? new Dictionary<string, string>(StringComparer.Ordinal);
         var ug = hits.Select(h => h.Upload).Distinct(StringComparer.Ordinal).ToDictionary(u => u, u => ofGroup.GetValueOrDefault(u), StringComparer.Ordinal);
-        var gm = (gs?.Groups ?? []).Where(g => ug.Values.Contains(g.Id)).ToDictionary(g => g.Id, g => (IReadOnlyList<GroupCopy>)g.Members.Select(m => new GroupCopy(m.Upload, m.SpeechLanguage, m.Dubbed, m.Duration)).ToList(), StringComparer.Ordinal);
+        var gm = (gs?.Groups ?? []).Where(g => ug.Values.Contains(g.Id)).ToDictionary(g => g.Id, g => (IReadOnlyList<GroupCopy>)g.Members.Select(m => new GroupCopy(m.Upload, m.SpeechLanguage, m.Dubbed, m.Duration)).ToList(), StringComparer.Ordinal);
+
         secs["lookup"] = sw.Elapsed.TotalSeconds; secs["lookupScan"] = st.ScanMs / 1000; secs["lookupRead"] = st.ReadMs / 1000; secs["lookupScore"] = st.ScoreMs / 1000; secs["lookupRequests"] = st.Requests; secs["lookupBytes"] = st.Bytes;
         if (FramesCache.Current is { } fc1) { secs["cacheHits"] = fc1.Hits - fc0.Item1; secs["cacheFetched"] = fc1.Downloads - fc0.Item2; }
         sw.Restart();
         double ai = AiProbe.Default.Score(rows);
         secs["ai"] = sw.Elapsed.TotalSeconds; sw.Restart();
+        // 0.13.144: the face probe on the same frames (the two-probe AI rule). A failure leaves it out: the check then decides by the frame probe alone, as before.
+        AiFaceResult? face = null;
+        if (s.AiRule)
+        {
+            progress("faces");
+            try { face = await FaceProbeAsync(fdir, count, threads, ct); }
+            catch (Exception e) when (e is InvalidOperationException or InvalidDataException or IOException or HttpRequestException or Microsoft.ML.OnnxRuntime.OnnxRuntimeException) { Log.Info("pre-check: the face probe did not run: " + e.Message.Split((char)10)[0]); }
+            secs["aiFaces"] = sw.Elapsed.TotalSeconds; sw.Restart();
+        }
         SpeechResult? speech = null;
         IReadOnlyList<PreCheckSegment>? segments = null;
         if (segInfo != null)
@@ -184,7 +194,20 @@ public sealed class PreCheckAnalyzer(Tools tools, NodeConfig cfg, HttpClient htt
             secs["members"] = sw.Elapsed.TotalSeconds; sw.Restart();
         }
         if (audioPath != null) { progress("language"); speech = await SpeechAsync(audioPath, threads, s.LanguageSeconds, s.LanguageMinSeconds, ct); secs["speech"] = sw.Elapsed.TotalSeconds; }
-        return new PreCheckAnalysis(null, idx.Version, rows.Length, noHit, matches, ai, secs) { Speech = speech, Excluded = excluded, Hits = hits, UploadGroups = ug, GroupMembers = gm, Segments = segments };
+        return new PreCheckAnalysis(null, idx.Version, rows.Length, noHit, matches, ai, secs) { Speech = speech, Face = face, Excluded = excluded, Hits = hits, UploadGroups = ug, GroupMembers = gm, Segments = segments };
+    }
+
+    // 0.13.144: the face probe's models (buffalo_s, the cast step's), loaded by the first check that needs them; one probe at a time
+    readonly SemaphoreSlim faceGate = new(1, 1); Scrfd? faceDet; ArcFace? faceEmb;
+    async Task<AiFaceResult> FaceProbeAsync(string fdir, int count, int threads, CancellationToken ct)
+    {
+        await faceGate.WaitAsync(ct);
+        try
+        {
+            if (faceDet == null || faceEmb == null) { var (d, r) = await Models.EnsureBuffaloSAsync(http, ct); faceDet = new Scrfd(d, Math.Max(1, threads)); faceEmb = new ArcFace(r, Math.Max(1, threads)); }
+            return await AiFaceProbe.FromFramesAsync(fdir, count, faceDet, faceEmb, ct);
+        }
+        finally { faceGate.Release(); }
     }
 
     /// <summary>One sample segment as the analysis sees it (frames are numbered in time order across the segments).</summary>

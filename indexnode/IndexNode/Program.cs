@@ -226,7 +226,7 @@ public static class Program
                 "tools" => await Commands.ToolsAsync(a),
                 "sources" => await Commands.SourcesAsync(a),
                 "priority" => await Commands.PriorityAsync(a),
-                "ai" => a.Positional.FirstOrDefault() == "score" ? await CentersCommands.AiScoreAsync(a) : a.Positional.FirstOrDefault() == "set" ? await Commands.AiSetAsync(a) : a.Positional.FirstOrDefault() == "release-below" ? await Commands.AiReleaseBelowAsync(a) : a.Positional.FirstOrDefault() == "review" ? await Commands.AiReviewAsync(a) : await Commands.AiAsync(a),
+                "ai" => a.Positional.FirstOrDefault() == "faces" ? await SampleFaces.RunAsync(a) : a.Positional.FirstOrDefault() == "score" ? await CentersCommands.AiScoreAsync(a) : a.Positional.FirstOrDefault() == "set" ? await Commands.AiSetAsync(a) : a.Positional.FirstOrDefault() == "release-below" ? await Commands.AiReleaseBelowAsync(a) : a.Positional.FirstOrDefault() == "review" ? await Commands.AiReviewAsync(a) : await Commands.AiAsync(a),
                 "publish" => await SiteCommands.PublishAsync(a),
                 "cast-candidates" => await CastCandidates.RunAsync(a),
                 "cast" => a.Positional.FirstOrDefault() == "recluster" ? await CastRecluster.RunAsync(a) : a.Positional.FirstOrDefault() == "reembed" ? await CastReembed.Main2(a) : Fail("cast: recluster <id>|--ids <file> [--merge-at D] [--split] [--out-local <dir>]"),
@@ -371,8 +371,8 @@ public static class Commands
             if (!ai.Configured) { Console.Error.WriteLine("indexnode: --ai-review-every needs the AI endpoint (ai.base-url, ai.key)"); return 2; }
             var every = RefreshStage.ParseEvery(reviewEvery); int reviewLimit = a.Get("ai-review-limit") is { } rl ? int.Parse(rl) : 40;
             var def = new AiReview(store, paths, tools, new AiClient(http, ai));
-            var review = new AiReview(store, paths, tools, new AiClient(http, ai)) { Pair = cfg.AiReviewModels is { Length: > 0 } rm ? rm : def.Pair, Arbiter = cfg.AiReviewArbiter ?? def.Arbiter };
-            Log.Info($"ai-review: every {reviewEvery}, at most {reviewLimit} a pass ({string.Join(" + ", review.Pair)}; arbiter {review.Arbiter})");
+            var review = new AiReview(store, paths, tools, new AiClient(http, ai)) { Pair = cfg.AiReviewModels is { Length: > 0 } rm ? rm : def.Pair, Arbiter = cfg.AiReviewArbiter ?? def.Arbiter, UseModels = a.Has("ai-review-models") };   // 0.13.144: the two-probe rule decides; --ai-review-models also asks the models about holds without the rule
+            Log.Info($"ai-review: every {reviewEvery}, at most {reviewLimit} a pass ({(review.UseModels ? $"the two-probe rule, else {string.Join(" + ", review.Pair)}; arbiter {review.Arbiter}" : "the two-probe rule only, no model")})");
             _ = Task.Run(async () =>
             {
                 JobQueue? rp = null, rd = null;
@@ -738,6 +738,7 @@ public static class Commands
         {
             Pair = a.Get("models") is { } ms ? ms.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) : cfg.AiReviewModels is { Length: > 0 } cm ? cm : def.Pair,
             Arbiter = a.Get("arbiter") ?? cfg.AiReviewArbiter ?? def.Arbiter,
+            UseModels = a.Has("models") || a.Has("arbiter") || a.Has("use-models"),   // 0.13.144: without one of these the pass settles holds from the two-probe rule only
         };
         var r = await review.RunAsync(processing, download, limit, a.Has("again"), dry, TimeSpan.FromSeconds(60.0 / perMin), default, Console.WriteLine);
         foreach (var v in r.Verdicts) Console.WriteLine($"{v.Upload}: {v.Value} by {v.By} ({string.Join(", ", v.Models.Select(m => m.Key + " " + (m.Value ?? "no answer")))}){(v.Why != null ? ": " + v.Why : "")}");
@@ -1353,6 +1354,11 @@ public static class Commands
                 case "ai.review-models": file.AiReviewModels = val.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries); break;
                 case "ai.review-arbiter": file.AiReviewArbiter = val.Trim(); break;
                 case "precheck.ai-flag": (file.PreCheck ??= new()).AiFlag = double.Parse(val, System.Globalization.CultureInfo.InvariantCulture); break;
+                case "precheck.ai-rule": (file.PreCheck ??= new()).AiRule = val.Trim().ToLowerInvariant() is "on" or "true" or "1"; break;
+                case "precheck.ai-frame-ai": (file.PreCheck ??= new()).AiFrameAi = double.Parse(val, System.Globalization.CultureInfo.InvariantCulture); break;
+                case "precheck.ai-face-real": (file.PreCheck ??= new()).AiFaceReal = double.Parse(val, System.Globalization.CultureInfo.InvariantCulture); break;
+                case "precheck.ai-face-ai": (file.PreCheck ??= new()).AiFaceAi = double.Parse(val, System.Globalization.CultureInfo.InvariantCulture); break;
+                case "precheck.min-minutes": (file.PreCheck ??= new()).MinMinutes = double.Parse(val, System.Globalization.CultureInfo.InvariantCulture); break;
                 case "groups.check-frames": (file.PreCheck ??= new()).GroupCheckFrames = PreCheckSettings.ParseFrames(val); break;
                 case "groups.cache-mb": (file.PreCheck ??= new()).GroupCacheMb = Math.Max(16, int.Parse(val)); break;
                 case "groups.max-new-per-build": (file.PreCheck ??= new()).GroupMaxNewPerBuild = Math.Max(0, int.Parse(val)); break;

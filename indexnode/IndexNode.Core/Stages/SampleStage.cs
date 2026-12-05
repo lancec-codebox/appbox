@@ -53,6 +53,9 @@ public sealed class SampleStage(ITools tools, IStore store, DownloadGate gate, P
                 duration = (double?)info["duration"] ?? 0;
             }
             if (duration <= 0) throw new InvalidOperationException("yt-dlp gave no duration: the sample windows cannot be placed");
+            // 0.13.144 (owner, 2026-12-04: a 3-second upload reached the AI review): the length rule again, on the REAL length. Classify applies it to the listing's length, which can be
+            // missing or wrong; here yt-dlp has just said how long the video is, before any segment is downloaded. A permanent failure: no sample, no check, no download.
+            if (s.MinMinutes > 0 && duration < s.MinMinutes * 60) throw new PermanentFailure($"short: the video is {(duration < 120 ? $"{duration:F0} s" : $"{duration / 60:F0} min")} long, under {s.MinMinutes:0} min (its real length; the listing gave none or another)");
             var wins = PreCheck.Windows(duration, s.WindowSeconds, s.WindowPositions);
             report("sample", "download");
             // one yt-dlp call per section, run at the same time: the two-segment sample takes about one section's time. The file name carries the section's start, so the two never collide

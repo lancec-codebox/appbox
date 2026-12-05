@@ -80,6 +80,15 @@ public sealed class PreCheckSettings
     public const string AiModel = "ai-frames-v5";
     public double AiFlag { get; set; } = 0.45;
     public double AiStrict { get; set; } = 0.54;
+    /// <summary>0.13.144 (config precheck.ai-rule, on): the AI hold is decided by the frame probe and the face probe together (<see cref="AiRule"/>); off, or a check that ran no face probe: the frame probe's flag alone.</summary>
+    public bool AiRule { get; set; } = true;
+    /// <summary>0.13.144: the frame probe says ai from this score (it says real below <see cref="AiFlag"/>, unsure between). Config: precheck.ai-frame-ai.</summary>
+    public double AiFrameAi { get; set; } = 0.85;
+    /// <summary>0.13.144: the face probe says real below AiFaceReal and ai from AiFaceAi, unsure between. Config: precheck.ai-face-real, precheck.ai-face-ai.</summary>
+    public double AiFaceReal { get; set; } = 0.2;
+    public double AiFaceAi { get; set; } = 0.8;
+    /// <summary>0.13.144 (config precheck.min-minutes, 60): a sample whose real length is under this many minutes is decided "short" at the check, whatever the listing said (0 = off).</summary>
+    public double MinMinutes { get; set; } = 60;
     /// <summary>The frame count the AI thresholds above were calibrated at (60 evenly subsampled frames). With another precheck.frames they do not apply: the record says so and a warning is logged.</summary>
     public const int AiThresholdFrames = 60;
     /// <summary>Null when the thresholds apply to this run; else the warning (frames setting, or the frames actually scored, differs from the calibration).</summary>
@@ -150,6 +159,8 @@ public sealed record SpeechResult(string? Language, bool Dubbed, int Segments, d
 public sealed record PreCheckAnalysis(string? SkippedReason, int IndexVersion, int Frames, int NoHit, IReadOnlyList<PreCheckMatch> Top, double AiScore, IReadOnlyDictionary<string, double> Seconds)
 {
     public SpeechResult? Speech { get; init; }
+    /// <summary>0.13.144: the face probe on the same sample frames (null: not run, e.g. an older record or a node without the face models).</summary>
+    public AiFaceResult? Face { get; init; }
     /// <summary>0.13.15: the sample's segments with their per-upload shares (null: an older record or a one-window analysis; the decision then reads the top matches as a single segment).</summary>
     public IReadOnlyList<PreCheckSegment>? Segments { get; init; }
     /// <summary>0.13.2: the frames that matched (cosine >= tau), the group of every upload they hit (null = none yet) and each hit group's known copies; the proposal is made from them by <see cref="DramaGroups.Propose"/>.</summary>
@@ -480,7 +491,12 @@ public static class PreCheck
                 ["metadataLanguage"] = mdLang, ["languageSource"] = noSpeech ? noSpeechSrc : mdSrc, ["metadataSource"] = mdSrc,
                 ["segments"] = sp?.Segments, ["chunksUsed"] = sp?.ChunksUsed, ["chunksNoSpeech"] = sp?.ChunksNoSpeech, ["chunks"] = sp == null ? null : new JsonArray(sp.Chunks.Select(c => (JsonNode?)new JsonObject { ["start"] = Math.Round(c.Start, 1), ["event"] = c.Event, ["language"] = c.Language }).ToArray()), ["speechSeconds"] = sp == null ? null : Math.Round(sp.SpeechSeconds, 1), ["audioSeconds"] = sp == null ? null : Math.Round(sp.AudioSeconds, 1),
             },
-            ["ai"] = new JsonObject { ["flag"] = ai, ["score"] = Math.Round(a.AiScore, 4), ["model"] = PreCheckSettings.AiModel, ["threshold"] = s.AiFlag, ["framesScored"] = a.Frames, ["thresholdFrames"] = PreCheckSettings.AiThresholdFrames, ["thresholdsApply"] = PreCheckSettings.AiThresholdWarning(s, a.Frames) == null, ["warning"] = PreCheckSettings.AiThresholdWarning(s, a.Frames), ["flagMax0"] = s.AiStrict, ["flagMax1"] = s.AiFlag, ["flagStrict"] = a.AiScore >= s.AiStrict },
+            ["ai"] = new JsonObject { ["flag"] = ai, ["score"] = Math.Round(a.AiScore, 4), ["model"] = PreCheckSettings.AiModel, ["threshold"] = s.AiFlag, ["framesScored"] = a.Frames, ["thresholdFrames"] = PreCheckSettings.AiThresholdFrames, ["thresholdsApply"] = PreCheckSettings.AiThresholdWarning(s, a.Frames) == null, ["warning"] = PreCheckSettings.AiThresholdWarning(s, a.Frames), ["flagMax0"] = s.AiStrict, ["flagMax1"] = s.AiFlag, ["flagStrict"] = a.AiScore >= s.AiStrict,
+                // 0.13.144: the two-probe rule. rule = release | ai | held; face = the face probe's result (absent when it did not run)
+                ["rule"] = AiRule.Outcome(a, s), ["frameBand"] = AiRule.FrameBand(a.AiScore, s),
+                ["faceBand"] = a.Face == null ? null : AiRule.FaceBand(a.Face.Score, s),
+                ["face"] = a.Face == null ? null : new JsonObject { ["score"] = a.Face.Score is { } fs ? Math.Round(fs, 4) : null, ["people"] = a.Face.People, ["faces"] = a.Face.Faces, ["model"] = a.Face.Model,
+                    ["personScores"] = new JsonArray(a.Face.PersonScores.Select(x => (JsonNode?)Math.Round(x, 3)).ToArray()), ["realBelow"] = s.AiFaceReal, ["aiFrom"] = s.AiFaceAi } },
             ["seconds"] = new JsonObject(a.Seconds.Select(kv => KeyValuePair.Create(kv.Key, (JsonNode?)Math.Round(kv.Value, 3)))) { ["sampleDownload"] = Math.Round(sampleDownloadSeconds, 2) },
             ["node"] = nodeId, ["version"] = version,
         };

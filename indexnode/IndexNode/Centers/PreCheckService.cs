@@ -184,7 +184,7 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
             a = a with { Group = segs0 is { Count: > 0 } ? PreCheckStage.ProposeGroup(a, segs0, settings) : DramaGroups.Propose(a, window.Item1, window.Item2 - window.Item1, settings) };
             var decision = PreCheck.Decide(a, duration, _ => null, settings);
             if (PreCheck.SpeechNeeded(a, decision) && ap != null) { var sp = await analyzer.SpeechAsync(ap, threads, settings.LanguageSeconds, settings.LanguageMinSeconds, ct); a = a with { Speech = sp }; decision = PreCheck.Decide(a, duration, _ => null, settings); }
-            bool ai = a.AiScore >= settings.AiFlag;
+            bool ai = AiRule.Flag(a, settings);   // 0.13.144: the two-probe rule (the frame probe's flag alone when no face probe ran)
             var rec = PreCheck.Record(id, decision, a, info, DownloadedFormats.FromInfo(info), window, duration, settings, "precheck-service", version, ai, (double?)meta["sampleDownloadSeconds"] ?? 0, !PreCheckDecision.IsSkip(decision.Decision));
             rec["matchUpload"] = decision.MatchedMember ?? decision.Match?.Upload; rec["excludedSelfCenters"] = excludeSelf ? a.Excluded : null;
             rec["service"] = new JsonObject { ["version"] = version, ["threads"] = threads, ["framesReceived"] = frames.Count, ["audioBytes"] = audio?.Length ?? 0, ["totalSeconds"] = Math.Round(sw.Elapsed.TotalSeconds, 3) };
