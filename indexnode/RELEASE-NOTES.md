@@ -1,3 +1,13 @@
+## 0.13.156
+
+"No longer available" is a status of its own, and every never-queued member gets queued (owner, 2026-12-06).
+- **Unavailable.** Member rows and upload rows get `unavailableAt`, `unavailableReason` and `unavailableFrom` (listing, sample, download, sweep, gone-from-listing). An upload seen available again gets these cleared and `availableAgainAt` set. Its waiting queue entries are closed as `unavailable: <reason>`. If it comes back and was never processed, they reopen.
+- **Status.** Sources have an `unavailable` place and a separate `processedNowUnavailable` count (the places still add up to `listed`). `indexnode status`, the phone's overview and each source show one count "no longer available" (no breakdown; the reason stays on the rows as an annotation), and the failed count excludes it. Phone UI version 0.1.13.0.
+- **Sources of an upload.** Marking and reopening find an upload's sources from the member rows that list it (older queue subjects record none), in batched lookups; the repair reports how many uploads have a source and its member write batches.
+- **Queueing.** Every full listing queues every listed upload neither queue knows, and the source's members never queued. Backfill is only the lookup depth now. The download service's walk queues never-queued members from the member rows in priority order (three sources a pass, no YouTube call, idempotent).
+- **Commands.** `indexnode sources mark-unavailable [--dry-run] [--per-minute N]` (one-off repair of what is already known) and `indexnode sources walk --dry-run [--min-priority N] [--out-local <dir>]` (inspection only, reads only).
+- **Tests.** Known-flaky tests carry `[Trait("Flaky", "true")]`; CI gates on `--filter "Flaky!=true"` and runs the flaky ones after, as warnings only.
+
 ## 0.13.155
 
 Store-op limits can be changed while nodes run, in control.json (owner, 2026-12-05: "I thought we were able to set these caps in config rather than having to restart the nodes every time").

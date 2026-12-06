@@ -2,7 +2,7 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <!-- The page has its own version: CI publishes it on the rolling release when this number is new, and the app loads the newest page that is newer than the one inside it.
      Raise ui-version with every change to this file; ui-min-host is the oldest app whose bridge this page needs. -->
-<meta name="ui-version" content="0.1.11.4"><meta name="ui-min-host" content="0.1.8">
+<meta name="ui-version" content="0.1.12.1"><meta name="ui-min-host" content="0.1.8">
 <title>IndexNode</title>
 <style>
  :root{--bg:#f4f5f7;--card:#fff;--ink:#16181d;--mute:#5d6470;--line:#dfe2e8;--accent:#1f5fbf;--accent-ink:#fff;--ok:#1a7f43;--bad:#b3261e;--warn:#9a5b00;--chip:#e7eaf0;--log-bg:#11141a;--log-ink:#d5d9e0}
@@ -313,9 +313,9 @@ $('findactors').onclick=()=>work('findactors','Looking at the faces…',async li
 // ---- pipeline (page 0.1.10; needs IndexNode 0.13.126 on the service): the counts of every stage, and one of them over time ----
 // GET /v1/stats?hours=N: the counts now and one stored row per quarter hour. Tap a row of the table to draw that count.
 let PL=null, plHours=24, plKey='downloaded', plLoading=false, plAt=0;
-const PLN={unclassified:'Not classified yet',sampleWaiting:'Waiting for a sample',queueWaiting:'Left in the queue from before the walk',sampling:'Being sampled',checkWaiting:'Waiting for the check',downloadReady:'Ready to download',downloading:'Downloading',heldAi:'Held as AI',downloaded:'Downloaded',duplicates:'Duplicates',rejected:'Turned down by classify',halted:'Halted with their source',failed:'Failed',
+const PLN={unclassified:'Not classified yet',sampleWaiting:'Waiting for a sample',queueWaiting:'Left in the queue from before the walk',sampling:'Being sampled',checkWaiting:'Waiting for the check',downloadReady:'Ready to download',downloading:'Downloading',heldAi:'Held as AI',downloaded:'Downloaded',duplicates:'Duplicates',rejected:'Turned down by classify',halted:'Halted with their source',unavailable:'No longer available',failed:'Failed (other reasons)',
  processWaiting:'Waiting for processing',processing:'Being processed',processed:'Processed',processHeldAi:'Held as AI at processing',describeWaiting:'Waiting for the describe step',actorsWaiting:'Waiting for the actors step',processFailed:'Processing failed',sources:'Sources',sourcesTrusted:'Trusted',sourcesHalted:'Halted',listingsDue:'Listings due'};
-const PLG=[['Downloads',['unclassified','sampleWaiting','sampling','checkWaiting','downloadReady','downloading','heldAi','downloaded','duplicates','rejected','halted','failed','queueWaiting']],['Processing',['processWaiting','processing','processed','processHeldAi','describeWaiting','actorsWaiting','processFailed']],['Sources',['sources','sourcesTrusted','sourcesHalted','listingsDue']]];
+const PLG=[['Downloads',['unclassified','sampleWaiting','sampling','checkWaiting','downloadReady','downloading','heldAi','downloaded','duplicates','rejected','halted','unavailable','failed','queueWaiting']],['Processing',['processWaiting','processing','processed','processHeldAi','describeWaiting','actorsWaiting','processFailed']],['Sources',['sources','sourcesTrusted','sourcesHalted','listingsDue']]];
 const plNum=n=>n==null?'–':Number(n).toLocaleString();
 const plWhen=t=>new Date(t).toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
 const plSeries=k=>((PL&&PL.history)||[]).filter(r=>r[k]!=null).map(r=>[Date.parse(r.t),r[k]]).concat(PL&&PL.counts&&PL.counts[k]!=null?[[Date.parse(PL.at),PL.counts[k]]]:[]);
@@ -361,11 +361,11 @@ function srKeys(q){let s=String(q||'').trim();try{s=decodeURIComponent(s);}catch
 // 0.1.10.3 (IndexNode 0.13.132; owner, 2026-12-02: "it says that there are 25 things listed, it doesn't account for all of those 25"): every upload of a source in exactly one place.
 // The list gives the uploads whose queue entries record the source; for a source with member rows in the table the card then asks for its members' places, which add up to what was listed
 // (a playlist's videos are often queued under their channels).
-const SRP=[['notQueued','not queued'],['unclassified','not classified yet'],['turnedDown','turned down'],['waiting','waiting for a sample'],['checking','sample being checked'],['ready','ready to download'],['heldAi','held as AI'],['duplicate','duplicates'],['downloaded','waiting for processing'],['processing','being processed'],['processed','processed'],['failed','failed'],['halted','halted']];
+const SRP=[['notQueued','not queued'],['unavailable','no longer available'],['unclassified','not classified yet'],['turnedDown','turned down'],['waiting','waiting for a sample'],['checking','sample being checked'],['ready','ready to download'],['heldAi','held as AI'],['duplicate','duplicates'],['downloaded','waiting for processing'],['processing','being processed'],['processed','processed'],['failed','failed'],['halted','halted'],['processedNowUnavailable','of the processed no longer available']];
 const srParts=a=>SRP.filter(p=>a[p[0]]>0).map(p=>a[p[0]]+' '+p[1]).join(' · ');
 function srAcct(x){if(x.memberAccount)return x.memberAccount.listed+' listed: '+(srParts(x.memberAccount.account)||'none')+(x.memberAccount.gone?' ('+x.memberAccount.gone+' no longer on YouTube)':'');
  if(!x.account)return x.waiting+' waiting for a sample · '+x.ready+' ready to download · '+x.heldAi+' held as AI · '+x.unclassified+' not classified yet';
- const n=Object.values(x.account).reduce((a,b)=>a+b,0);return n?n+' queued for this source: '+srParts(x.account):'Nothing is queued for this source.';}
+ const n=Object.entries(x.account).filter(e=>e[0]!=='processedNowUnavailable').reduce((a,b)=>a+b[1],0);return n?n+' queued for this source: '+srParts(x.account):'Nothing is queued for this source.';}
 let srAcctBusy=false;
 async function srAccounts(){if(srAcctBusy||!SR)return;srAcctBusy=true;
  try{for(const c of Array.from(document.querySelectorAll('#srlist .src'))){const x=SR.find(y=>y.id===c.dataset.id);if(!x||!x.lastResult||x.memberAccount||x.memberAsked)continue;x.memberAsked=true;

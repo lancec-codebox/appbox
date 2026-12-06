@@ -11,8 +11,21 @@ public static class SourceAccount
     /// <summary>The places, in the order of the pipeline.</summary>
     public static readonly string[] Places =
     [
-        "notQueued", "unclassified", "turnedDown", "waiting", "checking", "ready", "heldAi", "duplicate", "downloaded", "processing", "processed", "failed", "halted",
+        "notQueued", "unavailable", "unclassified", "turnedDown", "waiting", "checking", "ready", "heldAi", "duplicate", "downloaded", "processing", "processed", "failed", "halted",
     ];
+    /// <summary>0.13.156: the key of the separate count of processed (or duplicate) uploads that went away since; it is not a place and is not part of the sum of the places.</summary>
+    public const string ProcessedNowUnavailable = "processedNowUnavailable";
+
+    /// <summary>0.13.156: the one place of an upload given what the queues say and whether its member row (or upload row) marks it unavailable. Processed and duplicate keep their place (the work is done; <paramref name="nowUnavailable"/> says it went away since);
+    /// otherwise an unavailable upload is in "unavailable", before failed, turnedDown, waiting, checking, ready, notQueued and heldAi.</summary>
+    public static string Resolve(QSubject? d, string? procPlace, bool marked, out bool nowUnavailable)
+    {
+        var place = procPlace ?? DownPlace(d);
+        bool unav = marked || Unavailable.QueueReason(d) != null;
+        nowUnavailable = false;
+        if (place is "processed" or "duplicate") { nowUnavailable = unav; return place; }
+        return unav && place != "downloaded" && place != "processing" ? "unavailable" : place;
+    }
     static bool Halted(QEntry e) => e.LastError?.StartsWith("source halted: ", StringComparison.Ordinal) ?? false;
 
     /// <summary>The one place of an upload: <paramref name="d"/> its subject in the download queue, <paramref name="p"/> in the processing queue (either may be null).</summary>
@@ -63,8 +76,8 @@ public static class SourceAccount
                 if (s.Entries.ContainsKey("refresh")) continue;
                 bool inProc = proc.TryGetValue(s.Id, out var p); var srcs = SourceWalk.SourcesOf(s).ToList(); if (srcs.Count == 0 && inProc) srcs = p.Sources;
                 if (srcs.Count == 0) continue;
-                var place = inProc ? p.Place! : DownPlace(s);
-                foreach (var src in srcs) res[src] = Add(res.GetValueOrDefault(src), place);
+                var place = Resolve(s, inProc ? p.Place! : null, false, out var now);
+                foreach (var src in srcs) { res[src] = Add(res.GetValueOrDefault(src), place); if (now) res[src] = Add(res[src], ProcessedNowUnavailable); }
             }
             return res;
         });
@@ -79,10 +92,13 @@ public static class SourceAccount
         var known = await SourceTable.ReadMembersAsync(table, sourceId, ct); if (known.Count == 0) return null;
         var acc = new SortedDictionary<string, int>(StringComparer.Ordinal);
         var proc = processing.Read(pr => known.Keys.Select(id => (id, Place: pr.Get(id) is { } p ? ProcPlace(p) : null)).Where(x => x.Place != null).ToDictionary(x => x.id, x => x.Place!, StringComparer.Ordinal));
-        full.Read(st => { foreach (var id in known.Keys) Add(acc, proc.TryGetValue(id, out var pl) ? pl : DownPlace(st.Get(id))); return 0; });
+        full.Read(st => { foreach (var kv in known) { Add(acc, Resolve(st.Get(kv.Key), proc.GetValueOrDefault(kv.Key), kv.Value.IsUnavailable, out var now)); if (now) Add(acc, ProcessedNowUnavailable); } return 0; });
         return new Members(sourceId, known.Count, known.Values.Count(k => !string.IsNullOrEmpty(k.GoneAt)), acc);
     }
 
+    /// <summary>The uploads an account holds: the sum of the places (the separate processedNowUnavailable count is not one).</summary>
+    public static int Total(IReadOnlyDictionary<string, int> a) => a.Where(k => k.Key != ProcessedNowUnavailable).Sum(k => k.Value);
+
     /// <summary>"12 processed, 6 duplicates, ..." in the order of the pipeline (the CLI's line).</summary>
-    public static string Text(IReadOnlyDictionary<string, int> a) => string.Join(", ", Places.Where(k => a.GetValueOrDefault(k) > 0).Select(k => $"{a[k]} {k}"));
+    public static string Text(IReadOnlyDictionary<string, int> a) => string.Join(", ", Places.Where(k => a.GetValueOrDefault(k) > 0).Select(k => $"{a[k]} {k}")) + (a.GetValueOrDefault(ProcessedNowUnavailable) > 0 ? $" ({a[ProcessedNowUnavailable]} processed now unavailable)" : "");
 }

@@ -12,7 +12,7 @@ public static class QueueStats
     /// <summary>The counts, in the order the page shows them. Download side first (an upload is in exactly one of them), then processing, then sources.</summary>
     public static readonly string[] Keys =
     [
-        "unclassified", "sampleWaiting", "queueWaiting", "sampling", "checkWaiting", "downloadReady", "downloading", "heldAi", "downloaded", "duplicates", "rejected", "halted", "failed",
+        "unclassified", "sampleWaiting", "queueWaiting", "sampling", "checkWaiting", "downloadReady", "downloading", "heldAi", "downloaded", "duplicates", "rejected", "halted", "unavailable", "failed",
         "processWaiting", "processing", "processed", "processHeldAi", "describeWaiting", "actorsWaiting", "processFailed",
         "sources", "sourcesTrusted", "sourcesHalted", "listingsDue",
     ];
@@ -20,6 +20,7 @@ public static class QueueStats
     public static string Partition(DateTimeOffset t) => PartitionPrefix + t.UtcDateTime.ToString("yyyyMM");
     /// <summary>The quarter hour a time belongs to: one row per quarter, so a second writer or a restart merges into the same row.</summary>
     public static string RowKey(DateTimeOffset t) { var u = t.UtcDateTime; return new DateTime(u.Year, u.Month, u.Day, u.Hour, u.Minute / 15 * 15, 0, DateTimeKind.Utc).ToString("yyyy-MM-ddTHH:mm:ssZ"); }
+
 
     /// <param name="work">The download work queue: a node's claim on a sample or a download is made there, not in the full queue, so "being sampled" and "downloading" need it.</param>
     public static SortedDictionary<string, int> Count(JobQueue full, JobQueue processing, string nowUtc, JobQueue? work = null)
@@ -49,6 +50,7 @@ public static class QueueStats
                     else c[claimed ? "sampling" : "sampleWaiting"]++;
                     continue;
                 }
+                if (!s.Entries.Values.Any(e => e.State is "done" or "duplicate") && Unavailable.QueueReason(s) != null) { c["unavailable"]++; continue; }   // 0.13.156: no longer available is its own line; "failed" and "rejected" are the other reasons only
                 if (!s.Entries.TryGetValue("download", out var d)) { if (s.Entries.Values.Any(e => e.State == "duplicate")) c["duplicates"]++; else if (s.Entries.Values.Any(Halted)) c["halted"]++; else if (s.Entries.Values.Any(e => e.State == "failed")) c["failed"]++; continue; }
                 if (d.State == "done") c["downloaded"]++;
                 else if (d.State == "duplicate" || s.Entries.Values.Any(e => e.State == "duplicate")) c["duplicates"]++;

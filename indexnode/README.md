@@ -124,8 +124,11 @@ Traffic: each node counts the bytes it moves (youtubeIn, storageRead, storageWri
 
 ```
 dotnet build indexnode/IndexNode.Tests
-dotnet test indexnode/IndexNode.Tests
+dotnet test indexnode/IndexNode.Tests --filter "Flaky!=true"   # the gating run
+dotnet test indexnode/IndexNode.Tests --filter "Flaky=true"    # known flaky: a failure is a warning, not a fail
 ```
+
+A test that fails on timing gets `[Trait("Flaky", "true")]` with a comment saying why; CI runs it in a second step whose failures show as warnings and never fail the build.
 
 Releases: bump `<Version>` in `IndexNode/IndexNode.csproj`, add a `## X.Y.Z` section to `RELEASE-NOTES.md` and land it on main. The main build tests, then, when the tag `indexnode-vX.Y.Z` does not exist yet, publishes the single-file (self-contained, framework-dependent, GPU) builds for `win-x64` and `linux-x64` with a `.sha256` each, creating the tag at that commit. A push without a version bump only builds and tests. Do not push release tags by hand.
 

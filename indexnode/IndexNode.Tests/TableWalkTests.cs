@@ -102,7 +102,7 @@ public class TableWalkTests
         await r.Svc.TopUpAsync(default); Assert.Empty(r.Svc.TableWindow!.Items); Assert.True(r.Svc.TableWindow.Steps.Single().Source.NeverListed);
         var listing = new RunResult { Full = true, Subscribers = 500, Listed = [new ListedEntry { Id = "v0000000001", Title = "one", Duration = 5000, Pub = "2026-11-30T00:00:00Z", PubSource = PubTime.Listing }, new ListedEntry { Id = "v0000000002", Title = "two", Duration = 100, Pub = "2026-11-29T00:00:00Z", PubSource = PubTime.Listing }] };
         await r.Svc.FoldDirectListingAsync("ch-A", listing, "phone-1", default);
-        Assert.Null(r.Full.Read(f => f.Get("v0000000001")));   // in its member row, not in the queue
+        Assert.NotNull(r.Full.Read(f => f.Get("v0000000001")));   // 0.13.156: every listed upload the queues do not know is queued
         Assert.Equal(["v0000000001/sample"], await r.Take(2, "sample"));
         Assert.Equal(500, (long)r.T.Props("source", "ch-A")!["subscribers"]!);   // the count the listing brought is on the source's row after the next pass
     }

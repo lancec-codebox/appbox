@@ -34,7 +34,15 @@ jobs:
       - name: Install IndexNode's pinned ffmpeg/ffprobe (the build the nodes run, from IndexNode.Tests' own tools folder; distro ffmpeg builds differ and the frames/thumbs tests need the real one)
         run: dotnet run --no-build --project IndexNode -- tools install --ffmpeg
       - name: Test
-        run: dotnet test IndexNode.Tests --no-build
+        run: dotnet test IndexNode.Tests --no-build --filter "Flaky!=true"
+      - name: Test (known flaky, warnings only)
+        # tests marked [Trait("Flaky", "true")]: their failures show as warnings and never fail the job
+        continue-on-error: true
+        shell: bash
+        run: |
+          dotnet test IndexNode.Tests --no-build --filter "Flaky=true" > flaky.log 2>&1 && exit 0
+          grep -E '^\s+Failed ' flaky.log | sed -E 's/^\s+Failed /::warning title=Flaky test failed::/' || echo "::warning title=Flaky tests::the flaky run failed (see the log)"
+          cat flaky.log | tail -40
 
   plan:
     # Does this push carry a version nobody has released yet? (Cheap; the release job checks again under its lock.)

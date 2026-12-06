@@ -55,14 +55,16 @@ public static class Program
         indexnode cast recluster <id>|--ids <file> [--merge-at D] [--split [--split-sim S] [--split-min N]] [--threshold T] [--min-faces N] [--local <root>] [--out-local <dir>]   (0.13.23: re-clusters a drama's stored faces (cast.zip), read-only; old against new groups, merges with distances, proposed splits)
         indexnode cast reembed <id>|--ids <file> --rec w600k_mbf|w600k_r50|glintr100 [--rec-path <file.onnx>] [--decoder libjpeg|ffmpeg] [--fp32] [--out-local <dir>] [--threads N] [--local <root>]   (0.13.23, a dev tool; --fp32 also writes faces_<model>.f32, unrounded: re-embeds a drama's stored faces from the stored frames and landmarks with another recognizer; writes faces_<model>.f16 + json locally, read-only on the store)
         indexnode sources add <url> [--every 1d|6h|daily@03:00] [--backfill N] [--follow-channels] [--tabs videos|videos,shorts (default videos)] [--max-height 480] [--priority N]
+        indexnode sources mark-unavailable [--dry-run] [--per-minute N]   (0.13.156, one-off: stamps what is already known as no longer available: failed / turned-down entries whose error says so, members with goneAt, the latest availability sweep; counts by reason and source; --per-minute paces it and it may go above the box limit)
         indexnode sources import-members [--dry-run] [--per-minute N]   (0.13.117, one-off; --per-minute paces the reads and writes under a box's storage limit: every sources/<id>/members.json becomes member-<id> rows and a source row in the media table; idempotent; the files stay)
+        indexnode sources walk --dry-run [--min-priority N] [--out-local <dir>]   (0.13.156: what the walk would queue per source (members, never queued, would queue, unavailable by reason) and the table reads; reads only, writes nothing; the service queues them itself)
         indexnode sources migrate-seen [--dry-run]   (0.13.2: seen.json ids become members of members.json, then seen.json goes; a refresh does it for its own source on first touch)
         indexnode sources set-tabs videos|videos,shorts --all [--dry-run]   (0.13.2: the tabs of every followed source; the default is videos only)
         indexnode sources trust <id> [--off] [--dry-run] | rows [<id>]   (0.13.124: trust = the source's uploads skip the AI classify, the rules still apply; its unclassified uploads are decided by the rules and the ones only the AI turned down are opened again. rows = the list the phone's Sources tab shows)
         indexnode sources halt <id> [--reason R] [--ids <file>] [--claimed (0.13.121: also uploads a node still holds a claim on, ending the claim: for a claim left by a node that is gone)] [--dry-run] | resume <id> [--ids <file>] [--dry-run]   (0.13.119: halt = the source is no longer listed and everything of its uploads still waiting (sample, check, download, AI-held, processing) is failed for good with 'source halted: <id>' and dropped from the work queue; what is downloaded or indexed stays. resume re-opens exactly those entries)
         indexnode sources list | remove <id> | import <channels.json> [--every 1d] [--tabs videos,shorts] [--priority N]
         indexnode sources schedule <id> dynamic|off|once|1d|6h|daily@03:00   (dynamic: the next check follows the age of the newest upload; new sources are "once" unless --every says otherwise)
-        indexnode sources lookup <id>   (full listing again: every member recorded, every unknown video queued)
+        indexnode sources lookup <id>   (full listing again: every member recorded, every listed video neither queue knows is queued as a sample, and so is every member never queued; a channel lists its newest 100, or --backfill N; unavailable ones are marked, not queued)
         indexnode sources refresh <id>|--all-due   (incremental: only videos new since the last run; due now at priority 500)
         indexnode ai test [--ai-base-url ...]
         indexnode run ... --ai-review-every 10m [--ai-review-limit 40]   (0.13.121: this node also runs the `ai review` pass on that interval; it needs the AI endpoint and store access: the host's classify node, one node only)
@@ -505,6 +507,37 @@ public static class Commands
                 Console.WriteLine($"{(dry ? "would import" : "imported")} {rep.Members} member(s) of {rep.Sources} source(s): {rep.MemberBatches} member batch(es) + {(rep.SourceRows + SourceTable.BatchSize - 1) / SourceTable.BatchSize} source batch(es) + 1 query = {rep.Operations} table request(s){(dry ? " (dry run: nothing written)" : "")}; {rep.SkippedSourceCounts} source row(s) keep the counts of their last full listing");
                 return 0;
             }
+            case "mark-unavailable":
+            {
+                // 0.13.156 (one-off): what is already known as no longer available gets its marks (see UnavailableRepair); --per-minute N paces it
+                bool dry = a.Has("dry-run");
+                var tab = SourceTableOf(cfg, http, store) ?? throw new InvalidOperationException("no media table: 'indexnode config set-media-table-sas <url>' (or INDEXNODE_MEDIA_TABLE_SAS_URL)");
+                var rep = await UnavailableRepair.RunAsync(queue, store, paths, tab, dry, a.Get("per-minute") is { } pm2 ? int.Parse(pm2) : 0, Protocol.NowUtc(), default);
+                Console.WriteLine($"{(dry ? "would mark" : "marked")} {rep.Items.Count} upload(s) no longer available: {rep.QueueEntries} from failed / turned-down queue entries, {rep.GoneMembers} member rows and {rep.GoneUploads} upload rows with goneAt, {rep.SweepEntries} from the latest availability sweep ({rep.AlreadyMarked} already marked)");
+                Console.WriteLine("  by reason: " + (rep.Items.Count == 0 ? "none" : Unavailable.Text(rep.ByReason)));
+                Console.WriteLine("  found by: " + (rep.Items.Count == 0 ? "none" : Unavailable.Text(rep.ByFrom)));
+                Console.WriteLine($"  with a source: {rep.WithSource} of {rep.Items.Count} (queue subject or member rows; {rep.MemberLookups} member lookup query(ies)); write batches: {rep.UploadBatches} upload + {rep.MemberBatches} member");
+                foreach (var kv in rep.BySource.OrderByDescending(k => k.Value).ThenBy(k => k.Key, StringComparer.Ordinal)) Console.WriteLine($"  {kv.Value,6}  {kv.Key}");
+                Console.WriteLine($"  table requests: {rep.Reads} read(s) + {rep.Writes} write batch(es) = {rep.Operations}{(dry ? " (dry run: nothing written)" : "")}");
+                return 0;
+            }
+            case "walk":
+            {
+                // 0.13.156: the inspection of the walk's queueing (the service does the real queueing in its periodic work); reads only, writes nothing
+                if (!a.Has("dry-run")) throw new ArgumentException("sources walk --dry-run [--min-priority N] [--out-local <dir>]: only the dry run exists; the download service queues never-queued members itself");
+                var tab = SourceTableOf(cfg, http, store) ?? throw new InvalidOperationException("no media table: 'indexnode config set-media-table-sas <url>' (or INDEXNODE_MEDIA_TABLE_SAS_URL)");
+                var procW = await JobQueue.OpenAsync(store, paths, "cli", false, default);
+                var rep = await WalkInspect.RunAsync(queue, procW, tab, a.Get("min-priority") is { } mp ? int.Parse(mp) : int.MinValue, default);
+                var lines = WalkInspect.Text(rep); foreach (var l in lines) Console.WriteLine(l);
+                if (a.Get("out-local") is { } dir)
+                {
+                    Directory.CreateDirectory(dir);
+                    File.WriteAllLines(Path.Combine(dir, "walk-dry-run.txt"), lines);
+                    File.WriteAllText(Path.Combine(dir, "walk-dry-run.json"), WalkInspect.Json(rep).ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+                    Console.WriteLine("written to " + Path.GetFullPath(dir));
+                }
+                return 0;
+            }
             case "migrate-seen":
             {
                 bool dry = a.Has("dry-run"); int srcs = 0, ids = 0, files = 0; var at = Protocol.NowUtc();
@@ -635,7 +668,7 @@ public static class Commands
                     {
                         var pq2 = await JobQueue.OpenAsync(store, paths, "cli", false, default);
                         var rec = SourceAccount.ByRecordedSource(queue, pq2).GetValueOrDefault(accId); var accMem = await SourceAccount.OfMembersAsync(queue, pq2, MediaTables.For(store), accId, default);
-                        Console.WriteLine($"{accId}: uploads that record it: {rec?.Values.Sum() ?? 0}{(rec == null ? "" : " (" + SourceAccount.Text(rec) + ")")}");
+                        Console.WriteLine($"{accId}: uploads that record it: {(rec == null ? 0 : SourceAccount.Total(rec))}{(rec == null ? "" : " (" + SourceAccount.Text(rec) + ")")}");
                         Console.WriteLine(accMem == null ? "  no member rows in the table (never listed in full)" : $"  members in the table: {accMem.Listed} ({SourceAccount.Text(accMem.Account)}){(accMem.Gone > 0 ? $"; {accMem.Gone} marked gone" : "")}");
                         return 0;
                     }
@@ -1117,9 +1150,13 @@ public static class Commands
         foreach (var stage in Protocol.Stages)
         {
             var inStage = subjects.Where(x => x.Entry.Stage == stage).ToList();
-            var counts = (stage == "download" ? new[] { Tags.Unclassified, "pending", "done", Tags.Duplicate, "failed" } : new[] { "pending", "done", "failed" }).Select(s => $"{s}={inStage.Count(x => x.Entry.State == s)}");
+            var counts = (stage == "download" ? new[] { Tags.Unclassified, "pending", "done", Tags.Duplicate, "failed" } : new[] { "pending", "done", "failed" }).Select(s => $"{s}={inStage.Count(x => x.Entry.State == s && !(s == "failed" && Unavailable.ReasonOf(x.Entry.LastError) != null))}");   // 0.13.156: failed excludes the uploads that are no longer available
             int prio = inStage.Count(x => x.Entry.State == "pending" && x.Entry.Priority != 0);
             Console.WriteLine($"  {stage,-9} {string.Join("  ", counts)}  claimed={inStage.Count(x => x.Subject.ClaimBy != null && x.Subject.ClaimStages?.Contains(stage) == true)}{(prio > 0 ? $"  pending with priority={prio}" : "")}");
+        }
+        {   // 0.13.156: no longer available, as its own line (one count; the reason is an annotation on the rows only)
+            var gone = queue.Read(st => st.Subjects.Values.Count(x => !x.Entries.Values.Any(e => e.State is "done" or "duplicate") && Unavailable.QueueReason(x) != null));
+            Console.WriteLine($"  no longer available  {gone}  (not counted as failed; sources view <id> shows them per source)");
         }
         if (!queue.Paths.IsLegacyLayout && !fullDownload)
         {   // 0.13.26: the split layout: this is the PROCESSING queue; the downloaders' work queue is small and shown too; the full download queue belongs to `indexnode serve --download-service` and is never read here

@@ -19,21 +19,22 @@ public static class SourceTable
     public const int BatchSize = 100;
 
     /// <summary>The properties of a member row (the registry test checks docs/media-table.md names each).</summary>
-    public static readonly string[] MemberFields = ["firstSeen", "lastSeen", "misses", "goneAt", "title", "duration", "channelId", "pub", "pubSource"];
+    public static readonly string[] MemberFields = ["firstSeen", "lastSeen", "misses", "goneAt", "title", "duration", "channelId", "pub", "pubSource", "unavailableAt", "unavailableReason", "unavailableFrom", "availableAgainAt"];
     /// <summary>The properties of a source row.</summary>
     /// <summary>0.13.134: the settings of a source on its row (every source has a row, listed or not): what the walk from the table orders and limits by. See TableWalk.ConfigOf.</summary>
     public static readonly string[] ConfigFields = ["priority", "url", "ytId", "tabs", "schedule", "trusted", "halted", "haltReason", "subscribers", "lookBack", "maxHeight"];
     public static readonly string[] SourceFields = ["kind", "name", "lastFullAt", "listed", "present", "added", "missed", "gone", "returned", "shortListing", "lastResult", .. ConfigFields];
     /// <summary>What a takedown adds to the upload row.</summary>
-    public static readonly string[] UploadFields = ["goneAt", "goneFrom"];
+    public static readonly string[] UploadFields = ["goneAt", "goneFrom", "unavailableAt", "unavailableReason", "unavailableFrom", "availableAgainAt"];
 
     static string Q(string s) => s.Replace("'", "''");
 
     /// <summary>A member as the table holds it.</summary>
-    public sealed record Known(string Id, string? FirstSeen, int Misses, string? GoneAt, string? Title, double? Duration, string? ChannelId, string? Pub, string? PubSource)
+    public sealed record Known(string Id, string? FirstSeen, int Misses, string? GoneAt, string? Title, double? Duration, string? ChannelId, string? Pub, string? PubSource, string? UnavailableAt = null, string? UnavailableReason = null, string? UnavailableFrom = null)
     {
+        public bool IsUnavailable => !string.IsNullOrEmpty(UnavailableAt);
         public bool Gone => !string.IsNullOrEmpty(GoneAt);
-        public static Known Of(TableRow r) => new(r.RowKey, r.Str("firstSeen"), (int)(r.Num("misses") ?? 0), r.Str("goneAt"), r.Str("title"), r.Num("duration"), r.Str("channelId"), r.Str("pub"), r.Str("pubSource"));
+        public static Known Of(TableRow r) => new(r.RowKey, r.Str("firstSeen"), (int)(r.Num("misses") ?? 0), r.Str("goneAt"), r.Str("title"), r.Num("duration"), r.Str("channelId"), r.Str("pub"), r.Str("pubSource"), r.Str("unavailableAt"), r.Str("unavailableReason"), r.Str("unavailableFrom"));
     }
 
     /// <summary>One query of the member partition (pages of 1000 are the table client's).</summary>
@@ -52,6 +53,9 @@ public static class SourceTable
         public List<string> Returned { get; } = [];
         public List<string> Missed { get; } = [];
         public List<string> Gone { get; } = [];
+        /// <summary>0.13.156: members the listing itself shows unavailable (its availability), with the reason; and members found available again (their unavailable marks cleared).</summary>
+        public List<(string Id, string Reason)> Unavailable { get; } = [];
+        public List<string> BackAvailable { get; } = [];
         public int Listed, Present, GoneTotal; public bool Short, Full;
         public JsonObject Source { get; set; } = new();
     }
@@ -75,6 +79,7 @@ public static class SourceTable
                 p.New.Add(e.Id);
                 var o = new JsonObject { ["firstSeen"] = at, ["lastSeen"] = at, ["misses"] = 0 };
                 Meta(o, e, null);
+                if (Dead(e, out var nr)) { foreach (var kv in Unavailable.Props(nr, Unavailable.FromListing, at)) o[kv.Key] = kv.Value?.DeepClone(); p.Unavailable.Add((e.Id, nr)); }
                 p.Changes.Add((e.Id, o));
                 continue;
             }
@@ -85,6 +90,9 @@ public static class SourceTable
                 if (k.Gone) { props["goneAt"] = ""; p.Returned.Add(e.Id); }   // a merge cannot drop a property: the empty string is "not gone"
             }
             Meta(props, e, k);
+            if (Dead(e, out var dr)) { if (!k.IsUnavailable) { foreach (var kv in Unavailable.Props(dr, Unavailable.FromListing, at)) props[kv.Key] = kv.Value?.DeepClone(); p.Unavailable.Add((e.Id, dr)); } }
+            else if (k.IsUnavailable && (IsPositive(e) || k.UnavailableFrom is Unavailable.FromListing or Unavailable.FromGone))
+            { foreach (var kv in Unavailable.Cleared(at)) props[kv.Key] = kv.Value?.DeepClone(); p.BackAvailable.Add(e.Id); }
             if (props.Count > 0) p.Changes.Add((e.Id, props));
         }
         int newlyGone = 0;
@@ -92,7 +100,7 @@ public static class SourceTable
             foreach (var k in known.Values.OrderBy(x => x.Id, StringComparer.Ordinal))
             {
                 if (k.Gone || seen.Contains(k.Id)) continue;
-                if (k.Misses + 1 >= MissesToGo) { p.Changes.Add((k.Id, new JsonObject { ["misses"] = Math.Max(1, k.Misses), ["goneAt"] = at })); p.Gone.Add(k.Id); newlyGone++; }
+                if (k.Misses + 1 >= MissesToGo) { p.Changes.Add((k.Id, new JsonObject { ["misses"] = Math.Max(1, k.Misses), ["goneAt"] = at }.WithAll(k.IsUnavailable ? null : Unavailable.Props("missing from two full listings in a row", Unavailable.FromGone, at)))); p.Gone.Add(k.Id); newlyGone++; }
                 else { p.Changes.Add((k.Id, new JsonObject { ["misses"] = k.Misses + 1 })); p.Missed.Add(k.Id); }
             }
         p.Present = presentBefore + p.New.Count + p.Returned.Count - newlyGone;
@@ -109,6 +117,19 @@ public static class SourceTable
         p.Source = s;
         return p;
     }
+
+    static readonly string[] DeadAvailability = ["private", "deleted", "unavailable"], DeadTitles = ["[Private video]", "[Deleted video]"];
+    /// <summary>The listing shows the video dead (the classifier's rule): private, deleted or unavailable by its availability, or a placeholder title with no duration.</summary>
+    public static bool Dead(ListedEntry e, out string reason)
+    {
+        reason = "";
+        if (e.Availability != null && DeadAvailability.Contains(e.Availability.Trim().ToLowerInvariant())) { reason = "listed as " + e.Availability.Trim().ToLowerInvariant(); return true; }
+        if (e.Duration == null && e.Title != null && DeadTitles.Contains(e.Title.Trim(), StringComparer.OrdinalIgnoreCase)) { reason = "listed as " + e.Title; return true; }
+        return false;
+    }
+    /// <summary>The listing says the video is there (a public, unlisted or other live availability): it clears a mark of any origin.</summary>
+    static bool IsPositive(ListedEntry e) => e.Availability is { Length: > 0 } a && !DeadAvailability.Contains(a.Trim().ToLowerInvariant());
+    static JsonObject WithAll(this JsonObject o, JsonObject? more) { if (more != null) foreach (var kv in more) o[kv.Key] = kv.Value?.DeepClone(); return o; }
 
     static void Meta(JsonObject o, ListedEntry e, Known? k)
     {
@@ -141,6 +162,52 @@ public static class SourceTable
             if (await table.GetAsync(MediaTables.Upload, id, ["goneAt", "goneFrom"], ct) is { } r && r.Str("goneFrom") == sourceId && !string.IsNullOrEmpty(r.Str("goneAt")))
             { await table.MergeAsync(MediaTables.Upload, id, new JsonObject { ["goneAt"] = "", ["goneFrom"] = "" }, ct); n++; }
         return n;
+    }
+
+    /// <summary>0.13.156: stamps unavailable ids on their upload rows and on the member rows of every source that lists them (batches of 100 per partition). Returns the table requests made.
+    /// <paramref name="sourcesOf"/> gives the sources whose member rows get the mark (the member row is created if it is not there: a merge of the marks only).</summary>
+    public static async Task<int> MarkUnavailableAsync(IMediaTable table, IReadOnlyList<(string Id, string Reason, string From, IReadOnlyCollection<string> Sources)> items, string at, CancellationToken ct, Func<Task>? pace = null)
+    {
+        int ops = 0;
+        var up = items.Select(x => (x.Id, Unavailable.Props(x.Reason, x.From, at))).ToList();
+        for (int i = 0; i < up.Count; i += BatchSize) { await table.BatchInsertOrMergeAsync(MediaTables.Upload, up.GetRange(i, Math.Min(BatchSize, up.Count - i)), ct); ops++; if (pace != null) await pace(); }
+        foreach (var g in items.SelectMany(x => x.Sources.Select(s => (Source: s, x.Id, x.Reason, x.From))).GroupBy(x => x.Source, StringComparer.Ordinal))
+        {
+            var rows = g.Select(x => (x.Id, Unavailable.Props(x.Reason, x.From, at))).ToList();
+            for (int i = 0; i < rows.Count; i += BatchSize) { await table.BatchInsertOrMergeAsync(MemberPartition(g.Key), rows.GetRange(i, Math.Min(BatchSize, rows.Count - i)), ct); ops++; if (pace != null) await pace(); }
+        }
+        return ops;
+    }
+
+    /// <summary>Ids per member query: the filter is part of the URL (each id adds ~25 characters).</summary>
+    public const int IdsPerMemberQuery = 40;
+
+    /// <summary>0.13.156: the sources whose member rows list each id (older queue subjects record no Sources). One query over the member partitions per <see cref="IdsPerMemberQuery"/> ids; returns the sources and the queries made.</summary>
+    public static async Task<(Dictionary<string, List<string>> Sources, int Queries)> MemberSourcesAsync(IMediaTable table, IEnumerable<string> ids, CancellationToken ct, Func<Task>? pace = null)
+    {
+        var res = new Dictionary<string, List<string>>(StringComparer.Ordinal); int q = 0;
+        foreach (var chunk in ids.Distinct(StringComparer.Ordinal).Chunk(IdsPerMemberQuery))
+        {
+            var f = "PartitionKey ge 'member-' and PartitionKey lt 'member.' and (" + string.Join(" or ", chunk.Select(id => $"RowKey eq '{Q(id)}'")) + ")";
+            foreach (var r in await table.QueryAsync(f, ["firstSeen"], ct))
+                (res.TryGetValue(r.RowKey, out var l) ? l : res[r.RowKey] = []).Add(r.PartitionKey["member-".Length..]);
+            q++; if (pace != null) await pace();
+        }
+        return (res, q);
+    }
+
+    /// <summary>The marks cleared on the upload rows and the member rows of the sources (an upload seen available again).</summary>
+    public static async Task<int> ClearUnavailableAsync(IMediaTable table, IReadOnlyList<(string Id, IReadOnlyCollection<string> Sources)> items, string at, CancellationToken ct)
+    {
+        int ops = 0;
+        var up = items.Select(x => (x.Id, Unavailable.Cleared(at))).ToList();
+        for (int i = 0; i < up.Count; i += BatchSize) { await table.BatchInsertOrMergeAsync(MediaTables.Upload, up.GetRange(i, Math.Min(BatchSize, up.Count - i)), ct); ops++; }
+        foreach (var g in items.SelectMany(x => x.Sources.Select(s => (Source: s, x.Id))).GroupBy(x => x.Source, StringComparer.Ordinal))
+        {
+            var rows = g.Select(x => (x.Id, Unavailable.Cleared(at))).ToList();
+            for (int i = 0; i < rows.Count; i += BatchSize) { await table.BatchInsertOrMergeAsync(MemberPartition(g.Key), rows.GetRange(i, Math.Min(BatchSize, rows.Count - i)), ct); ops++; }
+        }
+        return ops;
     }
 
     public sealed record ImportReport(int Sources, int Members, int MemberBatches, int SourceRows, int Operations, int SkippedSourceCounts);

@@ -70,6 +70,10 @@ service reads this partition once (pages of 1000), compares in memory, and write
 | `lastSeen` | server time the video was last listed; written with a new row or a reset (a miss cleared), never on its own for every row of every listing |
 | `misses` | 0, or 1 after one full listing without it; a second one sets `goneAt` (the value stays 1); listed again: back to 0 |
 | `goneAt` | server time it was missing from two full listings in a row; the empty string when it is back (a merge cannot drop a property) |
+| `unavailableAt` | 0.13.156: server time the upload was found no longer available (listing, sample or download failure, availability sweep, or gone from two full listings); the empty string when it is back |
+| `unavailableReason` | yt-dlp's line or the listing's availability ("listed as private"); empty when back |
+| `unavailableFrom` | where it was found: `listing`, `sample`, `download`, `sweep` or `gone-from-listing` |
+| `availableAgainAt` | server time a later listing or sweep saw it available again (the marks above are then cleared) |
 | `title`, `duration`, `channelId` | what the listing said |
 | `pub`, `pubSource` | the publish time and where it came from (`listing`, `estimate`, `info`) |
 
@@ -128,6 +132,10 @@ Written only by `indexnode describe ingest --job <id> --from <answer.json> --wri
 | Property | Meaning |
 |---|---|
 | `goneAt` | server time the video was found gone from its uploader's channel (two full listings in a row); the empty string when it is back |
+| `unavailableAt` | 0.13.156: server time the upload was found no longer available (listing, sample or download failure, availability sweep, or gone from two full listings); the empty string when it is back |
+| `unavailableReason` | yt-dlp's line or the listing's availability ("listed as private"); empty when back |
+| `unavailableFrom` | where it was found: `listing`, `sample`, `download`, `sweep` or `gone-from-listing` |
+| `availableAgainAt` | server time a later listing or sweep saw it available again (the marks above are then cleared) |
 | `goneFrom` | the channel source id that no longer lists it |
 
 ## `stage-<stage>` rows (stage marks, 0.13.37)

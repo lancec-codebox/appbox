@@ -186,7 +186,7 @@ public class SourceMembershipTests
             var up = r.T.Props("upload", Vid(9))!;
             if (kind == "playlist") { Assert.Null(up["goneAt"]); Assert.Null(up["goneFrom"]); }
             else { Assert.Equal(r.Now, up["goneAt"]!.GetValue<string>()); Assert.Equal(src, up["goneFrom"]!.GetValue<string>()); }
-            Assert.Null(r.T.Props("upload", Vid(8)));   // no row: none is made
+            Assert.Null(r.T.Props("upload", Vid(8))?["goneAt"]);   // no takedown mark on a missing row (0.13.156: the unavailable marks may create it)
             if (kind == "channel") { await r.Fold(Full(Enumerable.Range(0, 10))); Assert.Equal("", r.T.Props("upload", Vid(9))!["goneAt"]!.GetValue<string>()); }
         }
     }
@@ -211,12 +211,13 @@ public class SourceMembershipTests
     {
         var ch = await Rig.Make("ch-UCaaaaaaaaaaaaaaaaaaaaaa");
         await ch.Fold(Full(Enumerable.Range(0, 150)));
-        Assert.Equal(RefreshStage.ChannelFirstList, ch.Samples); Assert.Equal(150, ch.T.Keys().Count(k => k.P == "member-" + ch.Source));
+        Assert.Equal(150, ch.Samples);   // 0.13.156: every listed upload is queued; the first-look limit is only the lookup depth
+         Assert.Equal(150, ch.T.Keys().Count(k => k.P == "member-" + ch.Source));
         await ch.Fold(Full(Enumerable.Range(0, 160)));   // a later refresh: every new upload is a subject
-        Assert.Equal(110, ch.Samples);
+        Assert.Equal(160, ch.Samples);
         var pl = await Rig.Make("pl-PLaaaaaaaaaaaaaaaaaaaaaa", "playlist", backfill: 3, lastRun: "lookup");
         await pl.Fold(Full(Enumerable.Range(0, 20)));
-        Assert.Equal(3, pl.Samples); Assert.Equal(20, pl.T.Keys().Count(k => k.P == "member-" + pl.Source));
+        Assert.Equal(20, pl.Samples); Assert.Equal(20, pl.T.Keys().Count(k => k.P == "member-" + pl.Source));
     }
 
     [Fact]

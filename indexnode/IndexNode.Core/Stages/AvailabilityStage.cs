@@ -74,7 +74,7 @@ public sealed class AvailabilityStage(ITools tools, IStore store, Func<DateTimeO
         var prevSummary = await J(SummaryBlob(paths), ct); var prevAt = prevSummary?["at"]?.ToString();
         foreach (var o in (prevSummary?["unavailable"] as JsonArray ?? []).OfType<JsonObject>().Where(o => o["id"] != null)) goneSince[o["id"]!.ToString()] = o["since"]?.ToString();
         // 4. one full listing per channel; only the missing are checked on their own
-        var unavailable = new JsonArray(); int checkedAlone = 0, restored = 0, gone = 0, listingsFailed = 0;
+        var unavailable = new JsonArray(); var restoredIds = new JsonArray(); int checkedAlone = 0, restored = 0, gone = 0, listingsFailed = 0;
         // 0.13.103: the previous listings, to count what each channel added and dropped since the last sweep
         var prevListings = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         if (await store.GetAsync(ListingsBlob(paths), ct) is { } lb)
@@ -99,13 +99,13 @@ public sealed class AvailabilityStage(ITools tools, IStore store, Func<DateTimeO
                 bool wasGone = goneSince.ContainsKey(id);
                 if (listed.Contains(id))
                 {
-                    if (wasGone) { await Put(StateBlob(paths, id), new JsonObject { ["available"] = true, ["checkedAt"] = at, ["since"] = at, ["evidence"] = "listed by its channel again" }, ct); restored++; }
+                    if (wasGone) { await Put(StateBlob(paths, id), new JsonObject { ["available"] = true, ["checkedAt"] = at, ["since"] = at, ["evidence"] = "listed by its channel again" }, ct); restored++; restoredIds.Add(id); }
                     continue;
                 }
                 // missing from the listing (or the listing failed): ask about this one video
                 checkedAlone++;
                 var p = await tools.RunYtDlpAsync(["--no-warnings", "--skip-download", "--print", "%(availability)s", $"https://www.youtube.com/watch?v={id}"], ct);
-                if (p.ExitCode == 0) { if (wasGone) { await Put(StateBlob(paths, id), new JsonObject { ["available"] = true, ["checkedAt"] = at, ["since"] = at, ["evidence"] = "plays again" }, ct); restored++; } continue; }
+                if (p.ExitCode == 0) { if (wasGone) { await Put(StateBlob(paths, id), new JsonObject { ["available"] = true, ["checkedAt"] = at, ["since"] = at, ["evidence"] = "plays again" }, ct); restored++; restoredIds.Add(id); } continue; }
                 var reason = p.Stderr.Split('\n').Select(l => l.Trim()).FirstOrDefault(l => l.StartsWith("ERROR", StringComparison.Ordinal)) ?? p.Stderr.Trim();
                 reason = reason.Length > 300 ? reason[..300] : reason;
                 var since = wasGone ? goneSince[id] ?? at : at;
@@ -121,7 +121,7 @@ public sealed class AvailabilityStage(ITools tools, IStore store, Func<DateTimeO
             ["v"] = 1, ["at"] = at, ["previousAt"] = prevAt, ["tracked"] = tracked.Count, ["mapped"] = byChannel.Sum(kv => kv.Value.Count), ["channels"] = byChannel.Count,
             ["listingsFailed"] = listingsFailed, ["checkedAlone"] = checkedAlone, ["newlyUnavailable"] = gone,
             ["channelsCompared"] = compared, ["videosAdded"] = added, ["videosDropped"] = dropped,   // 0.13.103: channel listings against the last sweep's
-            ["unavailable"] = unavailable, ["channelList"] = channels,
+            ["unavailable"] = unavailable, ["restored"] = restoredIds, ["channelList"] = channels,
         }, ct);
         job.LastPolled = at; job.Attempts = 0; job.LastError = null;
         if (onWork) job.Result = new RunResult();

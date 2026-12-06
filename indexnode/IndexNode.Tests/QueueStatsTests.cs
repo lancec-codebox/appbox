@@ -38,7 +38,8 @@ public class QueueStatsTests
         await proc.AppendLinesAsync([new QLine { T = "enter", S = "e-wait", Data = "full", At = At }, new QLine { T = "enter", S = "e-busy", Data = "full", At = At }, new QLine { T = "claim", S = "e-busy", By = "proc-1", Epoch = 1, At = At, Stages = ["process"] }], default);
         var c = QueueStats.Count(full, proc, Later, work);
         Assert.Equal((1, 2, 1, 0), (c["unclassified"], c["sampleWaiting"], c["sampling"], c["checkWaiting"]));
-        Assert.Equal((0, 1, 1, 1, 1, 1, 1, 1), (c["downloadReady"], c["downloading"], c["heldAi"], c["downloaded"], c["duplicates"], c["rejected"], c["halted"], c["failed"]));   // sampled is in a node's hands (the work queue's claim); gone was halted with its source, bad failed
+        Assert.Equal((0, 1, 1, 1, 1, 1, 1, 1), (c["downloadReady"], c["downloading"], c["heldAi"], c["downloaded"], c["duplicates"], c["rejected"], c["halted"], c["failed"] + c["unavailable"]));   // 0.13.156: bad (private) is "unavailable", not "failed"
+          Assert.Equal((1, 0), (c["unavailable"], c["failed"]));   // sampled is in a node's hands (the work queue's claim); gone was halted with its source, bad failed
         Assert.Equal(1, QueueStats.Count(full, proc, Later)["downloadReady"]);   // without the work queue the claim is not seen
         Assert.Equal((2, 1, 2, 1, 1, 1, 1), (c["processWaiting"], c["processing"], c["processed"], c["processHeldAi"], c["describeWaiting"], c["actorsWaiting"], c["processFailed"]));
         Assert.Equal((3, 1, 1, 1), (c["sources"], c["sourcesTrusted"], c["sourcesHalted"], c["listingsDue"]));   // ch-B is not due yet, ch-H is halted

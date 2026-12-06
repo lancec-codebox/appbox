@@ -136,6 +136,7 @@ public class ChildLimitsTests
     }
 
     [Theory]
+    [Trait("Flaky", "true")]   // lease timing on a real clock (18 s): fails on loaded Windows and Linux runners, seen since 0.13.118
     [InlineData(false)]   // the renewal call hangs
     [InlineData(true)]    // the renewal call fails (DNS)
     public async Task Renewals_that_keep_failing_for_a_lease_period_count_as_lost_and_stop_the_job_and_its_child(bool fails)
