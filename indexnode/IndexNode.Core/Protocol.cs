@@ -507,6 +507,20 @@ public sealed class ControlFile
         return (Level)Math.Max((int)g, (int)s);
     }
 
+    /// <summary>0.13.158 (fleet control): this node's own run|drain|stop (nodes.&lt;nodeId&gt;.mode, else nodes.&lt;name&gt;.mode, else the longest "prefix*" key with a mode). Null: not set.</summary>
+    public string? NodeMode(string? nodeId, string? name)
+    {
+        if (Nodes == null || (nodeId == null && name == null)) return null;
+        name ??= Fleet.NameOfId(nodeId!);   // a node id is <name>-<6 hex>
+        if (nodeId != null && Nodes.TryGetValue(nodeId, out var a) && a?.Mode != null) return a.Mode;
+        if (name != null && Nodes.TryGetValue(name, out var b) && b?.Mode != null) return b.Mode;
+        return Nodes.Where(kv => kv.Key.EndsWith('*') && kv.Value?.Mode != null && (nodeId?.StartsWith(kv.Key[..^1], StringComparison.Ordinal) == true || name?.StartsWith(kv.Key[..^1], StringComparison.Ordinal) == true))
+                    .OrderByDescending(kv => kv.Key.Length).Select(kv => kv.Value!.Mode).FirstOrDefault();
+    }
+
+    /// <summary>0.13.158: the stricter of <see cref="Effective(string)"/> and the node's own mode (<see cref="NodeMode"/>).</summary>
+    public Level Effective(string stage, string? nodeId, string? name) => (Level)Math.Max((int)Effective(stage), (int)ParseLevel(NodeMode(nodeId, name)));
+
     public byte[] ToBytes() => JsonSerializer.SerializeToUtf8Bytes(this, Protocol.Json);
     public static ControlFile Parse(byte[]? b) => b == null || b.Length == 0 ? new() : JsonSerializer.Deserialize<ControlFile>(b, Protocol.Json) ?? new();
 }
@@ -532,6 +546,8 @@ public sealed class GpuControl
 
 public sealed class NodeLimits
 {
+    /// <summary>0.13.158 (fleet control): run | drain | stop for this node alone, on top of the global and per-stage settings (the stricter wins). Null: run. Older nodes ignore it; the download service refuses them hand-overs anyway.</summary>
+    public string? Mode { get; set; }
     public int? Budget { get; set; }
     /// <summary>0.13.16: the budget of the `sample` stage alone (samples never count against <see cref="Budget"/>); null = unlimited.</summary>
     public int? SampleBudget { get; set; }

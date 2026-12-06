@@ -228,7 +228,7 @@ public sealed partial class NodeEngine
     {
         this.store = store; this.paths = paths; o = options; this.handlers = handlers;
         instance = string.IsNullOrEmpty(o.InstanceId) ? Guid.NewGuid().ToString("N") : o.InstanceId;   // a host that is one instance per device (the phone) passes a stable id, so its own earlier heartbeat is "me", not a peer
-        Control = new ControlWatcher(store, paths); if (o.ControlOverride != null) Control.SetOverride(o.ControlOverride);
+        Control = new ControlWatcher(store, paths) { NodeId = o.NodeId, NodeName = o.Name }; if (o.ControlOverride != null) Control.SetOverride(o.ControlOverride);
         Control.Changed += OnControlChanged;
         o.Limits?.Apply(Control.Current);
         if (handlers.TryGetValue("download", out var dh) && dh is DownloadStage ds) ds.Codec = () => o.VideoCodec ?? Control.Current.Downloads?.VideoCodec;   // 0.13.79
@@ -253,7 +253,7 @@ public sealed partial class NodeEngine
         Stages = o.Stages, Workers = o.Workers,
         Threads = o.Threads, WorkerThreads = o.ThreadsPerWorker, Conditions = o.Conditions, Steps = o.Steps,
         State = state ?? NodeState(),
-        Control = Control.Current.Mode,
+        Control = Control.Current.NodeMode(o.NodeId, o.Name) is { } nm && ControlFile.ParseLevel(nm) > ControlFile.ParseLevel(Control.Current.Mode) ? nm : Control.Current.Mode,   // 0.13.158: the node's own mode when it is the stricter
         Running = running.Keys.Select(r => new RunningJob { JobId = r.Info.JobId, Stage = r.Info.Stage, Step = r.Info.Step, Progress = r.Info.Progress, Worker = r.Info.Worker, StartedAt = r.Info.StartedAt }).ToList(),
         Traffic = traffic.Snapshot(), Ops = WithTop(ops.Snapshot(startedAt)), Placement = placement, Network = network, FirstSeen = firstSeen ?? Protocol.Utc(startedAt), Instance = instance, Instances = peers.Count == 0 ? null : new(peers),
         LastSeen = Protocol.NowUtc(), StartedAt = Protocol.Utc(startedAt),

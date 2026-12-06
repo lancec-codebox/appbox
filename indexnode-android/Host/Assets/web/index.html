@@ -2,7 +2,7 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <!-- The page has its own version: CI publishes it on the rolling release when this number is new, and the app loads the newest page that is newer than the one inside it.
      Raise ui-version with every change to this file; ui-min-host is the oldest app whose bridge this page needs. -->
-<meta name="ui-version" content="0.1.12.1"><meta name="ui-min-host" content="0.1.8">
+<meta name="ui-version" content="0.1.13.1"><meta name="ui-min-host" content="0.1.8">
 <title>IndexNode</title>
 <style>
  :root{--bg:#f4f5f7;--card:#fff;--ink:#16181d;--mute:#5d6470;--line:#dfe2e8;--accent:#1f5fbf;--accent-ink:#fff;--ok:#1a7f43;--bad:#b3261e;--warn:#9a5b00;--chip:#e7eaf0;--log-bg:#11141a;--log-ink:#d5d9e0}
@@ -67,7 +67,14 @@
  /* sources (page 0.1.9) */
  .src .trow{display:flex;gap:10px;align-items:center;padding:10px 12px 2px} .src .trow img{flex:0 0 auto;width:96px;height:54px;border-radius:6px;object-fit:cover;background:var(--chip)} .src .trow .t{flex:1;min-width:0;font-weight:600;font-size:15px;overflow-wrap:anywhere}
  .src>.head{flex-wrap:wrap;padding-top:4px}
- .src .rvb{flex-wrap:wrap} .src .rvb input.pri{flex:0 0 76px;min-height:44px;text-align:center} .src .rvb button.b{flex:1 1 auto} .src .msg{padding:0 12px 8px;margin:0} .src .counts{padding:0 12px 6px;font-size:13px}
+ /* nodes (page 0.1.13: fleet control) */
+ .nd{display:flex;gap:8px;align-items:center;padding:6px 10px;border-top:1px solid var(--line)} .nd input{width:20px;height:20px;flex:0 0 20px;accent-color:var(--accent)} .nd .nm{flex:1;min-width:0;font-weight:600;overflow-wrap:anywhere} .nd .nm small{display:block;font-weight:400;color:var(--mute);font-size:12px}
+ .nd .more{font:inherit;font-size:18px;border:0;background:none;color:var(--mute);min-width:32px;min-height:32px} .nd.ro .nm{color:var(--mute)} .ndg{font-size:12px;letter-spacing:.05em;text-transform:uppercase;color:var(--mute);padding:9px 10px 3px;border-top:1px solid var(--line);display:flex;gap:8px;align-items:center}
+ .ndbar{position:sticky;bottom:-16px;background:var(--card);border-top:1px solid var(--line);margin:0 -10px -16px;padding:8px 10px;display:flex;gap:8px;align-items:center} .ndbar .sp{flex:1;color:var(--mute);font-size:12px}
+ .ndcf{background:var(--bad);color:#fff;border-radius:10px;padding:10px 12px;margin-bottom:10px;display:none} .ndcf.on{display:block} .ndcf .btns{margin-top:8px} .ndcf button.b{background:#fff;color:var(--bad);border-color:#fff}
+ .chip.st-running{color:var(--ok)} .chip.st-draining,.chip.st-starting{color:var(--warn)} .chip.st-aborting{color:var(--bad)}
+ .src .rvb{flex-wrap:wrap}
+ .src .rvb input.pri{flex:0 0 76px;min-height:44px;text-align:center} .src .rvb button.b{flex:1 1 auto} .src .msg{padding:0 12px 8px;margin:0} .src .counts{padding:0 12px 6px;font-size:13px}
 </style></head><body>
 <header><b>IndexNode</b><span class="v" id="ver"></span><span class="sp"></span><span class="chip" id="chip">…</span><button id="reload" aria-label="Reload the page" title="Reload the page">↻</button></header>
 <main>
@@ -134,7 +141,25 @@
  <div id="srlist"></div>
  <div class="pad"><button class="b" id="srmore" style="display:none;width:100%">Show more</button></div>
 </div>
+<!-- ============ Nodes (0.1.13): the fleet, through the check server's /v1/fleet ============ -->
+<div class="tab" id="t-nodes">
+ <div class="ndcf" id="ndcf"><b id="ndcft"></b><div id="ndcfs" style="font-size:12px;margin-top:2px">Stops at once. Unfinished work goes back to the queue.</div><div class="btns"><button class="b" id="ndcfgo">Abort</button><button class="b" id="ndcfno">Cancel</button></div></div>
+ <div class="card"><h2>Nodes</h2><div class="pad" style="padding-bottom:6px">
+  <div id="ndsum" style="color:var(--mute)">Open this tab to load the fleet.</div>
+  <div class="seg" style="margin-top:8px"><button class="b" id="ndall">Select all</button><button class="b" id="ndnone">None</button><button class="b" id="ndload">Refresh</button></div>
+  <div class="msg" id="ndmsg"></div></div>
+  <div id="ndlist"></div></div>
+ <div class="card"><h2>Fleet settings</h2>
+  <label class="f"><span>Version<small>latest or x.y.z; nodes pull it when they start (upgrade = Drain, then Run)</small></span><input type="text" id="ndver" style="width:7.5em;text-align:right" autocapitalize="off" spellcheck="false"></label>
+  <label class="f"><span>Downloaders per runner</span><input type="number" id="ndper" min="1" max="8"></label>
+  <label class="f"><span>Listing<small>Downloaders run listings (the refresh stage)</small></span><input type="checkbox" id="ndlist1"></label>
+  <label class="f"><span>List allowance<small>List operations per downloader run; 0 = none</small></span><input type="number" id="ndallow" min="0"></label>
+  <label class="f"><span>Dry mode<small>Log the actions; call neither Azure nor GitHub</small></span><input type="checkbox" id="nddry"></label>
+  <div class="pad"><div class="btns" style="margin-top:0"><button class="b p" id="ndsave">Save fleet settings</button></div><div class="msg" id="ndsmsg"></div></div></div>
+ <div class="ndbar"><span class="sp" id="ndsel">Nothing selected</span><button class="b p" id="ndrun" disabled>Run</button><button class="b" id="nddrain" disabled>Drain</button><button class="b" id="ndabort" disabled aria-label="More: abort">…</button></div>
+</div>
 <!-- ============ Setup ============ -->
+
 <div class="tab" id="t-setup">
  <div class="card steps"><div class="head"><span class="n">1</span><h3>Store and node name</h3></div>
   <div id="s-store"></div>
@@ -176,12 +201,13 @@
  <div class="card"><h2>Diagnostics</h2><div id="diagrows"></div>
   <pre id="crash" class="small" style="display:none"></pre>
   <div class="pad"><div class="btns" style="margin-top:8px"><button class="b p" id="copyd">Copy diagnostics</button><button class="b" id="cleard">Clear</button></div><div class="msg" id="diagmsg"></div></div>
-  <details><summary>Recent log (kept across restarts)</summary><pre id="dlog" class="small"></pre></details></div>
+  <details><summary>Recent log (kept across restarts)</summary><pre id="dlog" class="small"></pre></details>
+  <details id="fleetlog"><summary>Fleet log (check server: every run, drain, abort and Azure call)</summary><pre id="flog" class="small">Opening loads it.</pre></details></div>
  <div class="savebar"><button class="b p" id="save">Save settings</button><span class="msg" id="savemsg" style="margin:0"></span></div>
 </div>
 </main>
 <nav>
- <button data-t="status" class="on">Status</button><button data-t="search">Search</button><button data-t="review">Review</button><button data-t="sources">Sources</button><button data-t="setup">Setup<span class="dot" id="setupdot" style="display:none"></span></button><button data-t="settings">Settings<span class="dot" id="setdot" style="display:none"></span></button>
+ <button data-t="status" class="on">Status</button><button data-t="search">Search</button><button data-t="review">Review</button><button data-t="sources">Sources</button><button data-t="nodes">Nodes</button><button data-t="setup">Setup<span class="dot" id="setupdot" style="display:none"></span></button><button data-t="settings">Settings<span class="dot" id="setdot" style="display:none"></span></button>
 </nav>
 <script>
 const $=id=>document.getElementById(id); let n=0; const pend={};
@@ -195,9 +221,9 @@ const mb=b=>b>0?(b/1048576).toFixed(0)+' MB':'';
 
 // ---- tabs ----
 let tab='status';
-function show(t){tab=t;for(const b of document.querySelectorAll('nav button'))b.classList.toggle('on',b.dataset.t===t);for(const d of document.querySelectorAll('.tab'))d.classList.toggle('on',d.id==='t-'+t);if(location.hash!=='#'+t)location.hash=t;if(t==='status'){log();plOpen();}if(t==='settings')diag();if(t==='review')rvOpen();if(t==='sources')srOpen();}
+function show(t){tab=t;for(const b of document.querySelectorAll('nav button'))b.classList.toggle('on',b.dataset.t===t);for(const d of document.querySelectorAll('.tab'))d.classList.toggle('on',d.id==='t-'+t);if(location.hash!=='#'+t)location.hash=t;if(t==='status'){log();plOpen();}if(t==='settings')diag();if(t==='review')rvOpen();if(t==='sources')srOpen();if(t==='nodes')ndLoad();}
 for(const b of document.querySelectorAll('nav button'))b.onclick=()=>show(b.dataset.t);
-window.onhashchange=()=>{let t=location.hash.slice(1);if(t==='activity')t='status';if(['status','search','review','sources','setup','settings'].includes(t)&&t!==tab)show(t);};
+window.onhashchange=()=>{let t=location.hash.slice(1);if(t==='activity')t='status';if(['status','search','review','sources','nodes','setup','settings'].includes(t)&&t!==tab)show(t);};
 
 // ---- state ----
 let S=null, loaded=false, dirty=false;
@@ -500,6 +526,49 @@ act('share',async()=>{await call('shareLog');},'logmsg');act('clear',async()=>{a
 
 // ---- diagnostics ----
 let lastReport='';
+// ---- Nodes (page 0.1.13; owner 2026-12-06: "each node shows up as an entry and I can turn it on and off ... run and drain, and maybe an ellipsis menu for an actual abort"):
+// GET /v1/fleet lists them, POST /v1/fleet/actions acts on the selected rows; the server decides and logs everything (Settings, Diagnostics: Fleet log).
+let ND=null,NDSEL=new Set(),ndAbortFor=null;
+const ndErr=e=>e.message.replace(/^[A-Za-z]+Exception: /,'');
+async function ndLoad(){$('ndmsg').className='msg';$('ndmsg').textContent='Loading…';
+ try{ND=await api('GET','/v1/fleet');$('ndmsg').textContent='';ndDraw();ndSettings();}catch(e){$('ndmsg').className='msg bad';$('ndmsg').textContent=ndErr(e);}}
+function ndDraw(){const rows=(ND&&ND.nodes)||[];for(const k of [...NDSEL])if(!rows.some(r=>r.name===k&&r.controllable))NDSEL.delete(k);
+ const groups=[['processing','Processing'],['downloader','Downloaders'],['service','Services']];let h='';
+ for(const [k,t] of groups){const g=rows.filter(r=>r.kind===k);if(!g.length)continue;const on=g.filter(r=>r.controllable).length;
+  h+='<div class="ndg"><span style="flex:1">'+t+' · '+g.filter(r=>r.state==='running').length+' running of '+g.length+'</span>'+(on?'<button class="b" style="min-height:28px;padding:2px 10px" data-ndg="'+k+'">Select</button>':'')+'</div>';
+  for(const r of g){const sub=[r.version?(/^\d/.test(r.version)?'v':'')+r.version:'',r.jobs?r.jobs+' job'+(r.jobs>1?'s':'')+(r.running&&r.running.length?' ('+r.running.slice(0,3).join(', ')+')':''):'',r.lastSeen?'seen '+ago(r.lastSeen):'',r.note||''].filter(Boolean).join(' · ');
+   h+='<div class="nd'+(r.controllable?'':' ro')+'">'+(r.controllable?'<input type="checkbox" data-nd="'+esc(r.name)+'"'+(NDSEL.has(r.name)?' checked':'')+'>':'<span style="flex:0 0 20px"></span>')+
+    '<span class="nm">'+esc(r.name)+'<small>'+esc(sub||'–')+'</small></span><span class="chip st-'+esc(r.state)+'">'+esc(r.state)+'</span>'+
+    (r.controllable?'<button class="more" data-ndm="'+esc(r.name)+'" aria-label="More">…</button>':'')+'</div>';}}
+ $('ndlist').innerHTML=h||'<div class="empty">No nodes.</div>';
+ const s=ND&&ND.settings;$('ndsum').textContent=rows.length?rows.filter(r=>r.state==='running').length+' running, '+rows.filter(r=>r.state==='draining').length+' draining, '+rows.filter(r=>r.state==='stopped').length+' stopped'+(rows.some(r=>r.state==='starting'||r.state==='aborting')?', '+rows.filter(r=>r.state==='starting'||r.state==='aborting').length+' changing':'')+(s&&s.dry?' · DRY MODE (nothing is called)':''):'';
+ ndBar();}
+function ago(t){const s=(Date.now()-Date.parse(t))/1000;return s<90?Math.max(0,Math.round(s))+' s ago':s<5400?Math.round(s/60)+' min ago':Math.round(s/3600)+' h ago';}
+function ndBar(){const n=NDSEL.size;$('ndsel').textContent=n?n+' selected':'Nothing selected';for(const id of ['ndrun','nddrain','ndabort'])$(id).disabled=!n;}
+function ndSettings(){const s=ND&&ND.settings;if(!s)return;$('ndver').value=s.version||'latest';$('ndper').value=s.downloadersPerRunner||4;$('ndlist1').checked=s.listing!=='off';$('ndallow').value=s.listAllowance||0;$('nddry').checked=!!s.dry;}
+$('ndlist').addEventListener('change',e=>{const c=e.target.closest('[data-nd]');if(!c)return;c.checked?NDSEL.add(c.dataset.nd):NDSEL.delete(c.dataset.nd);ndBar();});
+$('ndlist').addEventListener('click',e=>{const g=e.target.closest('[data-ndg]');if(g){const rs=(ND.nodes||[]).filter(r=>r.kind===g.dataset.ndg&&r.controllable);const all=rs.every(r=>NDSEL.has(r.name));for(const r of rs)all?NDSEL.delete(r.name):NDSEL.add(r.name);ndDraw();return;}
+ const m=e.target.closest('[data-ndm]');if(m)ndConfirm([m.dataset.ndm]);});
+$('ndall').onclick=()=>{for(const r of (ND&&ND.nodes)||[])if(r.controllable)NDSEL.add(r.name);ndDraw();};
+$('ndnone').onclick=()=>{NDSEL.clear();ndDraw();};
+$('ndload').onclick=ndLoad;
+async function ndAct(nodes,action){$('ndmsg').className='msg';$('ndmsg').textContent=action[0].toUpperCase()+action.slice(1)+': '+nodes.length+' node'+(nodes.length>1?'s':'')+'…';
+ try{const r=await api('POST','/v1/fleet/actions',{json:{nodes,action,by:'phone'+(S&&S.nodeName?':'+S.nodeName:'')}});const bad=(r.results||[]).filter(x=>!x.ok);
+  const done=(r.results||[]).map(x=>x.node+': '+x.message).join(' · ');await ndLoad();$('ndmsg').className='msg '+(bad.length?'bad':'ok');$('ndmsg').textContent=done;if(bad.length){$('ndmsg').className='msg bad';$('ndmsg').textContent=bad.map(x=>x.node+': '+x.message).join(' · ');}}
+ catch(e){$('ndmsg').className='msg bad';$('ndmsg').textContent=ndErr(e);}}
+$('ndrun').onclick=()=>ndAct([...NDSEL],'run');
+$('nddrain').onclick=()=>ndAct([...NDSEL],'drain');
+function ndConfirm(nodes){ndAbortFor=nodes;$('ndcft').textContent='Abort '+(nodes.length===1?nodes[0]:nodes.length+' nodes')+'?';$('ndcf').classList.add('on');document.querySelector('main').scrollTop=0;}
+$('ndabort').onclick=()=>ndConfirm([...NDSEL]);
+$('ndcfno').onclick=()=>{ndAbortFor=null;$('ndcf').classList.remove('on');};
+$('ndcfgo').onclick=async()=>{const n=ndAbortFor;ndAbortFor=null;$('ndcf').classList.remove('on');if(n&&n.length)await ndAct(n,'abort');};
+$('ndsave').onclick=async()=>{$('ndsmsg').className='msg';$('ndsmsg').textContent='Saving…';
+ try{await api('POST','/v1/fleet/settings',{json:{version:$('ndver').value.trim()||'latest',downloadersPerRunner:+$('ndper').value||4,listing:$('ndlist1').checked?'on':'off',listAllowance:+$('ndallow').value||0,dry:$('nddry').checked,by:'phone'}});
+  $('ndsmsg').className='msg ok';$('ndsmsg').textContent='Saved';await ndLoad();}catch(e){$('ndsmsg').className='msg bad';$('ndsmsg').textContent=ndErr(e);}};
+$('fleetlog').addEventListener('toggle',async()=>{if(!$('fleetlog').open)return;$('flog').textContent='Loading…';
+ try{const r=await api('GET','/v1/fleet/log?days=3&max=300');$('flog').textContent=(r.entries||[]).slice().reverse().map(x=>x.at.replace('T',' ').slice(0,19)+(x.dry?' [dry]':'')+' '+(x.by||'')+' '+(x.node||'-')+' '+x.action+(x.ok===false?' FAILED':'')+(x.call?' '+x.call+' ->':'')+' '+(x.result||'')).join('\n')||'Empty.';}
+ catch(e){$('flog').textContent='Unavailable: '+ndErr(e);}});
+
 async function diag(){try{const d=await call('getDiagnostics');lastReport=d.report||'';
  $('diagrows').innerHTML=check(!d.lastCrash,'Last crash',d.lastCrash?'Recorded (below)':'None recorded');
  $('crash').style.display=d.lastCrash?'':'none';$('crash').textContent=d.lastCrash||'';$('dlog').textContent=(d.log||[]).join('\n');}catch(e){$('diagrows').innerHTML=row('Diagnostics','Unavailable: '+e.message);}}

@@ -81,9 +81,20 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
     PreCheckStage? checkStage; long checks;
     /// <summary>0.13.26: the download service (serve --download-service): set, the two /v1/download endpoints answer; otherwise 404.</summary>
     public DownloadService? Downloads { get; set; }
+    /// <summary>0.13.158: fleet control (the download service host sets it).</summary>
+    public FleetController? Fleet { get; set; }
     /// <summary>Where the downloaders' work queue lives: the container URL (no SAS, no credential) and the path.</summary>
     public string? ContainerUrl { get; set; }
 
+    async Task<IResult> FleetCall(HttpContext c, Func<FleetController, Task<IResult>> f)
+    {
+        if (!TokenOk(c)) return Results.Json(new { error = "unauthorized" }, statusCode: 401);
+        if (Fleet == null) return Results.Json(new { error = "this serve does not run the download service (fleet control lives there)" }, statusCode: 404);
+        try { return await f(Fleet); }
+        catch (Exception e) when (e is ArgumentException or System.Text.Json.JsonException or InvalidOperationException) { return Results.BadRequest(new { error = e.Message }); }
+        catch (OperationCanceledException) { return Results.StatusCode(499); }
+        catch (Exception e) { Interlocked.Increment(ref failures); Log.Info("serve: fleet failed: " + Redact.Sas(e.ToString())); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 500); }
+    }
     bool TokenOk(HttpContext c)
     {
         var t = Token; if (string.IsNullOrEmpty(t)) return false;
@@ -276,7 +287,7 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
         app.Use(async (c, next) => { c.Response.Headers.Server = "indexnode"; await next(); });
         app.Use(async (c, next) =>
         {   // 0.13.59: still loading: only /v1/health answers; the rest says when to come back
-            if (Ready || c.Request.Path.StartsWithSegments("/v1/health")) { await next(); return; }
+            if (Ready || c.Request.Path.StartsWithSegments("/v1/health") || c.Request.Path.StartsWithSegments("/v1/fleet")) { await next(); return; }   // 0.13.158: fleet control answers while loading (an abort must not wait for the models)
             c.Response.StatusCode = 503; c.Response.Headers.RetryAfter = StartingRetryAfterSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
             await c.Response.WriteAsJsonAsync(new { error = "starting: the models and the search index are loading", ready = false, retryAfterSeconds = StartingRetryAfterSeconds });
         });
@@ -314,6 +325,7 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
             }
             catch (Exception e) { Interlocked.Increment(ref failures); Log.Info("serve: stats failed: " + Redact.Sas(e.ToString())); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 500); }
         });
+        FleetRoutes.Map(app, FleetCall);   // 0.13.158 (owner 2026-12-06: run, drain and abort the T4s and downloaders from the phone); the serve token only
         // 0.13.124 (owner 2026-12-01: managing sources from the phone): the sources with what waits for each, and one change request (priority, trusted, halt / resume). The serve token only.
         app.MapGet("/v1/sources", async (HttpContext c) =>
         {

@@ -1,0 +1,345 @@
+using System.Text;
+using System.Text.Json;
+
+namespace IndexNode;
+
+/// <summary>
+/// 0.13.158: the fleet's state machine, run by the check server. Run / Drain / Abort per node; a timed <see cref="TickAsync"/> turns a drained node off once it holds no claims.
+/// T4 (processing) nodes are container apps: Run = an active revision (a new one when the version setting changed), at most one per app and within the environment's GPU quota;
+/// Drain = control nodes.&lt;node&gt;.mode=drain, then the revision is deactivated by the tick; Abort = stop in control and deactivate now (unfinished claims lapse back to the queue).
+/// Dry mode (settings.dry) logs every step and calls nothing outside. Every outside call and its result is a line of the fleet log.
+/// </summary>
+public sealed class FleetController(IStore store, Paths paths, IFleetArm? arm, IFleetGitHub? github)
+{
+    public Func<DateTimeOffset> Now { get; set; } = () => DateTimeOffset.UtcNow;
+    readonly SemaphoreSlim gate = new(1, 1);
+    readonly LinkedList<FleetLogEntry> recent = new();
+    public const int RecentMax = 500;
+    /// <summary>A node seen within this long counts as alive.</summary>
+    public static readonly TimeSpan Fresh = TimeSpan.FromMinutes(5);
+
+    public string FleetPath => paths.Prefix + "jobs/fleet.json";
+    public string LogPath(DateTimeOffset at) => paths.Prefix + "jobs/fleet-log/" + at.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) + ".jsonl";
+
+    public async Task<FleetFile> ReadAsync(CancellationToken ct) { var f = FleetFile.Parse((await store.GetAsync(FleetPath, ct))?.Data); Settings = f.Settings; return f; }
+    /// <summary>The settings as last read (the ARM client's subscription and resource group).</summary>
+    public FleetSettings Settings { get; private set; } = new();
+    async Task WriteAsync(FleetFile f, string by, CancellationToken ct) { f.ChangedAt = Protocol.Utc(Now()); f.ChangedBy = by; await store.PutAsync(FleetPath, f.ToBytes(), null, null, false, ct); }
+
+    // ---------------------------------------------------------------- log
+
+    public async Task LogAsync(FleetLogEntry e, CancellationToken ct)
+    {
+        e.At = string.IsNullOrEmpty(e.At) ? Protocol.Utc(Now()) : e.At;
+        Log.Info($"fleet: {(e.Dry ? "[dry] " : "")}{e.Node ?? "-"} {e.Action}{(e.Call != null ? " " + e.Call : "")} -> {(e.Ok ? "ok" : "FAILED")} {Redact.Sas(e.Result ?? "")}");
+        lock (recent) { recent.AddLast(e); while (recent.Count > RecentMax) recent.RemoveFirst(); }
+        try
+        {   // one file a day; a few lines an hour, so a read and a put each time is cheap
+            var p = LogPath(Now()); var old = (await store.GetAsync(p, ct))?.Data ?? [];
+            var line = JsonSerializer.SerializeToUtf8Bytes(e, Protocol.Json);
+            await store.PutAsync(p, [.. old, .. line, (byte)'\n'], null, null, false, ct, "application/x-ndjson");
+        }
+        catch (Exception x) when (x is not OperationCanceledException) { Log.Info("fleet: the log line was not stored (" + Redact.Sas(x.Message) + ")"); }
+    }
+
+    /// <summary>The log of the last <paramref name="days"/> days (newest last), at most <paramref name="max"/> lines.</summary>
+    public async Task<List<FleetLogEntry>> ReadLogAsync(int days, int max, CancellationToken ct)
+    {
+        var all = new List<FleetLogEntry>();
+        for (int d = Math.Max(1, days) - 1; d >= 0; d--)
+        {
+            var b = (await store.GetAsync(LogPath(Now().AddDays(-d)), ct))?.Data; if (b == null) continue;
+            foreach (var l in Encoding.UTF8.GetString(b).Split('\n', StringSplitOptions.RemoveEmptyEntries))
+                try { if (JsonSerializer.Deserialize<FleetLogEntry>(l, Protocol.Json) is { } e) all.Add(e); } catch (JsonException) { }
+        }
+        if (all.Count == 0) lock (recent) all.AddRange(recent);
+        return all.Count > max ? all.GetRange(all.Count - max, max) : all;
+    }
+
+    async Task<T> CallAsync<T>(string node, string action, string call, bool dry, Func<Task<T>> f, T dryValue, string by, CancellationToken ct)
+    {
+        if (dry) { await LogAsync(new FleetLogEntry { By = by, Node = node, Action = action, Call = call, Dry = true, Result = "not called (dry mode)" }, ct); return dryValue; }
+        try { var r = await f(); await LogAsync(new FleetLogEntry { By = by, Node = node, Action = action, Call = call, Result = r?.ToString() }, ct); return r; }
+        catch (Exception e) when (e is not OperationCanceledException) { await LogAsync(new FleetLogEntry { By = by, Node = node, Action = action, Call = call, Ok = false, Result = e.Message }, ct); throw new FleetCallException($"{call}: {e.Message}"); }
+    }
+
+    // ---------------------------------------------------------------- settings
+
+    public async Task<FleetSettings> SetSettingsAsync(System.Text.Json.Nodes.JsonObject patch, string by, CancellationToken ct)
+    {
+        await gate.WaitAsync(ct);
+        try
+        {
+            var f = await ReadAsync(ct); var s = f.Settings; var changed = new List<string>();
+            foreach (var (k, v) in patch)
+            {
+                string val = v?.ToString() ?? "";
+                switch (k)
+                {
+                    case "version":
+                        val = val.Trim().TrimStart('v'); if (val != "latest" && !Version.TryParse(val, out _)) throw new ArgumentException("version: latest or x.y.z");
+                        s.Version = val; break;
+                    case "downloadersPerRunner": s.DownloadersPerRunner = int.TryParse(val, out var n) && n is >= 1 and <= 8 ? n : throw new ArgumentException("downloadersPerRunner: 1 to 8"); break;
+                    case "listing": s.Listing = val.ToLowerInvariant() is "on" or "true" ? "on" : val.ToLowerInvariant() is "off" or "false" ? "off" : throw new ArgumentException("listing: on or off"); break;
+                    case "listAllowance": s.ListAllowance = int.TryParse(val, out var la) && la >= 0 ? la : throw new ArgumentException("listAllowance: 0 or more"); break;
+                    case "dry": s.Dry = val.ToLowerInvariant() is "true" or "on" or "1" ? true : val.ToLowerInvariant() is "false" or "off" or "0" ? false : throw new ArgumentException("dry: true or false"); break;
+                    case "subscription": s.Subscription = string.IsNullOrWhiteSpace(val) ? null : val.Trim(); break;
+                    case "resourceGroup": s.ResourceGroup = string.IsNullOrWhiteSpace(val) ? "ddindex" : val.Trim(); break;
+                    case "defaultEnvQuota": s.DefaultEnvQuota = int.TryParse(val, out var q) && q >= 0 ? q : throw new ArgumentException("defaultEnvQuota: 0 or more"); break;
+                    case "apps": s.Apps = v.Deserialize<List<FleetApp>>(Protocol.Json) ?? throw new ArgumentException("apps: a list of { name, env, node? }"); val = string.Join(",", s.Apps.Select(a => a.Name)); break;
+                    case "workflow": s.Workflow = v == null ? null : v.Deserialize<FleetWorkflow>(Protocol.Json); val = s.Workflow == null ? "none" : $"{s.Workflow.Repo}/{s.Workflow.File}@{s.Workflow.Ref}"; break;
+                    case "t4Breaker": s.T4Breaker = v is System.Text.Json.Nodes.JsonObject bo ? (System.Text.Json.Nodes.JsonObject)bo.DeepClone() : v == null ? FleetSettings.DefaultBreaker() : throw new ArgumentException("t4Breaker: the StorageBreaker JSON object"); val = "(" + s.T4Breaker.Count + " keys)"; break;
+                    case "envQuota": s.EnvQuota = v?.Deserialize<Dictionary<string, int>>(Protocol.Json); break;
+                    default: throw new ArgumentException($"unknown fleet setting '{k}' (version, downloadersPerRunner, listing, listAllowance, dry, subscription, resourceGroup, defaultEnvQuota, envQuota, t4Breaker, apps, workflow)");
+                }
+                changed.Add(k + "=" + val);
+            }
+            await WriteAsync(f, by, ct);
+            await LogAsync(new FleetLogEntry { By = by, Action = "settings", Result = string.Join(", ", changed) }, ct);
+            return s;
+        }
+        finally { gate.Release(); }
+    }
+
+    // ---------------------------------------------------------------- view
+
+    /// <summary>The newest registry record of each node name (a node id is name-xxxxxx).</summary>
+    public async Task<Dictionary<string, NodeInfo>> RecordsAsync(CancellationToken ct)
+    {
+        var byName = new Dictionary<string, NodeInfo>(StringComparer.Ordinal);
+        foreach (var b in await store.ListAsync(paths.NodesDir, false, false, ct))
+        {
+            if (await store.GetAsync(b.Name, ct) is not { } c || NodeInfo.Parse(c.Data) is not { } n) continue;
+            var name = string.IsNullOrEmpty(n.Name) ? Fleet.NameOfId(n.NodeId) : n.Name;
+            if (!byName.TryGetValue(name, out var o) || string.CompareOrdinal(n.LastSeen, o.LastSeen) > 0) byName[name] = n;
+        }
+        return byName;
+    }
+
+    bool Alive(NodeInfo? n) => n != null && n.EffectiveState(Now()) != "offline";
+    static bool SeenSince(NodeInfo? n, string? since) => n != null && (since == null || string.CompareOrdinal(n.LastSeen, since) >= 0);
+
+    /// <summary>GET /v1/fleet: every T4 app, every downloader the fleet started, and every other live node (view only).</summary>
+    public async Task<(FleetSettings Settings, List<FleetRow> Rows)> ListAsync(CancellationToken ct)
+    {
+        var f = await ReadAsync(ct); var recs = await RecordsAsync(ct); var rows = new List<FleetRow>(); var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var app in f.Settings.Apps)
+        {
+            var it = f.Nodes.GetValueOrDefault(app.NodeName); recs.TryGetValue(app.NodeName, out var rec); seen.Add(app.NodeName);
+            ArmApp? a = null; string? note = it?.Note;
+            if (!f.Settings.Dry && arm != null) try { a = await arm.GetAppAsync(app.Name, ct); } catch (Exception e) when (e is not OperationCanceledException) { note = "Azure: " + e.Message; }
+            bool active = a != null ? a.ActiveRevisions.Any() : it?.Want is "run" or "drain";
+            rows.Add(new FleetRow
+            {
+                Name = app.NodeName, Kind = "processing", Controllable = true, Env = app.Env, Revision = a?.ActiveRevisions.FirstOrDefault()?.Name,
+                State = T4State(it, active, rec) is var st ? st : "", Version = rec != null && Alive(rec) ? rec.Version : a?.Version ?? it?.Version,
+                Jobs = Alive(rec) ? rec!.Running.Count : 0, Running = Alive(rec) ? rec!.Running.Select(r => r.Step ?? r.Stage).ToList() : null,
+                LastSeen = rec?.LastSeen, Want = it?.Want, Since = it?.Since, Note = Disagreement(it, st, rec) is { } dn ? (note == null ? dn : note + "; " + dn) : note,
+            });
+        }
+        foreach (var (name, it) in f.Nodes.Where(kv => kv.Value.RunId != null || kv.Key.StartsWith("dl-", StringComparison.Ordinal)))
+        {
+            if (!seen.Add(name)) continue; recs.TryGetValue(name, out var rec);
+            rows.Add(new FleetRow { Name = name, Kind = "downloader", Controllable = true, State = DownloaderState(it, rec), Version = rec?.Version ?? it.Version, Jobs = Alive(rec) ? rec!.Running.Count : 0,
+                Running = Alive(rec) ? rec!.Running.Select(r => r.Stage).ToList() : null, LastSeen = rec?.LastSeen, Want = it.Want, Since = it.Since, Note = it.Note });
+        }
+        foreach (var (name, rec) in recs)
+        {
+            if (seen.Contains(name) || !Alive(rec)) continue;
+            bool dl = rec.Stages.Contains("download") || rec.Stages.Contains("sample");
+            rows.Add(new FleetRow { Name = name, Kind = dl ? "downloader" : rec.Kind == "serve" ? "service" : "processing", Controllable = false, State = rec.EffectiveState(Now()), Version = rec.Version, Jobs = rec.Running.Count, Running = rec.Running.Select(r => r.Step ?? r.Stage).ToList(), LastSeen = rec.LastSeen, Note = "not started by the fleet: view only" });
+        }
+        return (f.Settings, rows);
+    }
+
+    /// <summary>The state follows reality: a fresh heartbeat is running (draining when its control says drain), whatever the last action was; stopped needs no heartbeat and no active revision.</summary>
+    public string T4State(FleetIntent? it, bool active, NodeInfo? rec)
+    {
+        if (Alive(rec) && it?.Want == "stopped" && !active && rec!.Running.Count == 0) return "stopped";   // drained and turned off: its last heartbeat is still fresh
+        if (Alive(rec) && it?.Want == "stopped" && !SeenSince(rec, it.Since)) return "aborting";   // no heartbeat since the abort: going away
+        if (Alive(rec)) return rec!.Control == "drain" || rec.State == "draining" || it?.Want == "drain" ? "draining" : "running";
+        if (!active) return it?.Want == "run" ? "starting" : "stopped";
+        return it?.Want switch { "stopped" => "aborting", "drain" => "draining", _ => "starting" };
+    }
+
+    /// <summary>A note when the last action and reality differ (null when they agree).</summary>
+    public string? Disagreement(FleetIntent? it, string state, NodeInfo? rec)
+    {
+        var want = it?.Want;
+        if (state is "running" or "draining" && want == "stopped") return "stopped by fleet but still reporting";
+        if (state is "running" or "draining" && want == null) return "started outside the fleet (reporting)";
+        if (state == "stopped" && want is "run" or "drain" && it?.Since is { } s && Now() - DateTimeOffset.Parse(s, System.Globalization.CultureInfo.InvariantCulture) > Fresh) return $"asked to {want} but not reporting";
+        return null;
+    }
+
+    string DownloaderState(FleetIntent it, NodeInfo? rec) => it.Want switch
+    {
+        "run" => Alive(rec) ? "running" : "starting",
+        "drain" => Alive(rec) ? "draining" : "stopped",
+        _ => Alive(rec) ? "aborting" : "stopped",
+    };
+
+    // ---------------------------------------------------------------- actions
+
+    public sealed record ActionResult(string Node, bool Ok, string Message);
+
+    /// <summary>POST /v1/fleet/actions: one action for each named node. A node the fleet does not know is refused; every result is returned and logged.</summary>
+    public async Task<List<ActionResult>> ActAsync(IReadOnlyList<string> nodes, string action, string by, CancellationToken ct)
+    {
+        action = action.ToLowerInvariant(); if (action is not ("run" or "drain" or "abort")) throw new ArgumentException("action: run, drain or abort");
+        await gate.WaitAsync(ct);
+        try
+        {
+            var f = await ReadAsync(ct); var results = new List<ActionResult>();
+            foreach (var node in nodes.Distinct(StringComparer.Ordinal))
+            {
+                var app = f.Settings.Apps.FirstOrDefault(a => a.NodeName == node || a.Name == node);
+                string msg; bool ok = true;
+                try
+                {
+                    if (app != null) msg = await T4ActAsync(f, app, action, by, ct);
+                    else if (f.Nodes.TryGetValue(node, out var it) && (it.RunId != null || node.StartsWith("dl-", StringComparison.Ordinal))) msg = await DownloaderActAsync(f, node, it, action, by, ct);
+                    else { ok = false; msg = "not a fleet node (only the T4 apps and the downloaders the fleet started can be controlled)"; }
+                }
+                catch (Exception e) when (e is FleetCallException or ArgumentException or InvalidOperationException) { ok = false; msg = e.Message; }
+                await LogAsync(new FleetLogEntry { By = by, Node = node, Action = action, Ok = ok, Dry = f.Settings.Dry, Result = msg }, ct);
+                results.Add(new ActionResult(node, ok, msg));
+            }
+            await WriteAsync(f, by, ct);
+            return results;
+        }
+        finally { gate.Release(); }
+    }
+
+    FleetIntent SetIntent(FleetFile f, string node, string want, string by, string? version = null)
+    {
+        var it = f.Nodes.GetValueOrDefault(node) ?? new FleetIntent();
+        it.Want = want; it.Since = Protocol.Utc(Now()); it.By = by; it.Note = null; if (version != null) it.Version = version;
+        f.Nodes[node] = it; return it;
+    }
+
+    async Task T4ModeAsync(string node, string? mode, string by, CancellationToken ct) => await ControlWatcher.SetNodeModeAsync(store, paths, [node], mode, "fleet:" + by, ct);
+
+    async Task<string> T4ActAsync(FleetFile f, FleetApp app, string action, string by, CancellationToken ct)
+    {
+        var s = f.Settings; bool dry = s.Dry || arm == null; var node = app.NodeName;
+        if (!s.Dry && arm == null) throw new InvalidOperationException("Azure is not configured on this server (no managed identity or subscription); turn dry mode on or set it up");
+        switch (action)
+        {
+            case "drain":
+            {
+                if (f.Nodes.GetValueOrDefault(node)?.Want == "stopped") return "already stopped";
+                await T4ModeAsync(node, "drain", by, ct); SetIntent(f, node, "drain", by);
+                return "draining: it finishes what it holds, then the server turns it off";
+            }
+            case "abort":
+            {
+                await T4ModeAsync(node, "stop", by, ct); SetIntent(f, node, "stopped", by);
+                int n = await DeactivateAllAsync(app, "abort", dry, by, ct);
+                return dry ? "stopped (dry: nothing deactivated)" : n == 0 ? "stopped (no active revision)" : $"stopped: {n} revision(s) deactivated; its unfinished claims return to the queue when their leases lapse";
+            }
+            default:
+            {
+                var want = s.Version;
+                await T4ModeAsync(node, null, by, ct);   // run: the node's own mode goes before it starts
+                if (dry) { SetIntent(f, node, "run", by, want); await CallAsync(node, "run", $"activate {app.Name} at {want}", true, () => Task.FromResult(""), "", by, ct); return $"running at {want} (dry)"; }
+                var a = await CallAsync(node, "run", $"GET containerApps/{app.Name}", false, () => arm!.GetAppAsync(app.Name, ct), null!, by, ct);
+                bool versionOk = string.Equals(a.Version ?? "latest", want, StringComparison.OrdinalIgnoreCase);
+                if (versionOk && a.ActiveRevisions.Any()) { SetIntent(f, node, "run", by, want); return $"already running ({a.ActiveRevisions.First().Name})"; }
+                // the env's GPU quota: other apps' active revisions in this env (this app's own go off first)
+                int used = await ActiveInEnvAsync(f.Settings, app, by, ct); int quota = s.QuotaOf(app.Env);
+                if (used >= quota) { f.Nodes[node] = f.Nodes.GetValueOrDefault(node) ?? new FleetIntent(); f.Nodes[node].Note = $"waiting: {app.Env} has {used} of {quota} GPUs in use"; throw new InvalidOperationException($"{app.Env} has {used} of {quota} GPU revisions active: drain or abort one first"); }
+                if (!versionOk)
+                {   // an app's old revision must be off before a new one gets a GPU
+                    await DeactivateAllAsync(app, "run", false, by, ct);
+                    await CallAsync(node, "run", $"PATCH containerApps/{app.Name} INDEXNODE_VERSION={want}", false, () => arm!.SetVersionAsync(app.Name, want, s.T4Breaker.ToJsonString(), ct), "", by, ct);
+                    SetIntent(f, node, "run", by, want);
+                    return $"starting a new revision at {want}";
+                }
+                var rev = a.LatestRevision ?? a.Revisions.OrderByDescending(r => r.Created).FirstOrDefault()?.Name ?? throw new InvalidOperationException($"{app.Name} has no revision to activate");
+                await CallAsync(node, "run", $"POST containerApps/{app.Name}/revisions/{rev}/activate", false, () => arm!.ActivateAsync(app.Name, rev, ct), "", by, ct);
+                SetIntent(f, node, "run", by, want);
+                return $"starting ({rev})";
+            }
+        }
+    }
+
+    async Task<int> ActiveInEnvAsync(FleetSettings s, FleetApp self, string by, CancellationToken ct)
+    {
+        int n = 0;
+        foreach (var other in s.Apps.Where(x => x.Env == self.Env && x.Name != self.Name))
+        {
+            var oa = await CallAsync(self.NodeName, "quota", $"GET containerApps/{other.Name}", false, () => arm!.GetAppAsync(other.Name, ct), null!, by, ct);
+            if (oa.ActiveRevisions.Any()) n++;
+        }
+        return n;
+    }
+
+    async Task<int> DeactivateAllAsync(FleetApp app, string action, bool dry, string by, CancellationToken ct)
+    {
+        if (dry) { await CallAsync(app.NodeName, action, $"deactivate {app.Name}'s active revisions", true, () => Task.FromResult(""), "", by, ct); return 0; }
+        var a = await CallAsync(app.NodeName, action, $"GET containerApps/{app.Name}", false, () => arm!.GetAppAsync(app.Name, ct), null!, by, ct);
+        int n = 0;
+        foreach (var r in a.ActiveRevisions.ToList()) { await CallAsync(app.NodeName, action, $"POST containerApps/{app.Name}/revisions/{r.Name}/deactivate", false, () => arm!.DeactivateAsync(app.Name, r.Name, ct), "", by, ct); n++; }
+        return n;
+    }
+
+    async Task<string> DownloaderActAsync(FleetFile f, string node, FleetIntent it, string action, string by, CancellationToken ct)
+    {
+        switch (action)
+        {
+            case "drain": await T4ModeAsync(node, "drain", by, ct); SetIntent(f, node, "drain", by); return "draining: it finishes its jobs and stops; the runner ends with it";
+            case "abort":
+            {
+                await T4ModeAsync(node, "stop", by, ct); SetIntent(f, node, "stopped", by);
+                if (it.RunId is long run && f.Settings.Workflow is { } wf)
+                {
+                    if (github is not { Configured: true } && !f.Settings.Dry) return "stopped in control; no GitHub token configured, so the run was not cancelled";
+                    await CallAsync(node, "abort", $"POST {wf.Repo}/actions/runs/{run}/cancel", f.Settings.Dry, () => github!.CancelAsync(wf.Repo, run, ct), "", by, ct);
+                    return f.Settings.Dry ? "stopped (dry: run not cancelled)" : $"stopped; run {run} cancelled (every node of that runner)";
+                }
+                return "stopped in control";
+            }
+            default: throw new InvalidOperationException("a downloader is started with a new run (Run on Downloaders), not one by one");
+        }
+    }
+
+    // ---------------------------------------------------------------- the tick
+
+    /// <summary>Every 30 s on the check server: a draining T4 that has seen the drain and holds nothing is turned off; one that is gone (offline) is turned off too.</summary>
+    public async Task<int> TickAsync(CancellationToken ct)
+    {
+        await gate.WaitAsync(ct);
+        try
+        {
+            var f = await ReadAsync(ct); var draining = f.Nodes.Where(kv => kv.Value.Want == "drain").ToList(); if (draining.Count == 0) return 0;
+            var recs = await RecordsAsync(ct); int done = 0;
+            foreach (var (node, it) in draining)
+            {
+                recs.TryGetValue(node, out var rec);
+                bool idle = rec != null && SeenSince(rec, it.Since) && rec.Running.Count == 0 && rec.State is "draining" or "stopped" or "offline";
+                bool gone = !Alive(rec) && Now() - DateTimeOffset.Parse(it.Since ?? Protocol.Utc(Now()), System.Globalization.CultureInfo.InvariantCulture) > Fresh;
+                if (!idle && !gone) continue;
+                var app = f.Settings.Apps.FirstOrDefault(a => a.NodeName == node);
+                try
+                {
+                    if (app != null) await DeactivateAllAsync(app, "drained", f.Settings.Dry || arm == null, "fleet", ct);
+                    await T4ModeAsync(node, "stop", "fleet", ct);
+                    SetIntent(f, node, "stopped", "fleet").Note = idle ? "drained" : "drained (the node was gone)";
+                    await LogAsync(new FleetLogEntry { By = "fleet", Node = node, Action = "drained", Dry = f.Settings.Dry, Result = (idle ? "no claims left" : "offline") + (app != null ? ": revision deactivated" : ": node stopped") }, ct);
+                    done++;
+                }
+                catch (FleetCallException e) { it.Note = "drain: " + e.Message; }
+            }
+            await WriteAsync(f, "fleet", ct);
+            return done;
+        }
+        finally { gate.Release(); }
+    }
+}
+
+public static class Fleet
+{
+    /// <summary>A node id is &lt;name&gt;-&lt;6 hex&gt; (Config): the name, or the id itself when it has no such suffix.</summary>
+    public static string NameOfId(string id) => id.Length > 7 && id[^7] == '-' && id[^6..].All(Uri.IsHexDigit) ? id[..^7] : id;
+}

@@ -1,0 +1,8 @@
+# 0.13.158: the T4 processing node image: the GPU base (CUDA, the .NET runtime, ffmpeg, models dir) and an entry that pulls the IndexNode release at start.
+#   docker build -t ghcr.io/lancec-codebox/indexnode-t4:latest -f indexnode/Dockerfile.t4 indexnode
+# The build is never in the image: INDEXNODE_VERSION (latest | x.y.z) picks it at each start (see deploy/t4-entry.sh).
+FROM ghcr.io/lancec-codebox/indexnode-gpu:latest
+COPY deploy/t4-entry.sh /usr/local/bin/t4-entry.sh
+RUN chmod 755 /usr/local/bin/t4-entry.sh && mkdir -p /opt/indexnode-pull && chmod 1777 /opt/indexnode-pull
+ENTRYPOINT ["/usr/local/bin/t4-entry.sh"]
+CMD []

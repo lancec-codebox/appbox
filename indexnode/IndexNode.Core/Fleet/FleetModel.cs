@@ -1,0 +1,145 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace IndexNode;
+
+/// <summary>
+/// 0.13.158 (owner 2026-12-06: "Starting the processing nodes should be something I can do from the mobile app ... run and drain, and maybe an ellipsis menu for an actual abort"):
+/// index/jobs/fleet.json: the fleet settings (one place) and what was last asked of each controllable node. Written only by the check server (`serve --download-service`).
+/// </summary>
+public sealed class FleetFile
+{
+    public int V { get; set; } = 1;
+    public FleetSettings Settings { get; set; } = new();
+    /// <summary>Node name (a T4 app name, or dl-&lt;run&gt;-&lt;k&gt;) to its intent.</summary>
+    public Dictionary<string, FleetIntent> Nodes { get; set; } = new(StringComparer.Ordinal);
+    public string? ChangedAt { get; set; }
+    public string? ChangedBy { get; set; }
+
+    public byte[] ToBytes() => JsonSerializer.SerializeToUtf8Bytes(this, Protocol.Json);
+    public static FleetFile Parse(byte[]? b)
+    {
+        var f = b == null || b.Length == 0 ? new FleetFile() : JsonSerializer.Deserialize<FleetFile>(b, Protocol.Json) ?? new FleetFile();
+        f.Settings ??= new(); f.Nodes = new Dictionary<string, FleetIntent>(f.Nodes ?? new(), StringComparer.Ordinal);
+        return f;
+    }
+}
+
+public sealed class FleetSettings
+{
+    /// <summary>"latest" or x.y.z: the IndexNode release a node pulls when it starts.</summary>
+    public string Version { get; set; } = "latest";
+    public int DownloadersPerRunner { get; set; } = 4;
+    /// <summary>on | off: whether downloaders run listings (the refresh stage).</summary>
+    public string Listing { get; set; } = "on";
+    /// <summary>List operations allowed per downloader run; 0 = none.</summary>
+    public int ListAllowance { get; set; } = 0;
+    /// <summary>Dry mode: actions are logged and the intent kept, and no Azure or GitHub call is made. On until the owner turns it off.</summary>
+    public bool Dry { get; set; } = true;
+    public string? Subscription { get; set; }
+    public string ResourceGroup { get; set; } = "ddindex";
+    /// <summary>Active GPU revisions one container apps environment holds (the T4 quota); default 5.</summary>
+    public Dictionary<string, int>? EnvQuota { get; set; }
+    public int DefaultEnvQuota { get; set; } = 5;
+    /// <summary>The T4 container apps the fleet controls.</summary>
+    public List<FleetApp> Apps { get; set; } = Enumerable.Range(1, 8).Select(i => new FleetApp { Name = $"ddindex-t4-{i}", Node = $"t4-{i}", Env = i <= 4 ? "ddindex-gpu-env" : "ddindex-gpu-env2" }).ToList();
+    /// <summary>The downloader workflow (phase 2): owner/repo, workflow file, ref.</summary>
+    public FleetWorkflow? Workflow { get; set; }
+
+    /// <summary>The T4s' config.json StorageBreaker (mkt4.py's, 2026-12-06), passed to each new revision as INDEXNODE_BREAKER_JSON. The owner raises these limits rather than lowering load.</summary>
+    public System.Text.Json.Nodes.JsonObject T4Breaker { get; set; } = DefaultBreaker();
+    public static System.Text.Json.Nodes.JsonObject DefaultBreaker() => (System.Text.Json.Nodes.JsonObject)System.Text.Json.Nodes.JsonNode.Parse("""{"MaxPerMinPerLane": 1000, "Lanes": 2, "MaxPerMin": 1000, "WarnPerMin": 800, "MaxPerStep": 400, "MaxFailuresPerMin": 100, "Cooldown": "00:05:00", "StepLimits": {"actors-index": 250, "search-index": 400, "process": 150, "availability": 12000, "check": 80, "search": 1000, "download": 60, "sample": 40, "describe": 80, "translate": 80, "actors": 600, "group": 500, "process:frames": 80, "process:sscd": 60, "process:centers": 50, "process:thumbs": 60, "process:transcribe": 60, "process:ocrsubs": 60, "process:cast": 60, "process:sync": 60, "process:describe": 40, "process:translate": 40}}""")!;
+
+    public int QuotaOf(string env) => EnvQuota != null && EnvQuota.TryGetValue(env, out var q) ? q : DefaultEnvQuota;
+}
+
+public sealed class FleetApp
+{
+    public string Name { get; set; } = "";
+    public string Env { get; set; } = "";
+    /// <summary>The node name it registers as; null = the app name.</summary>
+    public string? Node { get; set; }
+    public string NodeName => string.IsNullOrEmpty(Node) ? Name : Node;
+}
+
+public sealed class FleetWorkflow
+{
+    public string Repo { get; set; } = "";
+    public string File { get; set; } = "downloaders.yml";
+    public string Ref { get; set; } = "main";
+}
+
+public sealed class FleetIntent
+{
+    /// <summary>run | drain | stopped</summary>
+    public string Want { get; set; } = "stopped";
+    public string? Since { get; set; }
+    public string? By { get; set; }
+    /// <summary>The version the node was last started at (the settings' version then).</summary>
+    public string? Version { get; set; }
+    /// <summary>Downloaders: the GitHub run that hosts the node.</summary>
+    public long? RunId { get; set; }
+    public string? Note { get; set; }
+}
+
+/// <summary>One row of GET /v1/fleet.</summary>
+public sealed class FleetRow
+{
+    public string Name { get; set; } = "";
+    /// <summary>processing | downloader | service</summary>
+    public string Kind { get; set; } = "processing";
+    /// <summary>stopped | starting | running | draining | aborting | offline (a node the fleet does not start)</summary>
+    public string State { get; set; } = "stopped";
+    public bool Controllable { get; set; }
+    public string? Version { get; set; }
+    public int Jobs { get; set; }
+    public List<string>? Running { get; set; }
+    public string? LastSeen { get; set; }
+    public string? Want { get; set; }
+    public string? Since { get; set; }
+    public string? Env { get; set; }
+    public string? Revision { get; set; }
+    public string? Note { get; set; }
+}
+
+/// <summary>One line of the fleet log.</summary>
+public sealed class FleetLogEntry
+{
+    public string At { get; set; } = "";
+    public string? By { get; set; }
+    public string? Node { get; set; }
+    public string Action { get; set; } = "";
+    /// <summary>The outside call (ARM / GitHub: method and path), when there was one.</summary>
+    public string? Call { get; set; }
+    public bool Ok { get; set; } = true;
+    public bool Dry { get; set; }
+    public string? Result { get; set; }
+}
+
+/// <summary>A container app as the fleet needs it.</summary>
+public sealed record ArmRevision(string Name, bool Active, int Replicas, string? RunningState, string? Created);
+public sealed record ArmApp(string Name, string? Env, string? LatestRevision, string? Version, IReadOnlyList<ArmRevision> Revisions)
+{
+    public IEnumerable<ArmRevision> ActiveRevisions => Revisions.Where(r => r.Active);
+}
+
+/// <summary>The Azure Resource Manager calls the fleet makes (Microsoft.App container apps). Every implementation returns what it did as text for the log.</summary>
+public interface IFleetArm
+{
+    Task<ArmApp> GetAppAsync(string app, CancellationToken ct);
+    Task<string> ActivateAsync(string app, string revision, CancellationToken ct);
+    Task<string> DeactivateAsync(string app, string revision, CancellationToken ct);
+    /// <summary>Sets INDEXNODE_VERSION in the app's template: a new revision.</summary>
+    Task<string> SetVersionAsync(string app, string version, string breakerJson, CancellationToken ct);
+}
+
+/// <summary>The GitHub calls (phase 2: dispatch and cancel the downloader workflow).</summary>
+public interface IFleetGitHub
+{
+    bool Configured { get; }
+    Task<string> DispatchAsync(FleetWorkflow wf, IReadOnlyDictionary<string, string> inputs, CancellationToken ct);
+    Task<string> CancelAsync(string repo, long runId, CancellationToken ct);
+}
+
+/// <summary>An outside call failed; Message is what the log says.</summary>
+public sealed class FleetCallException(string message) : Exception(message);

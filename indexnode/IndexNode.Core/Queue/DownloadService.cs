@@ -109,6 +109,7 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
             if (dl.Hold != null) return new Sampled(null, $"its download is held ({dl.Hold})");
             if (dl.State != "pending") return new Sampled(null, "its download is already " + dl.State);
             if (!DownloadsOn) return new Sampled(null, "downloads are off in control; it stays queued");   // 0.13.60: the check is kept, the download waits for the switch
+            if (NodeOn != null && !NodeOn(node)) return new Sampled(null, "this node is draining or stopped (fleet control); its download stays queued");   // 0.13.158
             var claim = await HandOutDownloadAsync(node, id, work.NowUtc(), ct, verify: false);   // checked a moment ago, against the index as it is
             return claim == null ? new Sampled(null, "its download was taken by another node") : new Sampled(claim, "new");
         }
@@ -981,10 +982,13 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
     /// the switch must hold against a node that has not seen it (an old version, a missed line).</summary>
     public Func<string, bool>? StageOn { get; set; }
     bool DownloadsOn => StageOn == null || StageOn("download");
+    /// <summary>0.13.158 (fleet control): is this node (its id) switched on? A node set to drain or stop is handed nothing, whatever it believes (an old version, a missed control line). Not set: every node.</summary>
+    public Func<string, bool>? NodeOn { get; set; }
 
     public async Task<Claimed?> NextAsync(string node, string[] stages, CancellationToken ct)
     {
         if (!DownloadsOn) return null;
+        if (NodeOn != null && !NodeOn(node)) { Log.Info($"download service: {node} is draining or stopped (fleet control): nothing handed over"); return null; }
         await work.PollAsync(ct); await full.PollAsync(ct); await TopUpAsync(ct);
         var now = work.NowUtc(); var ok = stages.Length == 0 ? (Func<string, bool>)(_ => true) : st => Array.IndexOf(stages, st) >= 0;
         var look = await work.LookAsync(st => st is "sample" or "refresh" or "classify" && ok(st), null, ct);

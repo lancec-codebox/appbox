@@ -67,7 +67,28 @@ public sealed class ControlWatcher(IStore store, Paths paths)
         catch (Exception e) when (e is not OperationCanceledException) { Log.Info("control: written, but the queue line failed (" + e.Message + "); nodes pick it up at their next start"); }
     }
 
-    public Level Effective(string stage) => Current.Effective(stage);
+    /// <summary>0.13.158: the node this watcher serves (its nodes.&lt;node&gt;.mode applies); null for a watcher that is no node (serve, the CLI).</summary>
+    public string? NodeId { get; set; }
+    public string? NodeName { get; set; }
+    public Level Effective(string stage) => Current.Effective(stage, NodeId, NodeName);
+
+    /// <summary>0.13.158 (fleet control): sets nodes.&lt;node&gt;.mode (run | drain | stop; null or "run" removes it). Everything else in the file stays.</summary>
+    public static async Task<ControlFile> SetNodeModeAsync(IStore store, Paths paths, IEnumerable<string> nodes, string? mode, string changedBy, CancellationToken ct)
+    {
+        if (mode != null && mode is not ("run" or "drain" or "stop")) throw new ArgumentException("a node mode is run, drain or stop");
+        var cur = ControlFile.Parse((await store.GetAsync(paths.Control, ct))?.Data);
+        foreach (var node in nodes)
+        {
+            cur.Nodes ??= new();
+            if (!cur.Nodes.TryGetValue(node, out var nl) || nl == null) { if (mode is null or "run") continue; cur.Nodes[node] = nl = new NodeLimits(); }
+            nl.Mode = mode is null or "run" ? null : mode;
+            if (nl.Mode == null && nl.Budget == null && nl.SampleBudget == null && nl.Schedule == null && nl.Window == null && (nl.StorageLimits == null || nl.StorageLimits.Empty)) cur.Nodes.Remove(node);
+        }
+        if (cur.Nodes is { Count: 0 }) cur.Nodes = null;
+        cur.V = 1; cur.ChangedAt = Protocol.NowUtc(); cur.ChangedBy = changedBy;
+        await store.PutAsync(paths.Control, cur.ToBytes(), null, null, false, ct); await AnnounceAsync(store, paths, changedBy, ct);
+        return cur;
+    }
 
     /// <summary>indexnode control gpu-hold &lt;duration&gt;|off: turns GPU routing on for every CPU node (and gpu-ready markers on), or off (no "gpu" entry).</summary>
     public static async Task<ControlFile> SetGpuHoldAsync(IStore store, Paths paths, string value, string changedBy, CancellationToken ct)

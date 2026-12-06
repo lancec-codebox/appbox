@@ -11,7 +11,7 @@ public sealed class Args
     public Dictionary<string, string?> Options { get; } = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>0.13.32: every value of a repeated option (--set a=1 --set b=2).</summary>
     public Dictionary<string, List<string>> Multi { get; } = new(StringComparer.OrdinalIgnoreCase);
-    private static readonly HashSet<string> Flags = new(StringComparer.OrdinalIgnoreCase) { "ids", "once", "keep-sample", "exclude-self", "help", "gpu", "follow-channels", "dry", "qr", "no-sas", "local-analyzer", "force", "json", "delete-loose", "split", "fp32", "download", "shadow", "repair-only", "no-table", "warm", "download-service", "people-lookup", "again", "from-scratch", "rows", "capture-searches" };
+    private static readonly HashSet<string> Flags = new(StringComparer.OrdinalIgnoreCase) { "ids", "once", "keep-sample", "exclude-self", "help", "gpu", "follow-channels", "dry", "qr", "no-sas", "local-analyzer", "force", "json", "delete-loose", "split", "fp32", "download", "shadow", "repair-only", "no-table", "warm", "download-service", "people-lookup", "again", "from-scratch", "rows", "capture-searches", "all" };
 
     public static Args Parse(IEnumerable<string> argv)
     {
@@ -54,6 +54,7 @@ public static class Program
                       [--status-out <file> [--status-every 60s]] [--budget N] [--schedule "<cron>" --window 3h] [--ai-base-url U --ai-key K --ai-text-model M --ai-vision-model M --ai-api chat|responses|auto --ai-session-id S]
         indexnode cast recluster <id>|--ids <file> [--merge-at D] [--split [--split-sim S] [--split-min N]] [--threshold T] [--min-faces N] [--local <root>] [--out-local <dir>]   (0.13.23: re-clusters a drama's stored faces (cast.zip), read-only; old against new groups, merges with distances, proposed splits)
         indexnode cast reembed <id>|--ids <file> --rec w600k_mbf|w600k_r50|glintr100 [--rec-path <file.onnx>] [--decoder libjpeg|ffmpeg] [--fp32] [--out-local <dir>] [--threads N] [--local <root>]   (0.13.23, a dev tool; --fp32 also writes faces_<model>.f32, unrounded: re-embeds a drama's stored faces from the stored frames and landmarks with another recognizer; writes faces_<model>.f16 + json locally, read-only on the store)
+        indexnode fleet list [--kind processing|downloader] [--json] | fleet run|drain|abort <nodes...>|--all [--kind K] | fleet log [--days 2] | fleet settings [key=value ...]   (0.13.158: the check server's fleet control: T4 apps and downloaders; --url/--token or config check.url/token)
         indexnode sources add <url> [--every 1d|6h|daily@03:00] [--backfill N] [--follow-channels] [--tabs videos|videos,shorts (default videos)] [--max-height 480] [--priority N]
         indexnode sources mark-unavailable [--dry-run] [--per-minute N]   (0.13.156, one-off: stamps what is already known as no longer available: failed / turned-down entries whose error says so, members with goneAt, the latest availability sweep; counts by reason and source; --per-minute paces it and it may go above the box limit)
         indexnode sources import-members [--dry-run] [--per-minute N]   (0.13.117, one-off; --per-minute paces the reads and writes under a box's storage limit: every sources/<id>/members.json becomes member-<id> rows and a source row in the media table; idempotent; the files stay)
@@ -226,6 +227,7 @@ public static class Program
                 "classify" => await ClassifyCommand.RunAsync(a),
                 "availability" => await Commands.AvailabilityAsync(a),
                 "control" => await Commands.ControlAsync(a),
+                "fleet" => await FleetCommand.RunAsync(a),   // 0.13.158: the check server's fleet control
                 "config" => Commands.Config(a),
                 "browser" => await Commands.BrowserAsync(a),
                 "tools" => await Commands.ToolsAsync(a),
