@@ -60,7 +60,7 @@ public static class MediaTables
         for (int i = 0; i < 10 && store != null; i++)
         {
             if (attached.TryGetValue(store, out _)) return store;
-            store = store switch { MeteredStore m => m.Inner, RecordingStore r => r.Inner, LocalCacheStore l => l.Inner, StageZipStore z => z.Inner, _ => null! };   // 0.13.37: NOT through a ShadowStore (it has its own overlay, attached to it) nor a RedirectStore (its writes would reach the live table): the walk stops there
+            store = store switch { MeteredStore m => m.Inner, RecordingStore r => r.Inner, OpCountingStore oc => oc.Inner, LocalCacheStore l => l.Inner, StageZipStore z => z.Inner, _ => null! };   // 0.13.37: NOT through a ShadowStore (it has its own overlay, attached to it) nor a RedirectStore (its writes would reach the live table): the walk stops there
         }
         return null;
     }

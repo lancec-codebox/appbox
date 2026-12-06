@@ -70,6 +70,7 @@ public static class Program
         indexnode run ... --ai-review-every 10m [--ai-review-limit 40]   (0.13.121: this node also runs the `ai review` pass on that interval; it needs the AI endpoint and store access: the host's classify node, one node only)
         indexnode ai review --leave --ids=<file> [--mark unsure] [--dry-run]   (0.13.121: these uploads are left for the owner without asking a model: ai.review is set, so no pass takes them)
         indexnode ai review [--limit 40] [--again] [--dry-run] [--per-minute 20] [--models a,b] [--arbiter m] [--out file]   (0.13.120: the AI holds without a verdict, oldest first: one contact sheet each, two models judge independently (ai.review-models), the same ai/real verdict is accepted, the rest goes to ai.review-arbiter; ai stays held, real is released, unsure is left for the owner. --again: also those left unsure before)
+        indexnode ai rule-holds [--dry-run] [--limit N] [--ids <file>] [--threads N] [--per-minute 20] [--max-per-min N] [--out-local <dir>]   (0.13.157: the two-probe rule (0.13.144) on the AI holds checked before it: every hold without a verdict and without ai.rule, oldest first; the face probe on the stored sample's 60 frames (no YouTube, no download), the frame score of the record; release = verdict real by probes (released), ai = verdict ai by probes, held = left for the owner; no stored sample = left held, listed. --dry-run: reads only, counts and a local file per upload)
         indexnode ai release-below [T] [--scores=<file: 'id score' lines> --model <id>] [--dry-run] [--ids-out file] [--per-minute 50]   (0.13.118 --scores: judge only those holds, by the given new scores of that model; each one's record takes the new score and model. 0.13.52: releases every AI hold whose upload scores under T (default: the AI flag in force) and sets its record to flag false; no verdict is recorded. Kept: at or above T, marked ai by the owner, no score)
         indexnode ai set <videoId>... | --ids <file> real|ai [--reason R] [--by B] [--dry-run]   (0.13.44: the owner's verdict on an upload; it wins over the probe's flag. real releases its AI holds, ai holds its pending entries. 0.13.115: --by names who decided; the row gets aiVerdict/aiVerdictBy/aiVerdictAt)
         indexnode enqueue <url|playlist-url>... [--max-height 480] [--format F] [--priority N]
@@ -230,7 +231,7 @@ public static class Program
                 "tools" => await Commands.ToolsAsync(a),
                 "sources" => await Commands.SourcesAsync(a),
                 "priority" => await Commands.PriorityAsync(a),
-                "ai" => a.Positional.FirstOrDefault() == "faces" ? await SampleFaces.RunAsync(a) : a.Positional.FirstOrDefault() == "score" ? await CentersCommands.AiScoreAsync(a) : a.Positional.FirstOrDefault() == "set" ? await Commands.AiSetAsync(a) : a.Positional.FirstOrDefault() == "release-below" ? await Commands.AiReleaseBelowAsync(a) : a.Positional.FirstOrDefault() == "review" ? await Commands.AiReviewAsync(a) : await Commands.AiAsync(a),
+                "ai" => a.Positional.FirstOrDefault() == "faces" ? await SampleFaces.RunAsync(a) : a.Positional.FirstOrDefault() == "score" ? await CentersCommands.AiScoreAsync(a) : a.Positional.FirstOrDefault() == "set" ? await Commands.AiSetAsync(a) : a.Positional.FirstOrDefault() == "release-below" ? await Commands.AiReleaseBelowAsync(a) : a.Positional.FirstOrDefault() == "review" ? await Commands.AiReviewAsync(a) : a.Positional.FirstOrDefault() == "rule-holds" ? await Commands.AiRuleHoldsAsync(a) : await Commands.AiAsync(a),
                 "publish" => await SiteCommands.PublishAsync(a),
                 "cast-candidates" => await CastCandidates.RunAsync(a),
                 "cast" => a.Positional.FirstOrDefault() == "recluster" ? await CastRecluster.RunAsync(a) : a.Positional.FirstOrDefault() == "reembed" ? await CastReembed.Main2(a) : Fail("cast: recluster <id>|--ids <file> [--merge-at D] [--split] [--out-local <dir>]"),
@@ -791,6 +792,71 @@ public static class Commands
         if (a.Get("out") is { } f) File.WriteAllText(f, System.Text.Json.JsonSerializer.Serialize(r.Verdicts, new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
         if (dry) Console.WriteLine("dry run: nothing written");
         return 0;
+    }
+
+    /// <summary>0.13.157: `ai rule-holds`: see <see cref="AiRuleHolds"/>. The store is wrapped read-only for --dry-run (any write throws), and every op is counted.</summary>
+    public static async Task<int> AiRuleHoldsAsync(Args a)
+    {
+        var cfg = NodeConfig.Load();
+        if (string.IsNullOrEmpty(cfg.Sas)) throw new InvalidOperationException("no SAS: run 'indexnode config set-sas <url>' or set INDEXNODE_SAS_URL");
+        bool dry = a.Has("dry-run");
+        int limit = a.Get("limit") is { } l ? int.Parse(l, System.Globalization.CultureInfo.InvariantCulture) : int.MaxValue;
+        int perMin = a.Get("per-minute") is { } pm ? Math.Max(1, int.Parse(pm, System.Globalization.CultureInfo.InvariantCulture)) : 20;
+        int threads = a.Get("threads") is { } th ? Math.Max(1, int.Parse(th, System.Globalization.CultureInfo.InvariantCulture)) : Math.Max(1, Environment.ProcessorCount);
+        var outDir = a.Get("out-local"); if (dry && outDir == null) throw new ArgumentException("ai rule-holds --dry-run needs --out-local <dir> (the per-upload results)");
+        if (outDir != null) { Directory.CreateDirectory(outDir); foreach (var f in new[] { "results.tsv", "contradictions.tsv", "summary.json" }) File.Delete(Path.Combine(outDir, f)); }
+        IReadOnlySet<string>? ids = a.Get("ids") is { } idf ? File.ReadAllLines(idf).Select(x => x.Trim()).Where(x => x.Length > 0 && !x.StartsWith('#')).ToHashSet(StringComparer.Ordinal) : null;
+        // a one-off may go above the per-box storage limit (owner, 2026-12-03): the meter's per-minute cap is raised to what the pace needs
+        int maxPerMin = a.Get("max-per-min") is { } mp ? int.Parse(mp, System.Globalization.CultureInfo.InvariantCulture) : Math.Max(StoreMeter.Current.Limits.MaxPerMin, perMin * 20);
+        StoreMeter.Current.Limits.MaxPerMin = Math.Max(StoreMeter.Current.Limits.MaxPerMin, maxPerMin); StoreMeter.Current.Limits.WarnPerMin = Math.Max(StoreMeter.Current.Limits.WarnPerMin, maxPerMin);
+        StoreMeter.Current.Limits.MaxPerStep = Math.Max(StoreMeter.Current.Limits.MaxPerStep, 1_000_000);
+        using var http = NewHttp();
+        IStore rest = new RestStore(http, cfg.Sas);
+        var counting = new OpCountingStore(rest, dry);
+        if (!string.IsNullOrWhiteSpace(cfg.MediaTableSas)) { IMediaTable table = new RestMediaTable(http, cfg.MediaTableSas); if (dry) table = new ReadOnlyMediaTable(table); MediaTables.Attach(rest, table); }
+        var store = StageZipStore.Wrap(counting); var paths = new Paths(a.Get("prefix") ?? "index/");
+        var settings = cfg.PreCheck ?? new PreCheckSettings(); var tools = new Tools(http, cfg); var ct = CancellationToken.None;
+        var (detPath, recPath) = await Models.EnsureBuffaloSAsync(http, ct);
+        using var det = new Scrfd(detPath, threads); using var emb = new ArcFace(recPath, threads);
+        var probeSecs = new List<double>();
+        async Task<AiFaceResult?> FaceOf(string id, CancellationToken t)
+        {
+            var r = await SampleFaces.ProbeAsync(store, paths, tools, cfg, id, settings.Frames, det, emb, t);
+            if (r != null) lock (probeSecs) probeSecs.Add(r.ExtractSeconds + r.ProbeSeconds);
+            return r?.Result;
+        }
+        await JobQueue.RequireSnapshotAsync(store, paths, ct);
+        var processing = await JobQueue.OpenAsync(store, paths, "cli", false, ct);
+        var download = await JobQueue.OpenAsync(store, paths, "cli", true, ct);
+        Console.Error.WriteLine($"ai rule-holds: {(dry ? "DRY RUN (the store is read-only)" : "REAL RUN")}, {perMin} upload(s) a minute at most, {threads} model threads, storage cap {StoreMeter.Current.Limits.MaxPerMin} ops/min; face {settings.AiFaceReal}/{settings.AiFaceAi}, frames {settings.AiFlag}/{settings.AiFrameAi}");
+        var all = await VideoJson.ReadManyAsync(store, paths, Array.Empty<string>(), ct, all: true);   // the aggregate: owner verdicts by channel and drama group
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var job = new AiRuleHolds(store, paths, settings, FaceOf);
+        var r = await job.RunAsync(processing, download, dry, limit, ids, TimeSpan.FromSeconds(60.0 / perMin), all, ct, Console.Error.WriteLine, row => { if (outDir != null) AiRuleHolds.WriteRow(outDir, row); });
+        var judged = r.Rows.Where(x => x.Result is not (AiRuleHolds.NoSample or AiRuleHolds.Failed)).ToList();
+        string Avg(IEnumerable<double> xs) => xs.Any() ? xs.Average().ToString("0.00", System.Globalization.CultureInfo.InvariantCulture) : "-";
+        foreach (var c in r.Contradictions) Console.WriteLine($"contradiction: {c.Id} {c.Result} vs owner {c.OtherVerdict} on {c.Over} {c.Key} ({c.Other})");
+        Console.WriteLine($"ai rule-holds{(dry ? " (dry run)" : "")}: {r.Holds} AI hold(s): {r.WithVerdict} with a verdict (skipped), {r.WithRule} with the rule already (skipped), {r.Candidates} to judge, {r.Rows.Count} taken");
+        Console.WriteLine($"  release {r.Release}, ai {r.Ai}, held {r.Held}, no sample {r.NoSample}, failed {r.Failed}; frame score of another or unknown model (band unsure): {r.OtherFrameModel}");
+        Console.WriteLine($"  contradictions with owner verdicts: {r.Contradictions.Count(c => c.Over == "upload")} on the upload itself, {r.Contradictions.Count(c => c.Over == "channel")} by channel, {r.Contradictions.Count(c => c.Over == "group")} by drama group");
+        if (!dry) Console.WriteLine($"  written: {r.RecordsWritten} record(s), {r.VerdictsSet} verdict(s) by {AiReview.ProbesBy}, {r.Released} upload(s) released; {r.SkippedAtWrite.Count} left (a verdict or the rule arrived meanwhile)");
+        Console.WriteLine($"  time: {sw.Elapsed.TotalMinutes:F1} min; per upload {Avg(r.Rows.Select(x => x.Seconds))} s with pacing, probe {Avg(probeSecs)} s (frames + faces)");
+        Console.WriteLine($"  store ops: {counting.Reads} read(s), {counting.Writes} write(s); {string.Join(", ", counting.Ops.Select(kv => kv.Key.Replace("Async", "") + " " + kv.Value))}; per judged upload {(judged.Count == 0 ? "-" : ((double)(counting.Reads + counting.Writes) / judged.Count).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture))}");
+        if (outDir != null)
+        {
+            File.WriteAllLines(Path.Combine(outDir, "contradictions.tsv"), new[] { "id	result	over	key	other	otherVerdict" }.Concat(r.Contradictions.Select(c => string.Join('	', c.Id, c.Result, c.Over, c.Key, c.Other, c.OtherVerdict))));
+            var summary = new System.Text.Json.Nodes.JsonObject
+            {
+                ["dry"] = dry, ["at"] = Protocol.NowUtc(), ["version"] = VersionString, ["holds"] = r.Holds, ["withVerdict"] = r.WithVerdict, ["withRule"] = r.WithRule, ["candidates"] = r.Candidates, ["taken"] = r.Rows.Count,
+                ["release"] = r.Release, ["ai"] = r.Ai, ["held"] = r.Held, ["noSample"] = r.NoSample, ["failed"] = r.Failed, ["otherFrameModel"] = r.OtherFrameModel,
+                ["contradictions"] = r.Contradictions.Count, ["recordsWritten"] = r.RecordsWritten, ["verdictsSet"] = r.VerdictsSet, ["released"] = r.Released,
+                ["minutes"] = Math.Round(sw.Elapsed.TotalMinutes, 2), ["reads"] = counting.Reads, ["writes"] = counting.Writes,
+            };
+            File.WriteAllText(Path.Combine(outDir, "summary.json"), summary.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+            Console.WriteLine($"  output: {outDir} (results.tsv, uploads/<id>.json, contradictions.tsv, summary.json)");
+        }
+        if (dry) Console.WriteLine("dry run: nothing written");
+        return r.Failed == 0 ? 0 : 1;
     }
 
     /// <summary>0.13.52: `ai release-below [T] [--dry-run] [--ids-out file] [--per-minute N]`: see <see cref="AiHold.ReleaseBelowAsync"/>. T defaults to the AI flag in force.</summary>

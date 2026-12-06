@@ -65,6 +65,39 @@ public static class SampleFaces
         return failed == 0 ? 0 : 1;
     }
 
+    public sealed record ProbeResult(AiFaceResult Result, int Frames, double ExtractSeconds, double ProbeSeconds);
+
+    /// <summary>
+    /// 0.13.157: the check's own face probe on an upload's STORED sample (no YouTube, no download): <paramref name="frames"/> (precheck.frames, 60) split evenly over the sample segments,
+    /// each segment's frames extracted exactly as the live check extracts them (<see cref="PreCheckFrames.ExtractSampleAsync"/>), numbered on in one folder, then <see cref="AiFaceProbe.FromFramesAsync"/>.
+    /// Null: no stored sample (no sample.json, no segments, or a segment that is missing or reads as 0 bytes). Reads only.
+    /// </summary>
+    public static async Task<ProbeResult?> ProbeAsync(IStore store, Paths paths, Tools tools, NodeConfig cfg, string id, int frames, Scrfd det, ArcFace emb, CancellationToken ct)
+    {
+        await using var sample = await SheetCommand.SampleSource.OpenAsync(store, paths, id, tools, ct);
+        if (sample == null) return null;
+        var tmp = Path.Combine(Path.GetTempPath(), "indexnode-aiprobe-" + Guid.NewGuid().ToString("N")[..8]);
+        var all = Path.Combine(tmp, "all"); Directory.CreateDirectory(all);
+        try
+        {
+            int n = 0, per = Math.Max(1, frames / Math.Max(1, sample.Segments.Count));
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            for (int s = 0; s < sample.Segments.Count; s++)
+            {
+                var file = sample.Segments[s].File;
+                var data = await FrameChunks.ReadAsync(store, paths.Video(id, "sample/" + file), ct);
+                if (data == null || data.Length == 0) return null;
+                var local = Path.Combine(tmp, "seg" + s + Path.GetExtension(file)); await File.WriteAllBytesAsync(local, data, ct);
+                var ex = await PreCheckFrames.ExtractSampleAsync(tools, cfg, local, Path.Combine(tmp, "s" + s), 0, 0, per, 2, _ => { }, new Dictionary<string, double>(), ct);
+                for (int k = 0; k < ex.Count; k++) File.Move(Path.Combine(ex.Dir, $"{k:D6}.jpg"), Path.Combine(all, $"{n++:D6}.jpg"));
+            }
+            double extract = sw.Elapsed.TotalSeconds; sw.Restart();
+            var res = await AiFaceProbe.FromFramesAsync(all, n, det, emb, ct);
+            return new ProbeResult(res, n, extract, sw.Elapsed.TotalSeconds);
+        }
+        finally { try { Directory.Delete(tmp, true); } catch (IOException) { } catch (UnauthorizedAccessException) { } }
+    }
+
     /// <summary>One upload: null when it has no stored sample.</summary>
     static async Task<int?> OneAsync(IStore store, Paths paths, Tools tools, string ffmpeg, Scrfd det, ArcFace emb, string id, double fps, string outDir, CancellationToken ct)
     {
@@ -75,20 +108,10 @@ public static class SampleFaces
         try
         {
             if (Probe)
-            {   // the check's frames: precheck.frames split evenly over the segments, each extracted as the check extracts them, numbered on in one folder
-                var all = Path.Combine(tmp, "all"); Directory.CreateDirectory(all); int n = 0; int per = Math.Max(1, new PreCheckSettings().Frames / Math.Max(1, sample.Segments.Count));
-                var psw = System.Diagnostics.Stopwatch.StartNew(); double extract = 0;
-                for (int s = 0; s < sample.Segments.Count; s++)
-                {
-                    var file = sample.Segments[s].File;
-                    var data = await FrameChunks.ReadAsync(store, paths.Video(id, "sample/" + file), ct) ?? throw new InvalidOperationException($"{id}: sample/{file} is missing");
-                    var local = Path.Combine(tmp, "seg" + s + Path.GetExtension(file)); await File.WriteAllBytesAsync(local, data, ct);
-                    var ex = await PreCheckFrames.ExtractSampleAsync(ToolsRef!, Cfg!, local, Path.Combine(tmp, "s" + s), 0, 0, per, 2, _ => { }, new Dictionary<string, double>(), ct);
-                    for (int k = 0; k < ex.Count; k++) File.Move(Path.Combine(ex.Dir, $"{k:D6}.jpg"), Path.Combine(all, $"{n++:D6}.jpg"));
-                }
-                extract = psw.Elapsed.TotalSeconds; psw.Restart();
-                var res = await AiFaceProbe.FromFramesAsync(all, n, det, emb, ct);
-                var line = string.Join((char)9, id, res.Score is { } sc ? sc.ToString("0.0000", CultureInfo.InvariantCulture) : "", res.People, res.Faces, n, psw.Elapsed.TotalSeconds.ToString("0.00", CultureInfo.InvariantCulture), extract.ToString("0.00", CultureInfo.InvariantCulture), string.Join(",", res.PersonScores.Select(x => x.ToString("0.000", CultureInfo.InvariantCulture))));
+            {
+                var pr = await ProbeAsync(store, paths, ToolsRef!, Cfg!, id, new PreCheckSettings().Frames, det, emb, ct) ?? throw new InvalidOperationException($"{id}: a sample segment is missing");
+                var res = pr.Result;
+                var line = string.Join((char)9, id, res.Score is { } sc ? sc.ToString("0.0000", CultureInfo.InvariantCulture) : "", res.People, res.Faces, pr.Frames, pr.ProbeSeconds.ToString("0.00", CultureInfo.InvariantCulture), pr.ExtractSeconds.ToString("0.00", CultureInfo.InvariantCulture), string.Join(",", res.PersonScores.Select(x => x.ToString("0.000", CultureInfo.InvariantCulture))));
                 lock (outDir) File.AppendAllText(Path.Combine(outDir, "probe.tsv"), line + Environment.NewLine);
                 return res.Faces;
             }
