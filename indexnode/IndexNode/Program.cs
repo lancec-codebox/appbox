@@ -120,6 +120,7 @@ public static class Program
         indexnode classify requeue --source <id>   (sets the source's pending downloads back to unclassified)
         indexnode control run|drain|stop [--stage download|process|comments] [--message M] [--max-per-ip N|off] [gpu-hold <30m|off>]
         indexnode control gpu-hold <duration like 30m>|off
+        indexnode control storage-limit <max-per-min|max-per-min-per-lane|warn-per-min|max-per-step|max-failures-per-min|step.<stage>> <n>|off [--node <id|name|prefix*>]   (0.13.155: running nodes and the download service apply it live, over their config's storage.*)
         indexnode control version <cast|actors> <n>|off   (0.13.32: the version a step must have finished at; raising it makes every done upload's step ready again in its repair mode, in seq order)
         indexnode run --repair-only   (0.13.37: claims only stale versioned-step repairs and actors / actors-index; never pending or missing process work)
         indexnode queue whatif --repair-only   (the same filter in the readiness check)
@@ -1000,6 +1001,16 @@ public static class Commands
             var v = a.Positional.ElementAtOrDefault(1) ?? throw new ArgumentException("control storage stop|run");
             var sc = await ControlWatcher.SetStorageAsync(store, paths, v, cfg.NodeName ?? Environment.UserName, default);
             Console.WriteLine($"control: storage = {(sc.StorageStopped ? "stop (no node claims; running steps finish)" : "run")}");
+            return 0;
+        }
+        if (level == "storage-limit")
+        {   // 0.13.155: live store-op limits (control.json storageLimits, or nodes.<node>.storageLimits with --node)
+            var key = a.Positional.ElementAtOrDefault(1); var v = a.Positional.ElementAtOrDefault(2);
+            if (key == null || v == null) throw new ArgumentException("control storage-limit <max-per-min|max-per-min-per-lane|warn-per-min|max-per-step|max-failures-per-min|step.<stage>> <n>|off [--node <id|name|prefix*>]");
+            var node = a.Get("node");
+            var sc = await ControlWatcher.SetStorageLimitAsync(store, paths, key, v, node, cfg.NodeName ?? Environment.UserName, default);
+            var shown = node == null ? sc.StorageLimits : sc.Nodes != null && sc.Nodes.TryGetValue(node, out var nl) ? nl.StorageLimits : null;
+            Console.WriteLine($"control: storage limits for {(node == null ? "every node" : "node " + node)} = {(shown == null ? "none (each node's config)" : System.Text.Json.JsonSerializer.Serialize(shown, Protocol.Json))}; running nodes apply it at their next queue read");
             return 0;
         }
         if (level == "region")

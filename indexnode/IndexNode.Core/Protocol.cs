@@ -473,6 +473,21 @@ public sealed class ControlFile
     /// <summary>0.13.18: "stop" is the global kill switch for storage use: every node stops claiming within one poll (running steps finish or fail on their own budget). Absent / "run": normal.</summary>
     public string? Storage { get; set; }
     [System.Text.Json.Serialization.JsonIgnore] public bool StorageStopped => string.Equals(Storage, "stop", StringComparison.OrdinalIgnoreCase);
+    /// <summary>0.13.155 (owner, 2026-12-05: "I thought we were able to set these caps in config rather than having to restart the nodes every time"): store-op limits every running node applies live,
+    /// over its own config's StorageBreaker; nodes.&lt;node&gt;.storageLimits wins per field. Absent: the node's config alone. Older nodes ignore the field, and an older binary's `control` write drops it.</summary>
+    public StorageLimitsControl? StorageLimits { get; set; }
+    /// <summary>0.13.155: (the global storage limits, this node's own): the node's entry is nodes.&lt;nodeId&gt;, else nodes.&lt;name&gt;, else the longest "prefix*" key matching either.</summary>
+    public (StorageLimitsControl? All, StorageLimitsControl? Node) StorageFor(string? nodeId, string? name)
+    {
+        NodeLimits? n = null;
+        if (Nodes != null)
+        {
+            if (!(nodeId != null && Nodes.TryGetValue(nodeId, out n)) && !(name != null && Nodes.TryGetValue(name, out n)))
+                n = Nodes.Where(kv => kv.Key.EndsWith('*') && kv.Value?.StorageLimits != null && (nodeId?.StartsWith(kv.Key[..^1], StringComparison.Ordinal) == true || name?.StartsWith(kv.Key[..^1], StringComparison.Ordinal) == true))
+                         .OrderByDescending(kv => kv.Key.Length).Select(kv => kv.Value).FirstOrDefault();
+        }
+        return (StorageLimits, n?.StorageLimits);
+    }
     [System.Text.Json.Serialization.JsonIgnore] public bool AiDramasOn => string.Equals(AiDramas, "on", StringComparison.OrdinalIgnoreCase);
 
     public static Level ParseLevel(string? s) => s?.ToLowerInvariant() switch
@@ -522,6 +537,23 @@ public sealed class NodeLimits
     public int? SampleBudget { get; set; }
     public string? Schedule { get; set; }
     public string? Window { get; set; }
+    /// <summary>0.13.155: this node's live store-op limits (see <see cref="ControlFile.StorageLimits"/>); they win over the global ones per field.</summary>
+    public StorageLimitsControl? StorageLimits { get; set; }
+}
+
+/// <summary>0.13.155: store-op limits set in control.json (index/control.json "storageLimits", or per node). Every field is optional; a set field replaces the node's config value while the node runs.</summary>
+public sealed class StorageLimitsControl
+{
+    /// <summary>The node-wide per-minute cap (split evenly over its lanes).</summary>
+    public int? MaxPerMin { get; set; }
+    public int? MaxPerMinPerLane { get; set; }
+    /// <summary>When the cap is set here and this is not, the warning goes back to 75% of the cap.</summary>
+    public int? WarnPerMin { get; set; }
+    public int? MaxPerStep { get; set; }
+    public int? MaxFailuresPerMin { get; set; }
+    /// <summary>Per-stage step limits, e.g. { "actors": 600 } (as config storage.step.&lt;stage&gt;).</summary>
+    public Dictionary<string, int>? Steps { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore] public bool Empty => MaxPerMin == null && MaxPerMinPerLane == null && WarnPerMin == null && MaxPerStep == null && MaxFailuresPerMin == null && (Steps == null || Steps.Count == 0);
 }
 
 public sealed class RunningJob

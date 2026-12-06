@@ -338,6 +338,8 @@ Nodes re-read it at least every 30 s, at each lease renewal, with a conditional 
 
 Write it with `indexnode control run|drain|stop [--stage download|process] [--message ...]`.
 
+**Live store-op limits (0.13.155):** `"storageLimits": { "maxPerMin": 1000, "steps": { "actors": 600 } }` at the top level applies to every node; `nodes.<node>.storageLimits` (node id, node name or `prefix*`) to one node and wins per field. A set field replaces the node's config `StorageBreaker` value while it runs; removing it goes back to the config. Set with `indexnode control storage-limit <key> <n>|off [--node ...]`.
+
 **Node registry:** every node keeps `index/nodes/<nodeId>.json` up to date. It writes the file at start, every 60 s, and on any change:
 
 ```json

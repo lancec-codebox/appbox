@@ -45,6 +45,20 @@ public sealed class StorageLimits
     public int StepLimitFor(string? stage) => stage != null && StepLimits.TryGetValue(stage, out var n) ? n : MaxPerStep;
     public int MaxFailuresPerMin { get; set; } = 100;
     public TimeSpan Cooldown { get; set; } = TimeSpan.FromMinutes(5);
+
+    public StorageLimits Clone() => new() { MaxPerMinPerLane = MaxPerMinPerLane, Lanes = Lanes, warn = warn, MaxPerStep = MaxPerStep, StepLimits = new(StepLimits), MaxFailuresPerMin = MaxFailuresPerMin, Cooldown = Cooldown };
+    /// <summary>0.13.155: puts the fields set in <paramref name="c"/> over these (Lanes must already be right: a node-wide cap is split over them). A cap set without a warning level puts the warning back at 75%.</summary>
+    public StorageLimits With(StorageLimitsControl? c)
+    {
+        if (c == null) return this;
+        if (c.MaxPerMinPerLane is int pl && pl > 0) MaxPerMinPerLane = pl;
+        if (c.MaxPerMin is int m && m > 0) MaxPerMin = m;
+        if (c.WarnPerMin is int w && w > 0) warn = w; else if (c.MaxPerMin is > 0 || c.MaxPerMinPerLane is > 0) warn = null;
+        if (c.MaxPerStep is int s && s > 0) MaxPerStep = s;
+        if (c.MaxFailuresPerMin is int f && f > 0) MaxFailuresPerMin = f;
+        if (c.Steps != null) foreach (var kv in c.Steps) if (kv.Value > 0) StepLimits[kv.Key] = kv.Value;
+        return this;
+    }
 }
 
 /// <summary>0.13.18: the store-layer meter and circuit breaker. Every store call is counted per call site (the first frame outside the storage layer: member, file, line) and per op type
@@ -54,7 +68,25 @@ public sealed class StorageLimits
 public sealed class StoreMeter
 {
     public static StoreMeter Current { get; set; } = new();
-    public StorageLimits Limits { get; set; } = new();
+    StorageLimits limits = new();
+    /// <summary>The limits in force. Setting them makes them the node's own (config) limits that control.json's live limits are laid over.</summary>
+    public StorageLimits Limits { get => limits; set { lock (gate) { limits = value; baseLimits = null; } } }
+    StorageLimits? baseLimits; StorageLimitsControl? ctlAll, ctlNode; string? ctlLine;
+    /// <summary>0.13.155: lays control.json's live limits (global, then this node's) over the node's own limits; null for both goes back to the node's own. Steps already running keep the step limit they started with.</summary>
+    public void ApplyControl(StorageLimitsControl? all, StorageLimitsControl? node) { lock (gate) { baseLimits ??= limits.Clone(); ctlAll = all; ctlNode = node; Rebuild(); } }
+    /// <summary>The node's lanes (the per-minute cap is per lane); a node-wide cap from control.json is split over them again.</summary>
+    public void SetLanes(int lanes) { lock (gate) { limits.Lanes = lanes; if (baseLimits != null) { baseLimits.Lanes = lanes; Rebuild(); } } }
+    void Rebuild()
+    {
+        var l = baseLimits!.Clone(); l.Lanes = limits.Lanes; l.With(ctlAll).With(ctlNode);
+        limits = l;
+        var steps = ((IEnumerable<string>?)ctlAll?.Steps?.Keys ?? []).Concat((IEnumerable<string>?)ctlNode?.Steps?.Keys ?? []).Distinct().Order(StringComparer.Ordinal).Select(k => $"{k} {l.StepLimitFor(k)}");
+        var line = ctlAll is null or { Empty: true } && ctlNode is null or { Empty: true } ? null
+            : $"max-per-min {l.MaxPerMin} ({l.MaxPerMinPerLane} a lane x {l.Lanes}), warn {l.WarnPerMin}, max-per-step {l.MaxPerStep}, max-failures-per-min {l.MaxFailuresPerMin}" + (steps.Any() ? ", steps " + string.Join(", ", steps) : "");
+        if (line == ctlLine) return;
+        Log.Info(line == null ? $"storage: limits from the node's config again (max-per-min {l.MaxPerMin})" : $"storage: limits from control.json: {line}");
+        ctlLine = line;
+    }
     /// <summary>--storage-max N of a write-free command: the whole command may make at most N store ops (0 = no limit).</summary>
     public int CliMax { get; set; }
     readonly Func<DateTimeOffset> now;

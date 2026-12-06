@@ -1,3 +1,12 @@
+## 0.13.155
+
+Store-op limits can be changed while nodes run, in control.json (owner, 2026-12-05: "I thought we were able to set these caps in config rather than having to restart the nodes every time").
+- **Before.** A node read its limits (config `StorageBreaker`, `storage.*`) once, at start. On the T4s that config is written when the container boots, so raising the actors step cap from 135 to 600 on 2026-12-05 took a new revision of every T4 and interrupted the uploads in flight.
+- **Now.** `index/jobs/control.json` may carry `"storageLimits": { "maxPerMin", "maxPerMinPerLane", "warnPerMin", "maxPerStep", "maxFailuresPerMin", "steps": { "<stage>": n } }` for every node, and `nodes.<node>.storageLimits` for one node, where `<node>` is the node id, the node name, or a `prefix*` such as `ddindex-t4-*` (exact id, then exact name, then the longest prefix). A set field replaces the node's config value; the node's entry wins over the global one per field; an unset field keeps the config value. A node-wide `maxPerMin` is split over the node's lanes. A cap set without `warnPerMin` puts the warning back at 75% of the cap.
+- **Set it with** `indexnode control storage-limit <max-per-min|max-per-min-per-lane|warn-per-min|max-per-step|max-failures-per-min|step.<stage>> <n>|off [--node <id|name|prefix*>]`. It writes control.json and announces the change on the queues, so running nodes apply it at their next queue read; `off` removes the field (the node's config again). Each node logs the limits it now uses (`storage: limits from control.json: ...`).
+- **Who applies it:** processing nodes (`run`) and the download service (`serve --download-service`, by its node name). A step already running keeps the step limit it started with.
+- **Older binaries:** nodes before 0.13.155 ignore the field. An older binary's `indexnode control ...` command rewrites control.json without it, so set control from 0.13.155 or newer.
+
 ## 0.13.154
 
 A download that keeps failing is counted, waits longer each time, and is failed for good at the tenth try (owner, 2026-12-05).

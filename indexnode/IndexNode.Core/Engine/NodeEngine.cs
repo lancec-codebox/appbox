@@ -398,6 +398,7 @@ public sealed partial class NodeEngine
     private void OnControlChanged()
     {
         o.Limits?.Apply(Control.Current);
+        { var (all, mine) = Control.Current.StorageFor(o.NodeId, o.Name); o.Meter.ApplyControl(all, mine); }   // 0.13.155: live store-op limits from control.json
         foreach (var r in running.Keys)
             if (Control.Effective(r.Info.Stage) == Level.Stop) { r.StopRequested = true; r.Cts.Cancel(); }
         if (Control.Current.Mode + "" != lastControl) { lastControl = Control.Current.Mode + ""; _ = WriteRegistryAsync(); }   // a control / stage-set change is written at once
@@ -418,7 +419,7 @@ public sealed partial class NodeEngine
         var loops = new[] { RegistryLoop(loopsCts.Token), IdleLoop(runCts, loopsCts.Token) };
         try
         {
-            runStop = runCts; var rt = runCts.Token; o.Meter.Limits.Lanes = Math.Max(1, o.Workers);   // 0.13.30: the per-minute cap is per lane
+            runStop = runCts; var rt = runCts.Token; o.Meter.SetLanes(Math.Max(1, o.Workers));   // 0.13.30: the per-minute cap is per lane
             queue = o.Queue ?? new JobQueue(store, paths, o.NodeId, o.Now, o.DownloaderOnly);
             await queue.LoadAsync(rt);
             await EnsureSearchIndexAsync(rt);

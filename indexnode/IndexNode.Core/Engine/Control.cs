@@ -90,6 +90,33 @@ public sealed class ControlWatcher(IStore store, Paths paths)
         return cur;
     }
 
+    /// <summary>0.13.155: indexnode control storage-limit &lt;key&gt; &lt;n&gt;|off [--node NAME]: one live store-op limit, for every node or for one (a node id, a node name or "prefix*").
+    /// Keys: max-per-min, max-per-min-per-lane, warn-per-min, max-per-step, max-failures-per-min, step.&lt;stage&gt;. Running nodes apply it when the queue announces the change; off removes it (the node's config again).</summary>
+    public static async Task<ControlFile> SetStorageLimitAsync(IStore store, Paths paths, string key, string value, string? node, string changedBy, CancellationToken ct)
+    {
+        int? n = value.Equals("off", StringComparison.OrdinalIgnoreCase) ? null : int.TryParse(value, out var x) && x > 0 ? x : throw new ArgumentException("a storage limit must be a positive number or off");
+        var cur = ControlFile.Parse((await store.GetAsync(paths.Control, ct))?.Data);
+        StorageLimitsControl c;
+        if (node == null) c = cur.StorageLimits ??= new();
+        else { cur.Nodes ??= new(); if (!cur.Nodes.TryGetValue(node, out var nl) || nl == null) cur.Nodes[node] = nl = new NodeLimits(); c = nl.StorageLimits ??= new(); }
+        switch (key.ToLowerInvariant())
+        {
+            case "max-per-min": c.MaxPerMin = n; break;
+            case "max-per-min-per-lane": c.MaxPerMinPerLane = n; break;
+            case "warn-per-min": c.WarnPerMin = n; break;
+            case "max-per-step": c.MaxPerStep = n; break;
+            case "max-failures-per-min": c.MaxFailuresPerMin = n; break;
+            case var k when k.StartsWith("step.", StringComparison.Ordinal) && k.Length > 5:
+                if (n is int v) (c.Steps ??= new(StringComparer.Ordinal))[k[5..]] = v; else { c.Steps?.Remove(k[5..]); if (c.Steps is { Count: 0 }) c.Steps = null; }
+                break;
+            default: throw new ArgumentException("storage-limit keys: max-per-min, max-per-min-per-lane, warn-per-min, max-per-step, max-failures-per-min, step.<stage>");
+        }
+        if (c.Empty) { if (node == null) cur.StorageLimits = null; else { var nl = cur.Nodes![node]; nl.StorageLimits = null; if (nl.Budget == null && nl.SampleBudget == null && nl.Schedule == null && nl.Window == null) cur.Nodes.Remove(node); if (cur.Nodes.Count == 0) cur.Nodes = null; } }
+        cur.V = 1; cur.ChangedAt = Protocol.NowUtc(); cur.ChangedBy = changedBy;
+        await store.PutAsync(paths.Control, cur.ToBytes(), null, null, false, ct); await AnnounceAsync(store, paths, changedBy, ct);
+        return cur;
+    }
+
     /// <summary>indexnode control region &lt;name&gt;|off: the store's region for the region rule (off removes it). Everything else in the file stays.</summary>
     public static async Task<ControlFile> SetRegionAsync(IStore store, Paths paths, string value, string changedBy, CancellationToken ct)
     {

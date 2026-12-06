@@ -16,6 +16,7 @@ public static class DownloadServiceHost
         svc.IndexBuiltAt = server.IndexBuiltAtAsync;
         // 0.13.60: the service follows the control file itself (read at start, then only when a "ctl" line on the work queue announces a change)
         var control = new ControlWatcher(store, paths);
+        control.Changed += () => { var (all, mine) = control.Current.StorageFor(null, node); StoreMeter.Current.ApplyControl(all, mine); };   // 0.13.155: live store-op limits from control.json
         try { await control.RefreshAsync(ct, force: true); } catch (Exception e) when (e is not OperationCanceledException) { Log.Info("download service: control not read at start (" + Redact.Sas(e.Message) + "); handing out as if downloads were on"); }
         svc.StageOn = st => control.Effective(st) == Level.Run;   // 0.13.55: a download is checked again when the index was built after its check
         server.Downloads = svc;
