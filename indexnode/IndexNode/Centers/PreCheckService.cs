@@ -73,6 +73,9 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
     public SearchCapture? Capture { get; set; }
     /// <summary>0.13.69: the local copy of the frame codes log and the view of the loaded version (route=frames).</summary>
     public FrameCodesCache Codes { get; init; } = new(Path.Combine(NodeConfig.ConfigDir(), "frame-codes"));
+    /// <summary>0.13.159: GET /v1/export/search/state|codes|vectors (the Cloudflare search copy pulls what is new through here; serve token only).</summary>
+    public SearchExport Export => export ??= new SearchExport(async ct => index.Loaded ?? await IndexAsync(ct), Codes, store, paths);
+    SearchExport? export;
     bool SearchTokenOk(HttpContext c) => !string.IsNullOrEmpty(SearchToken) && c.Request.Headers.Authorization.ToString() is { } auth && auth.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)
         && System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(System.Text.Encoding.UTF8.GetBytes(auth[7..].Trim()), System.Text.Encoding.UTF8.GetBytes(SearchToken));
     public Tools? Tools { get; init; }
@@ -161,7 +164,7 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
             ["ready"] = Ready, ["readyAfterSeconds"] = ReadyAfterSeconds == null ? null : Math.Round(ReadyAfterSeconds.Value, 1),
             ["ok"] = true, ["name"] = "indexnode", ["version"] = version, ["pid"] = Environment.ProcessId, ["indexVersion"] = indexVersion < 0 ? null : indexVersion, ["models"] = new JsonArray(analyzer.Loaded.Select(m => (JsonNode?)m).ToArray()),
             ["uptimeSeconds"] = Math.Round((DateTimeOffset.UtcNow - started).TotalSeconds, 1), ["threads"] = threads, ["requests"] = Interlocked.Read(ref requests), ["searches"] = Interlocked.Read(ref searches), ["failures"] = Interlocked.Read(ref failures),
-            ["framesCache"] = FramesCache.Current?.Stats(), ["captures"] = Capture?.Counters(),
+            ["framesCache"] = FramesCache.Current?.Stats(), ["captures"] = Capture?.Counters(), ["export"] = export?.Counters(),
             ["workingSetMB"] = Process.GetCurrentProcess().WorkingSet64 / (1024 * 1024),
             ["blockCache"] = new JsonObject { ["entries"] = b.Entries, ["mb"] = b.Bytes / (1024 * 1024), ["maxMb"] = b.MaxBytes / (1024 * 1024), ["hits"] = b.Hits, ["misses"] = b.Misses },
         };
@@ -506,6 +509,7 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
             catch (Exception e) { Interlocked.Increment(ref failures); Log.Info("serve: search failed: " + Redact.Sas(e.ToString())); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 500); }
         });
         Look?.Map(app, c => { Interlocked.Increment(ref requests); return TokenOk(c) || SearchTokenOk(c); }, TokenOk);   // 0.13.63: the verdict route writes: the serve token only, never the search token
+        Export.Map(app, c => { Interlocked.Increment(ref requests); return TokenOk(c); });   // 0.13.159: the search export: the serve token only, never the search token
         return app;
     }
 }

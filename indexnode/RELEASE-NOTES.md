@@ -1,3 +1,10 @@
+## 0.13.159
+- Search export for the Cloudflare search copy (owner 2026-12-06: Cloudflare pulls what is new through the check server, on demand; no storage SAS at Cloudflare). Three GET routes of `serve`, the serve token only (the search token is 401), read-only:
+  - `GET /v1/export/search/state`: the loaded version: `version`, `meanVersion`, `logs` [{seg, length, parts}] (length covered by the version), `live` [{id, seg, offsets, frames, sha, etag, size}], `catalog` [{id, drama, title, channel, canonical, groupOffset, duration, language}]; gzip when accepted.
+  - `GET /v1/export/search/codes?seg=N&from=OFFSET&max=BYTES`: raw codes log bytes from a part start, whole parts only, at most max (default 32 MiB, cap 64 MiB), never past the version's length; `X-Log-Length`, `X-Next-Offset`; 400 for an offset that is no part start (or a max smaller than that part). From the local copy of the log.
+  - `GET /v1/export/search/vectors/{id}`: the frames file as stored, through the frames reader / cache; one Range (206, 416 when unsatisfiable); `X-Sha`, `ETag`; 404 for an id not in the version.
+- `/v1/health` `export`: {requests, bytes}; one log line per export call (route, status, bytes, ms).
+
 ## 0.13.158
 
 Fleet control: run, drain and abort the T4 processing nodes from the phone and the CLI, through the check server, with a log (owner, 2026-12-06: "Starting the processing nodes should be something I can do from the mobile app ... run and drain, and maybe an ellipsis menu for an actual abort"; "in such a way that there's logging").

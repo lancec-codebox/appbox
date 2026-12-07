@@ -423,6 +423,13 @@ public sealed class FrameCodesCache(string root)
         finally { gate.Release(); }
     }
 
+    /// <summary>0.13.159 (the search export): the path of the local copy of segment <paramref name="seg"/> now (read-only use; call after <see cref="ViewAsync"/> made it current).</summary>
+    public async Task<string> LocalCopyAsync(int mv, int seg, CancellationToken ct)
+    {
+        await gate.WaitAsync(ct);
+        try { return LocalFile(mv, seg); } finally { gate.Release(); }
+    }
+
     /// <summary>The view over the mapped local copies: the part headers are read, the columns are pointed at.</summary>
     unsafe (FrameCodesView View, bool Dropped) Build(SearchData idx, (int Segment, long[] Offsets)?[] ptrs, int mv)
     {
