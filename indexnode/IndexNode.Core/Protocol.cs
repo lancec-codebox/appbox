@@ -8,7 +8,6 @@ namespace IndexNode;
 
 public static partial class Protocol
 {
-    public const string ApiVersion = "2021-12-02";
     /// <summary>Name of the speech model whose output the ASR step stores under asr/ (the cache key of the process zips).</summary>
     public const string AsrModelName = "sensevoice";
     /// <summary>The processing steps, each its own job stage (jobs/&lt;step&gt;/&lt;id&gt;.json).</summary>
@@ -555,21 +554,6 @@ public sealed class NodeLimits
     public string? Window { get; set; }
     /// <summary>0.13.155: this node's live store-op limits (see <see cref="ControlFile.StorageLimits"/>); they win over the global ones per field.</summary>
     public StorageLimitsControl? StorageLimits { get; set; }
-}
-
-/// <summary>0.13.155: store-op limits set in control.json (index/control.json "storageLimits", or per node). Every field is optional; a set field replaces the node's config value while the node runs.</summary>
-public sealed class StorageLimitsControl
-{
-    /// <summary>The node-wide per-minute cap (split evenly over its lanes).</summary>
-    public int? MaxPerMin { get; set; }
-    public int? MaxPerMinPerLane { get; set; }
-    /// <summary>When the cap is set here and this is not, the warning goes back to 75% of the cap.</summary>
-    public int? WarnPerMin { get; set; }
-    public int? MaxPerStep { get; set; }
-    public int? MaxFailuresPerMin { get; set; }
-    /// <summary>Per-stage step limits, e.g. { "actors": 600 } (as config storage.step.&lt;stage&gt;).</summary>
-    public Dictionary<string, int>? Steps { get; set; }
-    [System.Text.Json.Serialization.JsonIgnore] public bool Empty => MaxPerMin == null && MaxPerMinPerLane == null && WarnPerMin == null && MaxPerStep == null && MaxFailuresPerMin == null && (Steps == null || Steps.Count == 0);
 }
 
 public sealed class RunningJob

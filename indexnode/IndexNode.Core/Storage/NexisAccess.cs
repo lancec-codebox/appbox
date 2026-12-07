@@ -135,7 +135,7 @@ public static class NexisAccess
 /// <summary>The real blob: Azure Blob REST through the SAS in the store's URL.</summary>
 public sealed class RestGhostBlob(RestStore store, string name) : IGhostBlob
 {
-    private readonly BlockBlobClient client = new(store.BlobUri(name));
+    private readonly BlockBlobClient client = new(store.BlobUri(name), store.SdkOptions);
     public string Name => name;
 
     public async Task<GhostState?> ReadAsync(CancellationToken ct)

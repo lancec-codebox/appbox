@@ -2,7 +2,6 @@
 
 namespace IndexNode;
 
-public sealed class PermanentFailure(string message) : Exception(message);
 public sealed class BotBlocked(string message) : Exception(message);
 
 public sealed class JobContext

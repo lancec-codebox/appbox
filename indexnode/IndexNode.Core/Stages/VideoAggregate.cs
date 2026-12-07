@@ -11,7 +11,7 @@ namespace IndexNode;
 /// A crash leaves at most an uncommitted block that the next writer's commit takes. Readers never commit, lease or snapshot: Get Block List (the sizes are the offsets), then a GET If-Match on its ETag (whole blob for bulk, a range for one upload); a 412 repeats.
 /// The blob is never cached locally. 50,000 committed blocks is the limit (warning from 40,000); sharding by id prefix is not built.
 /// </summary>
-public static class VideoAggregate
+public static partial class VideoAggregate
 {
     public const int IdLen = 32, RevDigits = 10, WarnBlocks = 40000, MaxBlocks = 50000, Attempts = 60;
     public static string Name(Paths p) => p.Prefix + "data/videos.agg";
@@ -233,8 +233,6 @@ public static class VideoAggregate
         catch (NotSupportedException) { unsupported.AddOrUpdate(Identity(store), new object()); return null; }
     }
 
-    /// <summary>True for the aggregate blob. Nexis never ghosts it (it is not cached locally and no reader may hydrate it): RestStore's ghost paths leave it alone.</summary>
-    public static bool IsAggregate(string name) => name.EndsWith("data/videos.agg", StringComparison.Ordinal);
     public static string ETagOf(long rev) => "\"agg:" + rev + "\"";
 
     /// <summary>A bulk job's view of the aggregate: the revs of every upload from ONE Get Block List (no GET), and the whole documents from ONE GET the first time a job really needs one. Null from <see cref="OpenViewAsync"/> when the store has no aggregate yet.</summary>

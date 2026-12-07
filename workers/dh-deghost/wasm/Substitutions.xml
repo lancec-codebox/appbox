@@ -1,0 +1,9 @@
+<!-- Compile-time stub (ILC substitution): Azure.Core's HttpClientTransport static constructor builds HttpClientTransport.Shared on a SocketsHttpHandler,
+     which throws on WASI (ClientOptions' own static constructor reaches it). Every client here gets its transport (JsTransport) explicitly, so Shared stays null. -->
+<linker>
+  <assembly fullname="Azure.Core">
+    <type fullname="Azure.Core.Pipeline.HttpClientTransport">
+      <method signature="System.Void .cctor()" body="stub" />
+    </type>
+  </assembly>
+</linker>

@@ -58,6 +58,34 @@ public class GetFirstReadTests
     static string Tmp() => Path.Combine(Path.GetTempPath(), "gf-" + Guid.NewGuid().ToString("N")[..8]);
 
     [Fact]
+    public async Task ReadyAsync_touches_with_the_server_Date_every_call_and_reads_no_bytes()
+    {
+        var rig = new Rig(state: "ghost");
+        var r = await rig.Store.ReadyAsync(Name, default);
+        Assert.Null(r!.Snapshot); Assert.Equal(3000, r.Size); Assert.NotNull(r.ETag); Assert.Equal(1, rig.Blob.Commits);
+        Assert.Equal(Rig.ServerNow.UtcDateTime.ToString("o"), rig.Blob.Tags["ghostd_last_access"]);
+        Assert.Equal(["GET tags", "PUT tags", "HEAD"], rig.Requests);
+        rig.Requests.Clear(); await rig.Store.ReadyAsync(Name, default);
+        Assert.Equal(["GET tags", "PUT tags", "HEAD"], rig.Requests);   // no memo: each ready touches
+    }
+
+    [Fact]
+    public async Task ReadyAsync_on_a_transitioning_blob_names_the_snapshot_and_writes_no_content()
+    {
+        var rig = new Rig(state: "transitioning"); var etag = rig.Blob.ETagN;
+        var r = await rig.Store.ReadyAsync(Name, default);
+        Assert.False(string.IsNullOrEmpty(r!.Snapshot)); Assert.Equal(3000, r.Size); Assert.Equal(0, rig.Blob.Commits); Assert.Equal(etag, rig.Blob.ETagN);
+        Assert.Equal(["GET tags", "PUT tags", "HEAD snapshot"], rig.Requests);
+    }
+
+    [Fact]
+    public async Task ReadyAsync_on_a_transitioning_blob_without_a_snapshot_is_a_retryable_503()
+    {
+        var rig = new Rig(state: "transitioning"); rig.Blob.Tags.Remove("ghostd_snapshot");
+        var e = await Assert.ThrowsAsync<StorageException>(() => rig.Store.ReadyAsync(Name, default));
+        Assert.Equal(503, e.Status);
+    }
+    [Fact]
     public async Task An_active_read_is_tags_touch_GET_three_ops_and_a_repeat_within_5_minutes_is_the_GET_alone()
     {
         var rig = new Rig(); var p = Tmp();

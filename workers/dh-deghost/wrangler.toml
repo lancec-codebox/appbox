@@ -1,0 +1,9 @@
+name = "deghost-wasm"
+main = "src/worker.mjs"
+compatibility_date = "2026-11-01"
+# Prototype only: never deployed by the spike. A deploy needs the SAS_URL secret (owner's decision).
+
+[[rules]]
+type = "CompiledWasm"
+globs = ["**/*.wasm"]
+fallthrough = false

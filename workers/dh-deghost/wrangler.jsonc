@@ -1,0 +1,15 @@
+{
+  // dh-deghost: no route, no workers.dev URL. Callers use a service binding: "services": [{ "binding": "DEGHOST", "service": "dh-deghost", "entrypoint": "Deghost" }].
+  "name": "dh-deghost",
+  "main": "src/worker.mjs",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": { "enabled": true },
+  "vars": {
+    "PREFIXES": "index/",
+    "MAX_RANGE_BYTES": "4194304",
+    "READY_MEMO_SECONDS": "60"
+  }
+  // Secrets (never in git): SAS_URL (container SAS, read + write + tag, the owner's), ADMIN_KEY (the test-only HTTP route).
+}

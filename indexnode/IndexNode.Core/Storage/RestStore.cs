@@ -77,6 +77,8 @@ public sealed class RestStore : IStore
 
     /// <summary>How a blob is inspected and hydrated (the real one talks Azure Blob REST; tests set a fake).</summary>
     public Func<string, IGhostBlob>? GhostBlobFor { get; set; }
+    /// <summary>Options (the HTTP transport) of the Azure SDK client the real ghost blob uses for Nexis's hydrate; null = the SDK's default. The WebAssembly build (workers/deghost-wasm) routes it to the host's fetch.</summary>
+    public Azure.Storage.Blobs.BlobClientOptions? SdkOptions { get; set; }
 
     /// <summary>
     /// Nexis ghosts every big blob after 20 minutes (0 bytes committed, tag ghostd_state=ghost, the data in uncommitted blocks). A read that comes back with 0 bytes looks at the blob: a ghost is hydrated (its blocks
@@ -141,6 +143,24 @@ public sealed class RestStore : IStore
     }
 
     public Task PrepareReadAsync(string name, CancellationToken ct) => VideoAggregate.IsAggregate(name) ? Task.CompletedTask : NexisAccess.PrepareAsync(this, name, ct);   // no nexis touch/hydrate for videos.agg
+
+    /// <summary>Where a ready blob can be read: its base blob (Snapshot null) or Nexis's snapshot of it mid-transition, with the content's length and the ETag of that place.</summary>
+    public sealed record ReadyBlob(string? Snapshot, long Size, string? ETag);
+
+    /// <summary>
+    /// The un-ghost for a reader outside this process (the dh-deghost Worker): the touch with the storage SERVER's Date (TouchForReadAsync, never the caller's clock; the memo is dropped so every call touches),
+    /// the blob made readable (ghost: hydrated by Nexis's own commit; transitioning: its snapshot, the base blob untouched), then where to read it. No bytes are read. Null when the blob does not exist.
+    /// A blob that stays transitioning (no snapshot) or pending, or whose touch keeps losing, throws StorageException 503: retry later.
+    /// </summary>
+    public async Task<ReadyBlob?> ReadyAsync(string name, CancellationToken ct)
+    {
+        touched.TryRemove(name, out _);
+        if (!await TouchForReadAsync(name, ct)) return null;
+        using var r = await SendReadAsync(name, () => Req(HttpMethod.Head, ReadUri(name)), ct);   // SendReadAsync falls back to the base blob when the snapshot is gone
+        if (r.StatusCode == HttpStatusCode.NotFound) return null;
+        if (!r.IsSuccessStatusCode) throw await Fail(r, "Get Blob Properties");
+        return new ReadyBlob(ReadSnapshots.TryGetValue(name, out var s) ? s : null, r.Content.Headers.ContentLength ?? 0, r.Headers.ETag?.Tag);
+    }
 
     private Uri ReadUri(string name) => BlobUri(name, ReadSnapshots.TryGetValue(name, out var snap) ? "snapshot=" + Uri.EscapeDataString(snap) : null);
 

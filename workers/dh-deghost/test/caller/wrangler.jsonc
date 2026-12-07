@@ -1,0 +1,7 @@
+{
+  // Test only (Azurite): a caller Worker that reaches dh-deghost over the service binding, as the site will.
+  "name": "dh-deghost-testcaller",
+  "main": "caller.mjs",
+  "compatibility_date": "2026-11-01",
+  "services": [{ "binding": "DEGHOST", "service": "dh-deghost", "entrypoint": "Deghost" }]
+}

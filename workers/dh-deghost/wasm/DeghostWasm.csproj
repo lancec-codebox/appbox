@@ -1,0 +1,46 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- IndexNode's own ghost-read code compiled to wasm32 (NativeAOT-LLVM), driven by the Worker's JS (see REPORT.md). -->
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <NativeLib>Shared</NativeLib>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>IndexNode</RootNamespace>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <RuntimeIdentifier>wasi-wasm</RuntimeIdentifier>
+    <UseAppHost>false</UseAppHost>
+    <SelfContained>true</SelfContained>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <MSBuildEnableWorkloadResolver>false</MSBuildEnableWorkloadResolver>
+    <IlcOptimizationPreference>Size</IlcOptimizationPreference>
+    <UseSystemResourceKeys>true</UseSystemResourceKeys>
+    <EventSourceSupport>false</EventSourceSupport>
+    <NoWarn>$(NoWarn);IL2026;IL2104;IL3050;IL3053;NU1504</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="BytecodeAlliance.Componentize.DotNet.Wasm.SDK" Version="0.8.0-preview00011" />
+    <PackageReference Include="runtime.linux-x64.Microsoft.DotNet.ILCompiler.LLVM" Version="10.0.0-rc.1.26306.1" />
+    <PackageReference Include="Microsoft.NET.ILLink.Tasks" Version="10.0.4" />
+    <PackageReference Include="Azure.Storage.Blobs" Version="12.24.0" />
+  </ItemGroup>
+  <ItemGroup>
+    <IlcArg Include="--substitution:$(MSBuildThisFileDirectory)Substitutions.xml" />
+  </ItemGroup>
+  <!-- The IndexNode files, compiled in unchanged (linked, not copied). -->
+  <ItemGroup>
+    <Compile Include="../../../indexnode/IndexNode.Core/Storage/RestStore.cs" Link="IndexNode/Storage/RestStore.cs" />
+    <Compile Include="../../../indexnode/IndexNode.Core/Storage/NexisAccess.cs" Link="IndexNode/Storage/NexisAccess.cs" />
+    <Compile Include="../../../indexnode/IndexNode.Core/Storage/NexisGhost.cs" Link="IndexNode/Storage/NexisGhost.cs" />
+    <Compile Include="../../../indexnode/IndexNode.Core/Storage/IStore.cs" Link="IndexNode/Storage/IStore.cs" />
+    <Compile Include="../../../indexnode/IndexNode.Core/Storage/StoreMeter.cs" Link="IndexNode/Storage/StoreMeter.cs" />
+    <Compile Include="../../../indexnode/IndexNode.Core/Storage/StorageLimitsControl.cs" Link="IndexNode/Storage/StorageLimitsControl.cs" />
+    <Compile Include="../../../indexnode/IndexNode.Core/Engine/OpCounter.cs" Link="IndexNode/Engine/OpCounter.cs" />
+    <Compile Include="../../../indexnode/IndexNode.Core/Engine/Traffic.cs" Link="IndexNode/Engine/Traffic.cs" />
+    <Compile Include="../../../indexnode/IndexNode.Core/Engine/PermanentFailure.cs" Link="IndexNode/Engine/PermanentFailure.cs" />
+    <Compile Include="../../../indexnode/IndexNode.Core/Redact.cs" Link="IndexNode/Redact.cs" />
+    <Compile Include="../../../indexnode/IndexNode.Core/ProtocolApiVersion.cs" Link="IndexNode/ProtocolApiVersion.cs" />
+    <Compile Include="../../../indexnode/IndexNode.Core/Stages/VideoAggregate.Name.cs" Link="IndexNode/Stages/VideoAggregate.Name.cs" />
+  </ItemGroup>
+</Project>

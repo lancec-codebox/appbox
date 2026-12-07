@@ -1,0 +1,169 @@
+{
+ "failed": 0,
+ "results": [
+  {
+   "title": "1 active: whole read (under the cap), touched with the server time",
+   "ok": true,
+   "ms": 540,
+   "bytes": 3158073,
+   "lastAccess": "2026-12-07T06:27:36.0000000Z"
+  },
+  {
+   "title": "2 active: range 1000-200999",
+   "ok": true,
+   "ms": 456,
+   "bytes": 200000
+  },
+  {
+   "title": "3 ghost: ready hydrates (prefix blocks only), then whole read",
+   "ok": true,
+   "ms": 539,
+   "ready": {
+    "ok": true,
+    "where": "base",
+    "snapshot": null,
+    "size": 3158073,
+    "etag": "\"0x1E2B18DDAA8D290\"",
+    "ms": 34
+   },
+   "after": {
+    "length": 3158073,
+    "state": "active",
+    "uncommitted": 0
+   }
+  },
+  {
+   "title": "4 ghost: a range read hydrates too",
+   "ok": true,
+   "ms": 485,
+   "after": {
+    "length": 3158073,
+    "state": "active",
+    "uncommitted": 0
+   }
+  },
+  {
+   "title": "5 transitioning: read from the snapshot, base blob not written",
+   "ok": true,
+   "ms": 479,
+   "where": "snapshot",
+   "after": {
+    "length": 0,
+    "state": "transitioning",
+    "lastAccess": "2026-12-07T06:27:38.0000000Z",
+    "uncommitted": 0
+   }
+  },
+  {
+   "title": "6 race: two reads of one ghost at once",
+   "ok": true,
+   "ms": 546,
+   "after": {
+    "length": 3158073,
+    "state": "active",
+    "uncommitted": 0
+   }
+  },
+  {
+   "title": "7 untagged blob: read as it is",
+   "ok": true,
+   "ms": 174
+  },
+  {
+   "title": "8 missing blob: 404",
+   "ok": true,
+   "ms": 11
+  },
+  {
+   "title": "9 refusals: range over the cap, a whole read of a big blob, a name outside the prefixes, a bad name",
+   "ok": true,
+   "ms": 71,
+   "codes": [
+    "RangeTooBig",
+    "WholeRead",
+    "Prefix",
+    "BadName"
+   ]
+  },
+  {
+   "title": "10 transitioning with no snapshot: a clear retryable error",
+   "ok": true,
+   "ms": 33,
+   "ready": {
+    "ok": false,
+    "status": 503,
+    "error": "the blob is being ghosted or hydrated; retry in a few seconds",
+    "code": "Transitioning",
+    "retryable": true
+   }
+  },
+  {
+   "title": "11 frames: the right JPEG bytes for 3 times from a ghosted frames.zip",
+   "ok": true,
+   "ms": 63,
+   "out": [
+    {
+     "ask": 42.2,
+     "t": 42,
+     "bytes": 2587
+    },
+    {
+     "ask": 5,
+     "t": 4,
+     "bytes": 2587
+    },
+    {
+     "ask": 655.4,
+     "t": 655,
+     "bytes": 2587
+    }
+   ],
+   "zipSize": 2260893,
+   "after": {
+    "length": 2260893,
+    "state": "active",
+    "uncommitted": 0
+   }
+  },
+  {
+   "title": "12 frames: two concurrent frame reads of one ghost",
+   "ok": true,
+   "ms": 123,
+   "after": {
+    "length": 2260893,
+    "state": "active",
+    "uncommitted": 0
+   }
+  },
+  {
+   "title": "13 /v1/frames shape: at=600 around=2 step=3 (hit flags, neighbours, base64 JPEGs)",
+   "ok": true,
+   "ms": 20,
+   "times": [
+    594,
+    597,
+    600,
+    603,
+    606
+   ]
+  },
+  {
+   "title": "14 /v1/actors/shots shape: units file + cast/faces.json + frames",
+   "ok": true,
+   "ms": 33,
+   "times": [
+    30,
+    125,
+    610
+   ]
+  },
+  {
+   "title": "15 wasm memory does not grow with the blob: ready() of a 3 MB and a 30 MB ghost, then 20 more",
+   "ok": true,
+   "ms": 1046,
+   "startMB": 3.1,
+   "after3MBghostMB": 52.6,
+   "after30MBghostAnd20MoreMB": 52.6
+  }
+ ]
+}
