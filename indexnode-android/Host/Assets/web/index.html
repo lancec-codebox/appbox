@@ -2,7 +2,7 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <!-- The page has its own version: CI publishes it on the rolling release when this number is new, and the app loads the newest page that is newer than the one inside it.
      Raise ui-version with every change to this file; ui-min-host is the oldest app whose bridge this page needs. -->
-<meta name="ui-version" content="0.1.13.1"><meta name="ui-min-host" content="0.1.8">
+<meta name="ui-version" content="0.1.14"><meta name="ui-min-host" content="0.1.8">
 <title>IndexNode</title>
 <style>
  :root{--bg:#f4f5f7;--card:#fff;--ink:#16181d;--mute:#5d6470;--line:#dfe2e8;--accent:#1f5fbf;--accent-ink:#fff;--ok:#1a7f43;--bad:#b3261e;--warn:#9a5b00;--chip:#e7eaf0;--log-bg:#11141a;--log-ink:#d5d9e0}
@@ -148,7 +148,8 @@
   <div id="ndsum" style="color:var(--mute)">Open this tab to load the fleet.</div>
   <div class="seg" style="margin-top:8px"><button class="b" id="ndall">Select all</button><button class="b" id="ndnone">None</button><button class="b" id="ndload">Refresh</button></div>
   <div class="msg" id="ndmsg"></div></div>
-  <div id="ndlist"></div></div>
+  <div id="ndlist"></div>
+  <div class="pad" style="border-top:1px solid var(--line);padding-top:8px"><div style="display:flex;gap:8px;align-items:center"><span style="flex:1">Start downloaders<small id="ndstarth" style="display:block;color:var(--mute)">New GitHub runs with the settings below</small></span><input type="number" id="ndcount" min="1" max="64" value="4" style="width:4.5em;text-align:right"><button class="b p" id="ndstart">Start</button></div></div></div>
  <div class="card"><h2>Fleet settings</h2>
   <label class="f"><span>Version<small>latest or x.y.z; nodes pull it when they start (upgrade = Drain, then Run)</small></span><input type="text" id="ndver" style="width:7.5em;text-align:right" autocapitalize="off" spellcheck="false"></label>
   <label class="f"><span>Downloaders per runner</span><input type="number" id="ndper" min="1" max="8"></label>
@@ -545,7 +546,8 @@ function ndDraw(){const rows=(ND&&ND.nodes)||[];for(const k of [...NDSEL])if(!ro
  ndBar();}
 function ago(t){const s=(Date.now()-Date.parse(t))/1000;return s<90?Math.max(0,Math.round(s))+' s ago':s<5400?Math.round(s/60)+' min ago':Math.round(s/3600)+' h ago';}
 function ndBar(){const n=NDSEL.size;$('ndsel').textContent=n?n+' selected':'Nothing selected';for(const id of ['ndrun','nddrain','ndabort'])$(id).disabled=!n;}
-function ndSettings(){const s=ND&&ND.settings;if(!s)return;$('ndver').value=s.version||'latest';$('ndper').value=s.downloadersPerRunner||4;$('ndlist1').checked=s.listing!=='off';$('ndallow').value=s.listAllowance||0;$('nddry').checked=!!s.dry;}
+function ndSettings(){const s=ND&&ND.settings;if(!s)return;
+ {const per=s.downloadersPerRunner||4,n=Math.max(1,+$('ndcount').value||per);$('ndstarth').textContent=(ND.github||s.dry?'':'No GitHub token configured · ')+Math.ceil(n/per)+' runner'+(Math.ceil(n/per)>1?'s':'')+' of up to '+per+', listing '+(s.listing==='off'?'off':'on (allowance '+(s.listAllowance||0)+')')+', '+(s.version||'latest')+(s.dry?' · dry':'');}$('ndver').value=s.version||'latest';$('ndper').value=s.downloadersPerRunner||4;$('ndlist1').checked=s.listing!=='off';$('ndallow').value=s.listAllowance||0;$('nddry').checked=!!s.dry;}
 $('ndlist').addEventListener('change',e=>{const c=e.target.closest('[data-nd]');if(!c)return;c.checked?NDSEL.add(c.dataset.nd):NDSEL.delete(c.dataset.nd);ndBar();});
 $('ndlist').addEventListener('click',e=>{const g=e.target.closest('[data-ndg]');if(g){const rs=(ND.nodes||[]).filter(r=>r.kind===g.dataset.ndg&&r.controllable);const all=rs.every(r=>NDSEL.has(r.name));for(const r of rs)all?NDSEL.delete(r.name):NDSEL.add(r.name);ndDraw();return;}
  const m=e.target.closest('[data-ndm]');if(m)ndConfirm([m.dataset.ndm]);});
@@ -557,6 +559,12 @@ async function ndAct(nodes,action){$('ndmsg').className='msg';$('ndmsg').textCon
   const done=(r.results||[]).map(x=>x.node+': '+x.message).join(' · ');await ndLoad();$('ndmsg').className='msg '+(bad.length?'bad':'ok');$('ndmsg').textContent=done;if(bad.length){$('ndmsg').className='msg bad';$('ndmsg').textContent=bad.map(x=>x.node+': '+x.message).join(' · ');}}
  catch(e){$('ndmsg').className='msg bad';$('ndmsg').textContent=ndErr(e);}}
 $('ndrun').onclick=()=>ndAct([...NDSEL],'run');
+// 0.1.14 (IndexNode 0.13.160): start N new downloaders: POST /v1/fleet/downloaders dispatches the workflow (downloadersPerRunner nodes a runner); they show as starting until they report
+$('ndcount').addEventListener('input',ndSettings);
+$('ndstart').onclick=async()=>{const n=Math.max(1,Math.min(64,+$('ndcount').value||0));$('ndmsg').className='msg';$('ndmsg').textContent='Starting '+n+' downloader'+(n>1?'s':'')+'…';
+ try{const r=await api('POST','/v1/fleet/downloaders',{json:{count:n,by:'phone'+(S&&S.nodeName?':'+S.nodeName:'')}});const bad=(r.results||[]).filter(x=>!x.ok);
+  await ndLoad();$('ndmsg').className='msg '+(bad.length?'bad':'ok');$('ndmsg').textContent=(r.results||[]).map(x=>(x.node==='downloaders'?'':x.node+': ')+x.message).join(' · ');}
+ catch(e){$('ndmsg').className='msg bad';$('ndmsg').textContent=ndErr(e);}};
 $('nddrain').onclick=()=>ndAct([...NDSEL],'drain');
 function ndConfirm(nodes){ndAbortFor=nodes;$('ndcft').textContent='Abort '+(nodes.length===1?nodes[0]:nodes.length+' nodes')+'?';$('ndcf').classList.add('on');document.querySelector('main').scrollTop=0;}
 $('ndabort').onclick=()=>ndConfirm([...NDSEL]);

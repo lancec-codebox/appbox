@@ -35,12 +35,20 @@ public static class FleetCommand
             case "run" or "drain" or "abort":
             {
                 var nodes = a.Positional.Skip(1).ToList();
+                if (verb == "run" && a.Get("count") is { } cnt)
+                {   // 0.13.160: fleet run --kind downloader --count N: N new downloaders (workflow runs of downloadersPerRunner nodes each)
+                    if (a.Get("kind") is { } kk && kk != "downloader") throw new ArgumentException("--count starts downloaders: --kind downloader");
+                    var rr = await PostAsync(http, url + "/v1/fleet/downloaders", new JsonObject { ["count"] = int.Parse(cnt), ["by"] = by });
+                    int bad2 = 0;
+                    foreach (var x in rr["results"]!.AsArray()) { bool ok = x!["ok"]!.GetValue<bool>(); if (!ok) bad2++; Console.WriteLine($"{x["node"],-22} {(ok ? "ok    " : "FAILED")} {x["message"]}"); }
+                    return bad2 == 0 ? 0 : 1;
+                }
                 if (a.Has("all"))
                 {
                     var j = await GetAsync(http, url + "/v1/fleet");
                     nodes = Filter(j["nodes"]!.AsArray(), a.Get("kind")).Where(n => n["controllable"]?.GetValue<bool>() == true).Select(n => n["name"]!.GetValue<string>()).ToList();
                 }
-                if (nodes.Count == 0) throw new ArgumentException($"fleet {verb} <nodes...>|--all [--kind processing|downloader]");
+                if (nodes.Count == 0) throw new ArgumentException($"fleet {verb} <nodes...>|--all [--kind processing|downloader]" + (verb == "run" ? " | fleet run --kind downloader --count N" : ""));
                 var body = new JsonObject { ["nodes"] = new JsonArray(nodes.Select(n => (JsonNode?)n).ToArray()), ["action"] = verb, ["by"] = by };
                 var r = await PostAsync(http, url + "/v1/fleet/actions", body);
                 int bad = 0;
@@ -68,7 +76,7 @@ public static class FleetCommand
                 Console.WriteLine((await PostAsync(http, url + "/v1/fleet/settings", body)).ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
                 return 0;
             }
-            default: throw new ArgumentException("fleet list|run|drain|abort <nodes...>|--all [--kind processing|downloader] | log [--days N] | settings [key=value ...]");
+            default: throw new ArgumentException("fleet list|run|drain|abort <nodes...>|--all [--kind processing|downloader] | run --kind downloader --count N | log [--days N] | settings [key=value ...]");
         }
     }
 

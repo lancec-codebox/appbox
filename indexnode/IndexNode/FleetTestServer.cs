@@ -47,6 +47,18 @@ public static class FleetTestServer
                     Running = done ? [] : [new RunningJob { JobId = "fake" + k + "abcdef", Stage = "process", Step = "sscd", StartedAt = Protocol.Utc(t0) }] };
                 await store.PutAsync(paths.NodesDir + rec.NodeId + ".json", rec.ToBytes(), null, null, false, ct);
             }
+            // 0.13.160: downloaders the fleet "dispatched" (dry: nothing was) report 15 s after their start, as a runner's nodes would after setup
+            foreach (var (name, it) in ff.Nodes.Where(kv => kv.Key.StartsWith("dl-", StringComparison.Ordinal) && kv.Value.Want is "run" or "drain"))
+            {
+                var mode = ctl.Nodes?.GetValueOrDefault(name)?.Mode ?? "run"; if (mode == "stop") continue;
+                var t0 = DateTimeOffset.Parse(it.Since ?? Protocol.Utc(now), System.Globalization.CultureInfo.InvariantCulture); if (now - t0 < TimeSpan.FromSeconds(15)) continue;
+                if (!since.TryGetValue(name + mode, out var m0)) since[name + mode] = m0 = now;
+                bool done = mode == "drain" && now - m0 > TimeSpan.FromSeconds(drainSecs);
+                var rec = new NodeInfo { NodeId = name + "-d1e2f3", Name = name, Kind = "linux", Version = Commands.VersionString, Platform = "linux-x64 (fake downloader, test-serve)", Stages = ["sample", "download"],
+                    State = mode == "drain" ? "draining" : "working", Control = mode, LastSeen = Protocol.Utc(now), StartedAt = Protocol.Utc(t0),
+                    Running = done ? [] : [new RunningJob { JobId = "fakedl" + name[^1], Stage = "sample", StartedAt = Protocol.Utc(now) }] };
+                await store.PutAsync(paths.NodesDir + rec.NodeId + ".json", rec.ToBytes(), null, null, false, ct);
+            }
         }
         _ = Task.Run(async () => { while (!ct.IsCancellationRequested) { try { await Beat(); await fleet.TickAsync(ct); } catch (Exception e) when (e is not OperationCanceledException) { Log.Info("test-serve: " + e.Message); } try { await Task.Delay(5000, ct); } catch { } } }, ct);
 

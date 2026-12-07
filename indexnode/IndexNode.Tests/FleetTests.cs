@@ -209,4 +209,144 @@ public class FleetTests
         Assert.Equal("v0-13-158-12061305", t["revisionSuffix"]!.GetValue<string>());
         Assert.Equal("0.13.150", FleetArm.VersionOf(app));   // the original is untouched
     }
+
+    // ---------------------------------------------------------------- 0.13.160: downloaders
+
+    sealed class FakeGitHub(bool configured = true) : IFleetGitHub
+    {
+        public readonly List<string> Calls = new(); public readonly List<IReadOnlyDictionary<string, string>> Inputs = new();
+        public bool Forbid; public long NextId = 9000; public string Status = "in_progress"; public bool ReturnId = true;
+        public bool Configured => configured;
+        void Call(string c) { if (Forbid) throw new InvalidOperationException("dry mode made an outside call: " + c); Calls.Add(c); }
+        public Task<FleetDispatch> DispatchAsync(FleetWorkflow wf, IReadOnlyDictionary<string, string> inputs, CancellationToken ct)
+        { Call("dispatch " + inputs["run"]); Inputs.Add(inputs); long id = NextId++; return Task.FromResult(new FleetDispatch(ReturnId ? id : null, "dispatched")); }
+        public Task<long?> FindRunAsync(FleetWorkflow wf, string runName, CancellationToken ct) { Call("find " + runName); return Task.FromResult<long?>(4242); }
+        public Task<string> RunStatusAsync(string repo, long runId, CancellationToken ct) { Call("status " + runId); return Task.FromResult(Status); }
+        public Task<string> CancelAsync(string repo, long runId, CancellationToken ct) { Call("cancel " + runId); return Task.FromResult("ok"); }
+    }
+
+    static async Task<(FakeStore Store, FakeGitHub Gh, FleetController F)> MakeDl(bool dry = false, bool token = true, int per = 4)
+    {
+        var store = new FakeStore(); var gh = new FakeGitHub(token);
+        var f = new FleetController(store, P, null, gh) { Now = () => new DateTimeOffset(2026, 12, 7, 8, 0, 0, TimeSpan.Zero) };
+        await f.SetSettingsAsync(new JsonObject { ["dry"] = dry, ["downloadersPerRunner"] = per, ["listing"] = "on", ["listAllowance"] = 5 }, "test", default);
+        return (store, gh, f);
+    }
+
+    [Fact]
+    public async Task StartingDownloadersDispatchesOneRunPerRunnerWithTheSettings()
+    {
+        var (_, gh, f) = await MakeDl(per: 4);
+        var r = await f.StartDownloadersAsync(6, "test", default);
+        Assert.All(r, x => Assert.True(x.Ok, x.Message));
+        Assert.Equal(2, gh.Inputs.Count);
+        Assert.Equal(["4", "2"], gh.Inputs.Select(i => i["nodes"]));
+        Assert.All(gh.Inputs, i => { Assert.Equal("on", i["listing"]); Assert.Equal("5", i["list_allowance"]); Assert.Equal("latest", i["version"]); });
+        var file = await f.ReadAsync(default);
+        var dl = file.Nodes.Where(kv => kv.Key.StartsWith("dl-")).ToList();
+        Assert.Equal(6, dl.Count);
+        Assert.All(dl, kv => { Assert.Equal("run", kv.Value.Want); Assert.NotNull(kv.Value.RunId); Assert.Matches("^dl-" + kv.Value.Run + "-[1-4]$", kv.Key); });
+        var (_, rows) = await f.ListAsync(default);
+        Assert.Equal(6, rows.Count(x => x.Kind == "downloader" && x.State == "starting" && x.Controllable));
+    }
+
+    [Fact]
+    public async Task DryModeDispatchesNothingButLogsIt()
+    {
+        var (_, gh, f) = await MakeDl(dry: true, token: false); gh.Forbid = true;
+        var r = await f.StartDownloadersAsync(2, "test", default);
+        Assert.True(r[0].Ok, r[0].Message);
+        Assert.Empty(gh.Calls);
+        var log = await f.ReadLogAsync(1, 100, default);
+        Assert.Contains(log, e => e.Dry && e.Action == "run" && e.Call!.Contains("dispatches"));
+        Assert.Equal(2, (await f.ReadAsync(default)).Nodes.Count(kv => kv.Key.StartsWith("dl-")));
+        Assert.Equal(0, await f.TickAsync(default));
+        Assert.Empty(gh.Calls);
+    }
+
+    [Fact]
+    public async Task WithoutATokenRunSaysSoAndNothingElseBreaks()
+    {
+        var (_, gh, f) = await MakeDl(token: false);
+        var r = await f.StartDownloadersAsync(4, "test", default);
+        Assert.Single(r); Assert.False(r[0].Ok); Assert.Equal("no GitHub token configured", r[0].Message);
+        Assert.Empty(gh.Calls);
+        Assert.Empty((await f.ReadAsync(default)).Nodes);
+        var (_, rows) = await f.ListAsync(default);   // the rest of the fleet still answers
+        Assert.Equal(8, rows.Count(x => x.Kind == "processing"));
+        Assert.False(f.GitHubConfigured);
+    }
+
+    [Fact]
+    public async Task DrainSetsControlAndAbortCancelsOnlyItsOwnRun()
+    {
+        var (store, gh, f) = await MakeDl(per: 2);
+        await f.StartDownloadersAsync(4, "test", default);
+        var file = await f.ReadAsync(default); var names = file.Nodes.Keys.OrderBy(x => x).ToList();
+        var r = await f.ActAsync([names[0]], "drain", "test", default);
+        Assert.True(r[0].Ok, r[0].Message);
+        Assert.Equal("drain", (await Control(store)).NodeMode(names[0] + "-a1b2c3", names[0]));
+        var victim = file.Nodes[names[2]]; long id = victim.RunId!.Value;
+        r = await f.ActAsync([names[2]], "abort", "test", default);
+        Assert.True(r[0].Ok, r[0].Message);
+        Assert.Equal(["cancel " + id], gh.Calls.Where(c => c.StartsWith("cancel")));
+        file = await f.ReadAsync(default);
+        foreach (var (n, it) in file.Nodes.Where(kv => kv.Value.Run == victim.Run)) { Assert.Equal("stopped", it.Want); Assert.Equal("stop", (await Control(store)).NodeMode(null, n)); }
+        Assert.Equal("drain", file.Nodes[names[0]].Want);   // the other run is untouched
+        r = await f.ActAsync(["dl-notours-1"], "abort", "test", default);   // never a run the fleet did not start
+        Assert.False(r[0].Ok);
+        Assert.Single(gh.Calls.Where(c => c.StartsWith("cancel")));
+    }
+
+    [Fact]
+    public async Task TheTickFindsTheRunIdAndMarksAnEndedRunStopped()
+    {
+        var (_, gh, f) = await MakeDl(per: 2); gh.ReturnId = false;
+        await f.StartDownloadersAsync(2, "test", default);
+        Assert.All((await f.ReadAsync(default)).Nodes.Values, it => Assert.Null(it.RunId));
+        await f.TickAsync(default);
+        Assert.All((await f.ReadAsync(default)).Nodes.Values, it => Assert.Equal(4242, it.RunId));
+        gh.Status = "completed/cancelled"; var t = new DateTimeOffset(2026, 12, 7, 8, 5, 0, TimeSpan.Zero); f.Now = () => t;
+        await f.TickAsync(default);
+        Assert.All((await f.ReadAsync(default)).Nodes.Values, it => Assert.Equal("stopped", it.Want));
+    }
+
+    [Fact]
+    public async Task ANodeWithExitWhenDrainedLeavesOnceControlDrainsIt()
+    {
+        var s = new FakeStore();
+        await ControlWatcher.SetNodeModeAsync(s, P, ["dl-x-1"], "drain", "test", default);
+        var o = new EngineOptions
+        {
+            NodeId = "dl-x-1-a1b2c3", Name = "dl-x-1", Stages = ["sample", "download"], Workers = 1, Threads = 1, ExitWhenDrained = true, IdleCheck = TimeSpan.FromMilliseconds(30),
+            PollInterval = TimeSpan.FromMilliseconds(30), RenewInterval = TimeSpan.FromMilliseconds(40), RegistryInterval = TimeSpan.FromMilliseconds(100), ControlInterval = TimeSpan.FromMilliseconds(40),
+            TransientBackoff = _ => TimeSpan.Zero, Ops = new OpCounter(),
+        };
+        var ne = new NodeEngine(s, P, o, new Dictionary<string, IStageHandler>());
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await ne.RunAsync(cts.Token);
+        Assert.False(cts.IsCancellationRequested);
+        Assert.True(ne.ExitedDrained);
+    }
+
+    [Fact]
+    public void RunNamesMatchTheWorkflowTitle()
+    {
+        Assert.True(FleetGitHub.RunNameMatches("fleet 1207u0800a (4 nodes, latest)", "1207u0800a"));
+        Assert.False(FleetGitHub.RunNameMatches("fleet 1207u0800ab (4 nodes, latest)", "1207u0800a"));
+        Assert.False(FleetGitHub.RunNameMatches("CI build", "1207u0800a"));
+    }
+
+    [Fact]
+    public void TheListAllowanceBoundsListingJobs()
+    {
+        var l = new LimitState("n1", new NodeLimits(), "", null) { ListAllowance = 2 };
+        Assert.True(l.TryAcquire("refresh")); l.Release("refresh", true);
+        Assert.True(l.TryAcquire("refresh")); Assert.False(l.TryAcquire("refresh"));   // one in flight + one used = the allowance
+        l.Release("refresh", false); Assert.True(l.TryAcquire("refresh")); l.Release("refresh", true);
+        Assert.False(l.TryAcquire("refresh")); Assert.Equal(2, l.ListsUsed);
+        var none = new LimitState("n1", new NodeLimits(), "", null) { ListAllowance = 0 };
+        Assert.False(none.TryAcquire("refresh"));
+        Assert.True(new LimitState("n1", new NodeLimits(), "", null).TryAcquire("refresh"));   // no allowance set: unlimited, as before
+    }
 }

@@ -1,3 +1,13 @@
+## 0.13.160
+
+Fleet control, phase 2: downloaders from the phone and the CLI (owner 2026-12-06: "the downloaders are GitHub runners so they need to kick off a GitHub run").
+- **Start.** `POST /v1/fleet/downloaders {count}` (phone: Nodes, Start downloaders; CLI: `indexnode fleet run --kind downloader --count N`) dispatches ceil(N / downloadersPerRunner) runs of the workflow in the fleet setting `workflow` (default `ref12labs/webbox` `fleet-downloaders.yml` @ main) with inputs run, nodes, listing, list_allowance, hours, version, test_args. Node k of run R registers as `dl-R-k` and shows as starting until it reports. Token: server secret `FLEET_GITHUB_TOKEN` (actions: write on that repo); without it the answer is "no GitHub token configured" and nothing else changes. Dry mode logs the dispatch and calls nothing.
+- **Tracking.** Only runs the fleet dispatched are known: the run id from the dispatch answer (return_run_details), else found by the run's title `fleet <run> ...`; the tick (every 2 min at most) marks the nodes of a completed run stopped.
+- **Drain** = control `nodes.<node>.mode=drain`; the node finishes what it holds and, with the new `--exit-when-drained`, exits (control is also re-read every minute while it runs). **Abort** = every node of that runner set to stop in control, and that one GitHub run cancelled.
+- **Node-side listing.** `indexnode run --list-allowance N`: at most N listing (refresh) jobs in this process (0 = none); the workflow runs `--no-refresh` when listing is off or the allowance is 0.
+- **Workflow** `deploy/fleet-downloaders.yml` (also in webbox `.github/workflows/`): relay runner, one gluetun NordVPN container and proxy port per node (a node whose VPN has no exit is not started), the release sha256-checked, yt-dlp[default] + deno, nodes stop 25 minutes before the runner limit. Repo secrets: NORDVPN_ACCESS_TOKEN, INDEXNODE_SAS, INDEXNODE_CHECK_TOKEN.
+- **Test serve** fakes downloader heartbeats 15 s after a start. Phone page 0.1.14.
+
 ## 0.13.159
 - Search export for the Cloudflare search copy (owner 2026-12-06: Cloudflare pulls what is new through the check server, on demand; no storage SAS at Cloudflare). Three GET routes of `serve`, the serve token only (the search token is 401), read-only:
   - `GET /v1/export/search/state`: the loaded version: `version`, `meanVersion`, `logs` [{seg, length, parts}] (length covered by the version), `live` [{id, seg, offsets, frames, sha, etag, size}], `catalog` [{id, drama, title, channel, canonical, groupOffset, duration, language}]; gzip when accepted.

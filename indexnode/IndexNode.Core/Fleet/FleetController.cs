@@ -12,6 +12,8 @@ namespace IndexNode;
 public sealed class FleetController(IStore store, Paths paths, IFleetArm? arm, IFleetGitHub? github)
 {
     public Func<DateTimeOffset> Now { get; set; } = () => DateTimeOffset.UtcNow;
+    /// <summary>0.13.160: is a GitHub token there (downloaders can be started)?</summary>
+    public bool GitHubConfigured => github is { Configured: true };
     readonly SemaphoreSlim gate = new(1, 1);
     readonly LinkedList<FleetLogEntry> recent = new();
     public const int RecentMax = 500;
@@ -290,18 +292,113 @@ public sealed class FleetController(IStore store, Paths paths, IFleetArm? arm, I
         {
             case "drain": await T4ModeAsync(node, "drain", by, ct); SetIntent(f, node, "drain", by); return "draining: it finishes its jobs and stops; the runner ends with it";
             case "abort":
-            {
-                await T4ModeAsync(node, "stop", by, ct); SetIntent(f, node, "stopped", by);
-                if (it.RunId is long run && f.Settings.Workflow is { } wf)
-                {
-                    if (github is not { Configured: true } && !f.Settings.Dry) return "stopped in control; no GitHub token configured, so the run was not cancelled";
-                    await CallAsync(node, "abort", $"POST {wf.Repo}/actions/runs/{run}/cancel", f.Settings.Dry, () => github!.CancelAsync(wf.Repo, run, ct), "", by, ct);
-                    return f.Settings.Dry ? "stopped (dry: run not cancelled)" : $"stopped; run {run} cancelled (every node of that runner)";
-                }
-                return "stopped in control";
+            {   // Abort = cancel the run: every node of that runner goes, so all of them are stopped in control and marked; only a run this fleet dispatched is ever cancelled
+                var mates = it.Run != null ? f.Nodes.Where(kv => kv.Value.Run == it.Run).Select(kv => kv.Key).ToList() : [node];
+                await ControlWatcher.SetNodeModeAsync(store, paths, mates, "stop", "fleet:" + by, ct);
+                long? run = it.RunId; var wf = f.Settings.Workflow;
+                foreach (var m in mates) { var x = SetIntent(f, m, "stopped", by); x.Run = it.Run; x.RunId = run; }
+                if (it.Run == null || wf == null) return "stopped in control (no run of this fleet to cancel)";
+                if (f.Settings.Dry) { await CallAsync(node, "abort", $"POST {wf.Repo}/actions/runs/{(run?.ToString() ?? it.Run)}/cancel", true, () => Task.FromResult(""), "", by, ct); return $"stopped (dry: run {it.Run} not cancelled; {mates.Count} node(s))"; }
+                if (github is not { Configured: true }) return "stopped in control; no GitHub token configured, so the run was not cancelled";
+                run ??= await CallAsync(node, "abort", $"find run {it.Run}", false, () => github.FindRunAsync(wf, it.Run, ct), null, by, ct);
+                if (run == null) return $"stopped in control; GitHub does not list run {it.Run} yet (the nodes stop when they read control)";
+                foreach (var m in mates) f.Nodes[m].RunId = run;
+                await CallAsync(node, "abort", $"POST {wf.Repo}/actions/runs/{run}/cancel", false, () => github.CancelAsync(wf.Repo, run.Value, ct), "", by, ct);
+                return $"stopped; run {run} cancelled ({mates.Count} node(s) on that runner)";
             }
-            default: throw new InvalidOperationException("a downloader is started with a new run (Run on Downloaders), not one by one");
+            default:
+                if (it.Want == "run") return "already running (run " + (it.Run ?? "?") + ")";
+                throw new InvalidOperationException("a stopped downloader is started again as a new one: use Start downloaders (fleet run --kind downloader --count N)");
         }
+    }
+
+    // ---------------------------------------------------------------- downloaders (0.13.160)
+
+    /// <summary>A short fleet run name: the UTC minute and a letter per runner, e.g. 1207t0715a. Node k of it is dl-&lt;run&gt;-&lt;k&gt;.</summary>
+    public string NewRunName(int runner, ISet<string> taken)
+    {
+        var stem = Now().ToString("MMdd'u'HHmm", System.Globalization.CultureInfo.InvariantCulture);
+        for (int i = runner; ; i++) { var n = stem + (char)('a' + i % 26) + (i >= 26 ? (i / 26).ToString(System.Globalization.CultureInfo.InvariantCulture) : ""); if (!taken.Contains(n)) return n; }
+    }
+
+    /// <summary>The workflow inputs of one runner (the workflow file names these inputs).</summary>
+    public static Dictionary<string, string> Inputs(FleetSettings s, string run, int nodes) => new()
+    {
+        ["run"] = run, ["nodes"] = nodes.ToString(System.Globalization.CultureInfo.InvariantCulture), ["listing"] = s.Listing,
+        ["list_allowance"] = s.ListAllowance.ToString(System.Globalization.CultureInfo.InvariantCulture), ["hours"] = (s.Workflow?.Hours ?? 5.4).ToString("0.##", System.Globalization.CultureInfo.InvariantCulture),
+        ["version"] = s.Version, ["test_args"] = s.Workflow?.TestArgs ?? "",
+    };
+
+    /// <summary>
+    /// Start <paramref name="count"/> new downloaders: ceil(count / per runner) workflow runs, each with up to downloadersPerRunner nodes dl-&lt;run&gt;-1..k (starting until they report).
+    /// No token (and not dry): nothing is dispatched and the answer says "no GitHub token configured".
+    /// </summary>
+    public async Task<List<ActionResult>> StartDownloadersAsync(int count, string by, CancellationToken ct)
+    {
+        if (count is < 1 or > 64) throw new ArgumentException("count: 1 to 64 downloaders");
+        await gate.WaitAsync(ct);
+        try
+        {
+            var f = await ReadAsync(ct); var s = f.Settings; var wf = s.Workflow ?? throw new InvalidOperationException("no downloader workflow in the fleet settings (workflow: { repo, file, ref })");
+            var results = new List<ActionResult>();
+            if (!s.Dry && github is not { Configured: true })
+            {
+                await LogAsync(new FleetLogEntry { By = by, Node = "downloaders", Action = "run", Ok = false, Result = $"no GitHub token configured: {count} downloader(s) not started" }, ct);
+                return [new ActionResult("downloaders", false, "no GitHub token configured")];
+            }
+            int per = Math.Max(1, s.DownloadersPerRunner), runners = (count + per - 1) / per, left = count;
+            var taken = f.Nodes.Values.Select(x => x.Run).Where(x => x != null).ToHashSet(StringComparer.Ordinal)!;
+            for (int i = 0; i < runners; i++)
+            {
+                int n = Math.Min(per, left); left -= n;
+                var run = NewRunName(i, taken!); taken.Add(run);
+                string msg; bool ok = true; long? id = null;
+                try
+                {
+                    var d = await CallAsync("dl-" + run, "run", $"POST {wf.Repo}/actions/workflows/{wf.File}/dispatches run={run} nodes={n} listing={s.Listing} allowance={s.ListAllowance} version={s.Version}", s.Dry,
+                        () => github!.DispatchAsync(wf, Inputs(s, run, n), ct), new FleetDispatch(null, "not dispatched (dry mode)"), by, ct);
+                    id = d.RunId; msg = (s.Dry ? "dry: " : "") + $"{n} downloader(s) starting (run {run})";
+                }
+                catch (FleetCallException e) { ok = false; msg = e.Message; }
+                if (ok) for (int k = 1; k <= n; k++) { var it = SetIntent(f, $"dl-{run}-{k}", "run", by, s.Version); it.Run = run; it.RunId = id; it.Note = s.Dry ? "dry: no run was dispatched" : null; }
+                results.Add(new ActionResult("dl-" + run, ok, msg));
+            }
+            // a stopped downloader row of a finished run is history: older than a day, it leaves the list
+            foreach (var (name, it) in f.Nodes.Where(kv => kv.Key.StartsWith("dl-", StringComparison.Ordinal) && kv.Value.Want == "stopped" && kv.Value.Since is { } ss && Now() - DateTimeOffset.Parse(ss, System.Globalization.CultureInfo.InvariantCulture) > TimeSpan.FromDays(1)).ToList()) f.Nodes.Remove(name);
+            await WriteAsync(f, by, ct);
+            return results;
+        }
+        finally { gate.Release(); }
+    }
+
+    DateTimeOffset nextRunCheck;
+    /// <summary>The tick's downloader part: learn the run id of a dispatched run (by its name), and mark the nodes of a run that ended stopped. At most every 2 minutes; never in dry mode or without a token.</summary>
+    async Task<int> DownloaderTickAsync(FleetFile f, Dictionary<string, NodeInfo> recs, CancellationToken ct)
+    {
+        if (f.Settings.Dry || github is not { Configured: true } || f.Settings.Workflow is not { } wf || Now() < nextRunCheck) return 0;
+        nextRunCheck = Now().AddMinutes(2); int changed = 0;
+        foreach (var g in f.Nodes.Where(kv => kv.Value.Run != null && kv.Value.Want is "run" or "drain").GroupBy(kv => kv.Value.Run!).ToList())
+        {
+            var its = g.Select(kv => kv.Value).ToList(); var run = g.Key;
+            try
+            {
+                long? id = its.Select(x => x.RunId).FirstOrDefault(x => x != null);
+                if (id == null)
+                {
+                    id = await github.FindRunAsync(wf, run, ct);
+                    if (id != null) { foreach (var x in its) x.RunId = id; changed++; await LogAsync(new FleetLogEntry { By = "fleet", Node = "dl-" + run, Action = "run", Result = $"run {run} is GitHub run {id}" }, ct); }
+                    continue;
+                }
+                if (g.Any(kv => Alive(recs.GetValueOrDefault(kv.Key)))) continue;   // reporting: the run is up
+                var st = await github.RunStatusAsync(wf.Repo, id.Value, ct);
+                if (!st.StartsWith("completed", StringComparison.Ordinal)) continue;
+                foreach (var (name, x) in g) { x.Want = "stopped"; x.Since = Protocol.Utc(Now()); x.By = "fleet"; x.Note = "run ended (" + st + ")"; }
+                await LogAsync(new FleetLogEntry { By = "fleet", Node = "dl-" + run, Action = "ended", Result = $"GitHub run {id}: {st}" }, ct);
+                changed++;
+            }
+            catch (FleetCallException e) { foreach (var x in its) x.Note = "GitHub: " + e.Message; }
+        }
+        return changed;
     }
 
     // ---------------------------------------------------------------- the tick
@@ -312,8 +409,11 @@ public sealed class FleetController(IStore store, Paths paths, IFleetArm? arm, I
         await gate.WaitAsync(ct);
         try
         {
-            var f = await ReadAsync(ct); var draining = f.Nodes.Where(kv => kv.Value.Want == "drain").ToList(); if (draining.Count == 0) return 0;
+            var f = await ReadAsync(ct); var draining = f.Nodes.Where(kv => kv.Value.Want == "drain").ToList();
+            bool dlWork = !f.Settings.Dry && github is { Configured: true } && f.Nodes.Values.Any(x => x.Run != null && x.Want is "run" or "drain") && Now() >= nextRunCheck;
+            if (draining.Count == 0 && !dlWork) return 0;
             var recs = await RecordsAsync(ct); int done = 0;
+            int dlChanged = dlWork ? await DownloaderTickAsync(f, recs, ct) : 0;
             foreach (var (node, it) in draining)
             {
                 recs.TryGetValue(node, out var rec);
@@ -331,7 +431,7 @@ public sealed class FleetController(IStore store, Paths paths, IFleetArm? arm, I
                 }
                 catch (FleetCallException e) { it.Note = "drain: " + e.Message; }
             }
-            await WriteAsync(f, "fleet", ct);
+            if (done + dlChanged > 0) await WriteAsync(f, "fleet", ct);
             return done;
         }
         finally { gate.Release(); }

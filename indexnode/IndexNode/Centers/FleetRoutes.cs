@@ -14,7 +14,16 @@ public static class FleetRoutes
         app.MapGet("/v1/fleet", D(async (HttpContext c) => await FleetCall(c, async f =>
         {
             var (s, rows) = await f.ListAsync(c.RequestAborted);
-            return Results.Json(new { at = Protocol.NowUtc(), settings = s, nodes = rows, github = false }, Protocol.Json);
+            return Results.Json(new { at = Protocol.NowUtc(), settings = s, nodes = rows, github = f.GitHubConfigured }, Protocol.Json);
+        })));
+        // 0.13.160: start N new downloaders (workflow runs of downloadersPerRunner nodes each)
+        app.MapPost("/v1/fleet/downloaders", D(async (HttpContext c) => await FleetCall(c, async f =>
+        {
+            var j = await System.Text.Json.Nodes.JsonNode.ParseAsync(c.Request.Body, cancellationToken: c.RequestAborted) as System.Text.Json.Nodes.JsonObject ?? throw new ArgumentException("a JSON object expected");
+            int count = j["count"]?.GetValue<int>() ?? throw new ArgumentException("count: how many downloaders");
+            var by = j["by"]?.GetValue<string>() ?? "api";
+            var res = await f.StartDownloadersAsync(count, by, c.RequestAborted);
+            return Results.Json(new { action = "run", results = res }, Protocol.Json);
         })));
         app.MapPost("/v1/fleet/actions", D(async (HttpContext c) => await FleetCall(c, async f =>
         {

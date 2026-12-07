@@ -147,6 +147,8 @@ public sealed class EngineOptions
     /// <summary>Stop after this long with no job running (a container job that was started for a marker and has no more work); null: never.</summary>
     public TimeSpan? ExitWhenIdle { get; init; }
     public TimeSpan IdleCheck { get; init; } = TimeSpan.FromSeconds(10);
+    /// <summary>0.13.160 (fleet downloaders): exit once control has every stage of this node at drain or stop (its own nodes.&lt;node&gt;.mode included) and nothing is running, so a drained runner ends.</summary>
+    public bool ExitWhenDrained { get; init; }
     public string? StorageHost { get; init; }
     public string StorageRegion { get; init; } = "westus2";
     /// <summary>Tests replace the placement probe (IMDS and the storage connect time).</summary>
@@ -415,7 +417,7 @@ public sealed partial class NodeEngine
 
         using var loopsCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         using var runCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        var loops = new[] { RegistryLoop(loopsCts.Token), IdleLoop(runCts, loopsCts.Token) };
+        var loops = new[] { RegistryLoop(loopsCts.Token), IdleLoop(runCts, loopsCts.Token), DrainedLoop(runCts, loopsCts.Token) };
         try
         {
             runStop = runCts; var rt = runCts.Token; o.Meter.SetLanes(Math.Max(1, o.Workers));   // 0.13.30: the per-minute cap is per lane
@@ -450,6 +452,27 @@ public sealed partial class NodeEngine
                     Log.Info($"idle for {window.TotalMinutes:F1} min: exiting (--exit-when-idle)");
                     ExitedIdle = true; runCts.Cancel(); return;
                 }
+            }
+        }
+        catch (OperationCanceledException) { }
+    }
+    public bool ExitedDrained { get; private set; }
+    /// <summary>0.13.160: true when every stage of this node is at drain or stop in control (the global, stage and per-node settings together).</summary>
+    internal bool AllDrained() => o.Stages.Length > 0 && o.Stages.All(s => Control.Effective(s) >= Level.Drain);
+    /// <summary>--exit-when-drained (0.13.160): the node leaves once it is drained and holds nothing. Control is re-read by the lanes (a "ctl" line on the work queue); this also forces a read every minute, so a node whose lanes are busy still sees it.</summary>
+    private async Task DrainedLoop(CancellationTokenSource runCts, CancellationToken token)
+    {
+        if (!o.ExitWhenDrained) return;
+        var lastForce = DateTimeOffset.UtcNow;
+        try
+        {
+            while (true)
+            {
+                await Task.Delay(o.IdleCheck, token);
+                if (DateTimeOffset.UtcNow - lastForce >= TimeSpan.FromMinutes(1)) { lastForce = DateTimeOffset.UtcNow; await Control.RefreshAsync(token, force: true); }
+                if (!AllDrained() || !running.IsEmpty || Volatile.Read(ref busyClaims) > 0) continue;
+                Log.Info("drained (control says drain or stop for every stage of this node) and nothing running: exiting (--exit-when-drained)");
+                ExitedDrained = true; runCts.Cancel(); return;
             }
         }
         catch (OperationCanceledException) { }

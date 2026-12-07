@@ -23,9 +23,9 @@ public static class DownloadServiceHost
         server.Downloads = svc;
         // 0.13.158: fleet control (GET /v1/fleet, POST /v1/fleet/actions); Azure through this container app's managed identity, when it has one
         FleetController? fleet = null;
-        fleet = new FleetController(store, paths, FleetArm.Available ? new FleetArm(new HttpClient { Timeout = TimeSpan.FromSeconds(60) }, () => fleet!.Settings.Subscription, () => fleet!.Settings.ResourceGroup) : null, null);
+        fleet = new FleetController(store, paths, FleetArm.Available ? new FleetArm(new HttpClient { Timeout = TimeSpan.FromSeconds(60) }, () => fleet!.Settings.Subscription, () => fleet!.Settings.ResourceGroup) : null, FleetGitHub.FromEnvironment(new HttpClient { Timeout = TimeSpan.FromSeconds(60) }));
         server.Fleet = fleet;
-        Log.Info("fleet: " + (FleetArm.Available ? "Azure through the managed identity" : "no managed identity: Azure actions need dry mode"));
+        Log.Info("fleet: " + (FleetArm.Available ? "Azure through the managed identity" : "no managed identity: Azure actions need dry mode") + "; GitHub: " + (fleet.GitHubConfigured ? "token configured" : "no GitHub token configured (FLEET_GITHUB_TOKEN): downloaders cannot be started"));
         _ = Task.Run(async () =>
         {
             var name = paths.DownloadQueue.Prefix + "jobs/download/service.json"; string? lease = null; bool loaded = false;

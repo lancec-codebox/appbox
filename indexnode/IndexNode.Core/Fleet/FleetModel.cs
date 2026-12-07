@@ -44,7 +44,7 @@ public sealed class FleetSettings
     /// <summary>The T4 container apps the fleet controls.</summary>
     public List<FleetApp> Apps { get; set; } = Enumerable.Range(1, 8).Select(i => new FleetApp { Name = $"ddindex-t4-{i}", Node = $"t4-{i}", Env = i <= 4 ? "ddindex-gpu-env" : "ddindex-gpu-env2" }).ToList();
     /// <summary>The downloader workflow (phase 2): owner/repo, workflow file, ref.</summary>
-    public FleetWorkflow? Workflow { get; set; }
+    public FleetWorkflow? Workflow { get; set; } = new();
 
     /// <summary>The T4s' config.json StorageBreaker (mkt4.py's, 2026-12-06), passed to each new revision as INDEXNODE_BREAKER_JSON. The owner raises these limits rather than lowering load.</summary>
     public System.Text.Json.Nodes.JsonObject T4Breaker { get; set; } = DefaultBreaker();
@@ -64,9 +64,13 @@ public sealed class FleetApp
 
 public sealed class FleetWorkflow
 {
-    public string Repo { get; set; } = "";
-    public string File { get; set; } = "downloaders.yml";
+    public string Repo { get; set; } = "ref12labs/webbox";
+    public string File { get; set; } = "fleet-downloaders.yml";
     public string Ref { get; set; } = "main";
+    /// <summary>Hours a runner keeps its nodes (each stops 25 minutes before the ~5 h 50 min limit, whatever this says).</summary>
+    public double Hours { get; set; } = 5.4;
+    /// <summary>Extra node arguments for a test (e.g. "--stages sample --max-jobs 3"); empty in production.</summary>
+    public string? TestArgs { get; set; }
 }
 
 public sealed class FleetIntent
@@ -79,6 +83,8 @@ public sealed class FleetIntent
     public string? Version { get; set; }
     /// <summary>Downloaders: the GitHub run that hosts the node.</summary>
     public long? RunId { get; set; }
+    /// <summary>0.13.160: the fleet's own name of that run (dl-&lt;run&gt;-&lt;k&gt;): the run is found by it until GitHub's run id is known.</summary>
+    public string? Run { get; set; }
     public string? Note { get; set; }
 }
 
@@ -133,11 +139,18 @@ public interface IFleetArm
     Task<string> SetVersionAsync(string app, string version, string breakerJson, CancellationToken ct);
 }
 
-/// <summary>The GitHub calls (phase 2: dispatch and cancel the downloader workflow).</summary>
+/// <summary>0.13.160: what a workflow dispatch answered: the run id when GitHub returned it (return_run_details), else null (the tick finds it by its run name).</summary>
+public sealed record FleetDispatch(long? RunId, string Message);
+
+/// <summary>The GitHub calls (0.13.160: dispatch, find and cancel the downloader workflow's runs). Only runs the fleet dispatched are ever looked up or cancelled.</summary>
 public interface IFleetGitHub
 {
     bool Configured { get; }
-    Task<string> DispatchAsync(FleetWorkflow wf, IReadOnlyDictionary<string, string> inputs, CancellationToken ct);
+    Task<FleetDispatch> DispatchAsync(FleetWorkflow wf, IReadOnlyDictionary<string, string> inputs, CancellationToken ct);
+    /// <summary>The id of the workflow_dispatch run whose title carries this run name (the workflow's run-name is "fleet &lt;run&gt;"), or null when not listed yet.</summary>
+    Task<long?> FindRunAsync(FleetWorkflow wf, string runName, CancellationToken ct);
+    /// <summary>A run's status and conclusion ("queued", "in_progress", "completed/success", ...).</summary>
+    Task<string> RunStatusAsync(string repo, long runId, CancellationToken ct);
     Task<string> CancelAsync(string repo, long runId, CancellationToken ct);
 }
 

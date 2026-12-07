@@ -1,0 +1,128 @@
+# IndexNode fleet downloaders (0.13.160). Copy of ref12labs/webbox .github/workflows/fleet-downloaders.yml; the check server dispatches it
+# (POST /v1/fleet/downloaders, `indexnode fleet run --kind downloader --count N`). One runner = N download nodes dl-<run>-<k>, each behind its own
+# NordVPN (gluetun) container and HTTP proxy port, recipe of hexchange yt/setup-two-nodes.sh (2026-11-24).
+# Repo secrets: NORDVPN_ACCESS_TOKEN, INDEXNODE_SAS (the store SAS URL the runner download nodes use: hexad media_wus2_sas_url), INDEXNODE_CHECK_TOKEN.
+name: fleet-downloaders
+run-name: fleet ${{ inputs.run }} (${{ inputs.nodes }} nodes, ${{ inputs.version }})
+on:
+  workflow_dispatch:
+    inputs:
+      run: { description: "fleet run name; nodes are dl-<run>-<k>", required: true, type: string }
+      nodes: { description: "download nodes on this runner", required: true, default: "4", type: string }
+      listing: { description: "on | off: listings (the refresh stage)", required: true, default: "on", type: string }
+      list_allowance: { description: "listing jobs each node may start this run (0 = none)", required: true, default: "0", type: string }
+      hours: { description: "hours to run (capped at 5 h 25 min: 25 minutes before the runner limit)", required: true, default: "5.4", type: string }
+      version: { description: "IndexNode release: latest or x.y.z", required: true, default: "latest", type: string }
+      test_args: { description: "extra node arguments for a test run, e.g. --stages sample --max-jobs 3", required: false, default: "", type: string }
+      check_url: { description: "check server", required: false, default: "https://c7d39b80-7876-4fd5-9d96-a88506c1dd19--8080.westus2.adcproxy.io", type: string }
+permissions: {}
+jobs:
+  nodes:
+    runs-on: [relay-linux, 'run-${{ github.run_id }}']
+    timeout-minutes: 350
+    env:
+      RUN: ${{ inputs.run }}
+      NODES: ${{ inputs.nodes }}
+      LISTING: ${{ inputs.listing }}
+      ALLOW: ${{ inputs.list_allowance }}
+      HOURS: ${{ inputs.hours }}
+      VERSION: ${{ inputs.version }}
+      TEST_ARGS: ${{ inputs.test_args }}
+      CHECK_URL: ${{ inputs.check_url }}
+    steps:
+      - name: Check inputs
+        run: |
+          set -euo pipefail
+          [[ "$RUN" =~ ^[a-z0-9]{1,20}$ ]] || { echo "bad run name"; exit 1; }
+          [[ "$NODES" =~ ^[1-8]$ ]] || { echo "nodes: 1 to 8"; exit 1; }
+          [[ "$LISTING" =~ ^(on|off)$ ]] || { echo "listing: on or off"; exit 1; }
+          [[ "$ALLOW" =~ ^[0-9]{1,6}$ ]] || { echo "bad list_allowance"; exit 1; }
+          [[ "$HOURS" =~ ^[0-9]+(\.[0-9]+)?$ ]] || { echo "bad hours"; exit 1; }
+          [[ "$VERSION" =~ ^(latest|[0-9]+\.[0-9]+\.[0-9]+)$ ]] || { echo "bad version"; exit 1; }
+          [[ "$TEST_ARGS" =~ ^[a-z0-9\ ,=-]*$ ]] || { echo "bad test_args"; exit 1; }
+          echo "STARTED=$(date +%s)" >> "$GITHUB_ENV"
+      - name: Secrets to files (never echoed)
+        env:
+          NORD: ${{ secrets.NORDVPN_ACCESS_TOKEN }}
+          SAS: ${{ secrets.INDEXNODE_SAS }}
+          CHK: ${{ secrets.INDEXNODE_CHECK_TOKEN }}
+        run: |
+          set -euo pipefail
+          [ -n "$NORD" ] && [ -n "$SAS" ] && [ -n "$CHK" ] || { echo "missing repo secret(s): NORDVPN_ACCESS_TOKEN, INDEXNODE_SAS, INDEXNODE_CHECK_TOKEN"; exit 1; }
+          umask 077; mkdir -p ~/secrets
+          printf '%s' "$SAS" > ~/secrets/sas.txt; printf '%s' "$CHK" > ~/secrets/check.token
+          printf 'user = "token:%s"\n' "$NORD" > ~/secrets/nord.curl
+      - name: IndexNode release (sha256 checked)
+        run: |
+          set -euo pipefail
+          mkdir -p ~/bin ~/dl; cd ~/dl
+          V=$VERSION
+          if [ "$V" = latest ]; then
+            V=$(curl -sfL https://api.github.com/repos/lancec-codebox/appbox/releases?per_page=30 | python3 -c 'import sys,json;print(next(r["tag_name"][len("indexnode-v"):] for r in json.load(sys.stdin) if r["tag_name"].startswith("indexnode-v") and not r["draft"] and not r["prerelease"]))')
+          fi
+          N=indexnode-$V-linux-x64; B=https://github.com/lancec-codebox/appbox/releases/download/indexnode-v$V
+          curl -sfLo $N $B/$N; curl -sfLo $N.sha256 $B/$N.sha256
+          [ "$(sha256sum $N|cut -d' ' -f1)" = "$(cut -d' ' -f1 $N.sha256)" ] && echo "sha256 ok ($V)" || { echo "sha256 MISMATCH"; exit 1; }
+          install -m755 $N ~/bin/indexnode; ~/bin/indexnode --version
+      - name: yt-dlp + deno
+        run: |
+          set -euo pipefail
+          python3 -m venv ~/ytvenv; ~/ytvenv/bin/pip install -q -U "yt-dlp[default]"
+          cd ~/dl; curl -sfLo deno.zip https://github.com/denoland/deno/releases/latest/download/deno-x86_64-unknown-linux-gnu.zip && unzip -qo deno.zip -d ~/bin
+          ~/ytvenv/bin/yt-dlp --version; ~/bin/deno --version | head -1
+      - name: VPN containers and node configs
+        run: |
+          set -euo pipefail
+          export PATH=$HOME/bin:$PATH
+          KEY=$(curl -sf -K ~/secrets/nord.curl https://api.nordvpn.com/v1/users/services/credentials | python3 -c 'import sys,json;print(json.load(sys.stdin)["nordlynx_private_key"])')
+          echo "::add-mask::$KEY"
+          CITIES=("Canada:Vancouver" "Canada:Montreal" "Canada:Toronto" "United States:Seattle" "Canada:Vancouver" "Canada:Montreal" "Canada:Toronto" "United States:Seattle")
+          for k in $(seq 1 $NODES); do
+            name=dl-$RUN-$k; port=$((8887 + k)); IFS=: read -r country city <<< "${CITIES[$((k-1))]}"
+            docker rm -f vpn-$k >/dev/null 2>&1 || true
+            docker run -d --name vpn-$k --cap-add NET_ADMIN --device /dev/net/tun \
+              -e VPN_SERVICE_PROVIDER=nordvpn -e VPN_TYPE=wireguard -e WIREGUARD_PRIVATE_KEY="$KEY" \
+              -e SERVER_COUNTRIES="$country" -e SERVER_CITIES="$city" -e HTTPPROXY=on \
+              -p 127.0.0.1:$port:8888 qmcgaw/gluetun >/dev/null
+            w=~/bin/ytdlp-proxy-$port
+            printf '#!/usr/bin/env bash\nexport PATH=$HOME/bin:$PATH\nexec $HOME/ytvenv/bin/yt-dlp --proxy http://127.0.0.1:%s "$@"\n' $port > $w; chmod +x $w
+            export INDEXNODE_CONFIG_DIR=$HOME/.config/indexnode-$name; mkdir -p "$INDEXNODE_CONFIG_DIR" ~/work-$name
+            indexnode config set-sas "$(cat ~/secrets/sas.txt)" >/dev/null
+            indexnode config set ytdlp.command "$w" >/dev/null
+            indexnode config set check.url "$CHECK_URL" >/dev/null
+            indexnode config set check.token "$(cat ~/secrets/check.token)" >/dev/null
+          done
+          for k in $(seq 1 $NODES); do
+            for i in $(seq 90); do [ "$(docker inspect -f '{{.State.Health.Status}}' vpn-$k)" = healthy ] && break; sleep 2; done
+            # a node whose VPN did not come up is not started (it would reach YouTube from the runner's own address)
+            if curl -s -m 20 -x http://127.0.0.1:$((8887 + k)) https://ipinfo.io/json | python3 -c 'import sys,json;d=json.load(sys.stdin);print("vpn-%s exit:"%sys.argv[1],d.get("org"),d.get("city"),d.get("country"))' $k; then touch ~/vpn-ok-$k; else echo "vpn-$k: no exit; dl-$RUN-$k is not started"; fi
+          done
+          ls ~/vpn-ok-* >/dev/null 2>&1 || { echo "no VPN came up"; exit 1; }
+      - name: Run the nodes
+        run: |
+          set -uo pipefail
+          export PATH=$HOME/bin:$PATH
+          # stop 25 minutes before the runner limit (5 h 50 min from the job's start), or after HOURS, whichever is first
+          limit=$(( STARTED + 350*60 - 25*60 )); want=$(python3 -c "import sys;print(int($STARTED + float('$HOURS')*3600))")
+          end=$(( want < limit ? want : limit )); secs=$(( end - $(date +%s) )); [ $secs -gt 60 ] || { echo "no time left"; exit 1; }
+          echo "nodes run for $((secs/60)) min"
+          lst="--no-refresh"; [ "$LISTING" = on ] && [ "$ALLOW" -gt 0 ] && lst="--list-allowance $ALLOW"
+          stages="--stages sample,download"; case " $TEST_ARGS " in *" --stages "*) stages="";; esac
+          # the check server must stay awake while nodes hold ready work (it is not called then)
+          ( while sleep 30; do curl -s -o /dev/null -m 10 "$CHECK_URL/v1/health" || true; done ) &
+          pids=()
+          for k in $(seq 1 $NODES); do
+            [ -f ~/vpn-ok-$k ] || continue
+            name=dl-$RUN-$k
+            ( export INDEXNODE_CONFIG_DIR=$HOME/.config/indexnode-$name TMPDIR=$HOME/work-$name INDEXNODE_LOG_DIR=$HOME/logs
+              exec timeout -s TERM -k 120 $secs indexnode run $stages $lst --node-name $name --exit-when-drained $TEST_ARGS ) > ~/node-$k.out 2>&1 &
+            pids+=($!)
+          done
+          rc=0; for p in "${pids[@]}"; do wait $p || { c=$?; [ $c -eq 124 ] || rc=$c; }; done
+          for k in $(seq 1 $NODES); do echo "== dl-$RUN-$k"; tail -n 15 ~/node-$k.out 2>/dev/null | sed -E 's/(sig|sv)=[^& ]+/\1=***/g'; done
+          exit $rc
+      - name: Clean up
+        if: always()
+        run: |
+          rm -rf ~/secrets
+          for k in $(seq 1 8); do docker rm -f vpn-$k >/dev/null 2>&1 || true; done

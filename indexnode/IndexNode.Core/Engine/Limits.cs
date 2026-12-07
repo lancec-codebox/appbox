@@ -119,6 +119,10 @@ public sealed class LimitState
     public int? Budget { get { lock (gate) return budget; } }
     public int Remaining { get { lock (gate) return remaining; } }
     public int? SampleBudget { get { lock (gate) return sBudget; } }
+    /// <summary>0.13.160 (fleet: listing on/off and its allowance are enforced by the node): refresh (listing) jobs this run may still start; null = unlimited, 0 = none. Per process, not saved.</summary>
+    public int? ListAllowance { get { lock (gate) return lAllow; } set { lock (gate) { lAllow = value; lUsed = 0; lInflight = 0; } } }
+    public int ListsUsed { get { lock (gate) return lUsed; } }
+    private int? lAllow; private int lUsed, lInflight;
     public int SampleRemaining { get { lock (gate) return sRemaining; } }
 
     /// <summary>Resolves the effective limits (an override in control.json wins per field) and restarts the countdown when its key changed.</summary>
@@ -211,6 +215,7 @@ public sealed class LimitState
                 if (sRemaining - sInflight <= 0) return false;
                 sInflight++; return true;
             }
+            if (stage == "refresh" && lAllow is { } la) { if (lUsed + lInflight >= la) return false; lInflight++; return true; }
             if (stage is "refresh" or "check" || budget == null) return true;
             if (remaining - inflight <= 0) return false;
             inflight++;
@@ -230,6 +235,7 @@ public sealed class LimitState
                 if (finished && sRemaining > 0) { sRemaining--; Save(); }
                 return;
             }
+            if (stage == "refresh" && lAllow != null) { if (lInflight > 0) lInflight--; if (finished) lUsed++; return; }
             if (stage is "refresh" or "check" || budget == null) return;
             if (inflight > 0) inflight--;
             if (finished && remaining > 0) { remaining--; Save(); }

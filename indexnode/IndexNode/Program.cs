@@ -50,7 +50,7 @@ public sealed class Args
 public static class Program
 {
     public const string Usage = """
-        indexnode run [--shadow --out-local <dir> [--set versions.cast=2]... [--with-import process,group]] [--set stage.check=stop]... (0.13.89: a live node's own stage switches, stop|drain only) [--step-device precheck=cpu,frames=cpu,sscd=cuda] (0.13.96: per-step device on a CUDA node; these two are the defaults) [--no-precheck] [--stages download,process,comments] [--no-refresh] [--gpu] [--device cpu|cuda] [--exit-when-idle 10m] [--allow-out-of-region] [--lanes 1] [--ai-stages] [--gpu-fallback 30m|off] [--once] [--max-jobs N] [--jobs process=2,download=1] [--threads N] [--node-name N]
+        indexnode run [--shadow --out-local <dir> [--set versions.cast=2]... [--with-import process,group]] [--set stage.check=stop]... (0.13.89: a live node's own stage switches, stop|drain only) [--step-device precheck=cpu,frames=cpu,sscd=cuda] (0.13.96: per-step device on a CUDA node; these two are the defaults) [--no-precheck] [--stages download,process,comments] [--no-refresh] [--gpu] [--device cpu|cuda] [--exit-when-idle 10m] [--exit-when-drained] (0.13.160: leave once control drains or stops this node and nothing runs) [--list-allowance N] (0.13.160: listing jobs this run may start; 0 = none) [--allow-out-of-region] [--lanes 1] [--ai-stages] [--gpu-fallback 30m|off] [--once] [--max-jobs N] [--jobs process=2,download=1] [--threads N] [--node-name N]
                       [--status-out <file> [--status-every 60s]] [--budget N] [--schedule "<cron>" --window 3h] [--ai-base-url U --ai-key K --ai-text-model M --ai-vision-model M --ai-api chat|responses|auto --ai-session-id S]
         indexnode cast recluster <id>|--ids <file> [--merge-at D] [--split [--split-sim S] [--split-min N]] [--threshold T] [--min-faces N] [--local <root>] [--out-local <dir>]   (0.13.23: re-clusters a drama's stored faces (cast.zip), read-only; old against new groups, merges with distances, proposed splits)
         indexnode cast reembed <id>|--ids <file> --rec w600k_mbf|w600k_r50|glintr100 [--rec-path <file.onnx>] [--decoder libjpeg|ffmpeg] [--fp32] [--out-local <dir>] [--threads N] [--local <root>]   (0.13.23, a dev tool; --fp32 also writes faces_<model>.f32, unrounded: re-embeds a drama's stored faces from the stored frames and landmarks with another recognizer; writes faces_<model>.f16 + json locally, read-only on the store)
@@ -402,7 +402,7 @@ public static class Commands
             NodeId = nodeId, Name = nodeName, AiStages = aiStages && ai.Configured, Ready = new ReadyOptions(cfg.Actors?.IndexMinUploads ?? 25, cfg.Actors?.IndexMaxWaitMinutes ?? 10),
             Version = typeof(Program).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "0.1.0",
             Steps = ProcessStage.SupportedSteps(cfg),
-            Stages = stages, Workers = workers, WorkerThreads = workerThreads, Threads = threads, Once = a.Has("once"), Gpu = gpu, ExitWhenIdle = exitIdle,
+            Stages = stages, Workers = workers, WorkerThreads = workerThreads, Threads = threads, Once = a.Has("once"), Gpu = gpu, ExitWhenIdle = exitIdle, ExitWhenDrained = a.Has("exit-when-drained"),
             GpuFallback = gpuFlag,
             FetchNext = DownloaderNode.FetchNext(http, downloader, nodeId),
             FetchSampled = DownloaderNode.FetchSampled(http, downloader, nodeId),
@@ -468,7 +468,7 @@ public static class Commands
         if (local.Schedule != null) CronExpr.Parse(local.Schedule);
         if (local.Window != null) RefreshStage.ParseEvery(local.Window);
         var stamp = a.Has("budget") || a.Has("sample-budget") ? "flag" : cfg.BudgetSetAt ?? "";
-        return new LimitState(nodeId, local, stamp, Path.Combine(NodeConfig.ConfigDir(), "state.json"));
+        return new LimitState(nodeId, local, stamp, Path.Combine(NodeConfig.ConfigDir(), "state.json")) { ListAllowance = a.Get("list-allowance") is { } la ? int.Parse(la) : null };   // 0.13.160: listing operations this run may start
     }
 
     public static async Task<int> PriorityAsync(Args a)
