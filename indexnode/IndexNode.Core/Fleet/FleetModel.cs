@@ -34,6 +34,9 @@ public sealed class FleetSettings
     public string Listing { get; set; } = "on";
     /// <summary>List operations allowed per downloader run; 0 = none.</summary>
     public int ListAllowance { get; set; } = 0;
+    /// <summary>0.13.162: the check server's public URL, passed to downloader runs as check_url (the workflow default is only a fallback).</summary>
+    public string CheckUrl { get; set; } = DefaultCheckUrl;
+    public const string DefaultCheckUrl = "https://ddindex-check-westus2.greenriver-79c5437e.westus2.azurecontainerapps.io";
     /// <summary>Dry mode: actions are logged and the intent kept, and no Azure or GitHub call is made. On until the owner turns it off.</summary>
     public bool Dry { get; set; } = true;
     public string? Subscription { get; set; }

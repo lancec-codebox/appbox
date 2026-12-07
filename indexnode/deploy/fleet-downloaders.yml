@@ -14,7 +14,7 @@ on:
       hours: { description: "hours to run (capped at 5 h 25 min: 25 minutes before the runner limit)", required: true, default: "5.4", type: string }
       version: { description: "IndexNode release: latest or x.y.z", required: true, default: "latest", type: string }
       test_args: { description: "extra node arguments for a test run, e.g. --stages sample --max-jobs 3", required: false, default: "", type: string }
-      check_url: { description: "check server", required: false, default: "https://c7d39b80-7876-4fd5-9d96-a88506c1dd19--8080.westus2.adcproxy.io", type: string }
+      check_url: { description: "check server", required: false, default: "https://ddindex-check-westus2.greenriver-79c5437e.westus2.azurecontainerapps.io", type: string }
 permissions: {}
 jobs:
   nodes:

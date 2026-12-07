@@ -1,3 +1,7 @@
+## 0.13.162
+- Fleet downloaders: the fleet passes `check_url` to every downloader run, from the new fleet setting `checkUrl` (default `https://ddindex-check-westus2.greenriver-79c5437e.westus2.azurecontainerapps.io`, https only; phone: Fleet settings, Check server URL). Before, runs fell back to the workflow default, the old sandbox address that no longer answers. `deploy/fleet-downloaders.yml` defaults to the same URL (copy it to ref12labs/webbox `.github/workflows/fleet-downloaders.yml`).
+
+
 ## 0.13.161
 
 Fleet: the T4s start and stop by a message in their trigger queue; the check server makes no Azure Resource Manager call (owner 2026-12-07: no managed identity; "create a queue in the same storage account ... and create a SAS for that, which we use for our trigger").

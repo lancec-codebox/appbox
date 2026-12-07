@@ -86,6 +86,7 @@ public sealed class FleetController(IStore store, Paths paths, IFleetQueue? queu
                         s.Version = val; break;
                     case "downloadersPerRunner": s.DownloadersPerRunner = int.TryParse(val, out var n) && n is >= 1 and <= 8 ? n : throw new ArgumentException("downloadersPerRunner: 1 to 8"); break;
                     case "listing": s.Listing = val.ToLowerInvariant() is "on" or "true" ? "on" : val.ToLowerInvariant() is "off" or "false" ? "off" : throw new ArgumentException("listing: on or off"); break;
+                    case "checkUrl": s.CheckUrl = Uri.TryCreate(val, UriKind.Absolute, out var cu) && cu.Scheme == "https" ? val.TrimEnd('/') : throw new ArgumentException("checkUrl: an https URL"); break;
                     case "listAllowance": s.ListAllowance = int.TryParse(val, out var la) && la >= 0 ? la : throw new ArgumentException("listAllowance: 0 or more"); break;
                     case "dry": s.Dry = val.ToLowerInvariant() is "true" or "on" or "1" ? true : val.ToLowerInvariant() is "false" or "off" or "0" ? false : throw new ArgumentException("dry: true or false"); break;
                     case "subscription": s.Subscription = string.IsNullOrWhiteSpace(val) ? null : val.Trim(); break;
@@ -95,7 +96,7 @@ public sealed class FleetController(IStore store, Paths paths, IFleetQueue? queu
                     case "workflow": s.Workflow = v == null ? null : v.Deserialize<FleetWorkflow>(Protocol.Json); val = s.Workflow == null ? "none" : $"{s.Workflow.Repo}/{s.Workflow.File}@{s.Workflow.Ref}"; break;
                     case "t4Breaker": s.T4Breaker = v is System.Text.Json.Nodes.JsonObject bo ? (System.Text.Json.Nodes.JsonObject)bo.DeepClone() : v == null ? FleetSettings.DefaultBreaker() : throw new ArgumentException("t4Breaker: the StorageBreaker JSON object"); val = "(" + s.T4Breaker.Count + " keys)"; break;
                     case "envQuota": s.EnvQuota = v?.Deserialize<Dictionary<string, int>>(Protocol.Json); break;
-                    default: throw new ArgumentException($"unknown fleet setting '{k}' (version, downloadersPerRunner, listing, listAllowance, dry, subscription, resourceGroup, defaultEnvQuota, envQuota, t4Breaker, apps, workflow)");
+                    default: throw new ArgumentException($"unknown fleet setting '{k}' (version, downloadersPerRunner, listing, listAllowance, checkUrl, dry, subscription, resourceGroup, defaultEnvQuota, envQuota, t4Breaker, apps, workflow)");
                 }
                 changed.Add(k + "=" + val);
             }
@@ -313,7 +314,7 @@ public sealed class FleetController(IStore store, Paths paths, IFleetQueue? queu
     {
         ["run"] = run, ["nodes"] = nodes.ToString(System.Globalization.CultureInfo.InvariantCulture), ["listing"] = s.Listing,
         ["list_allowance"] = s.ListAllowance.ToString(System.Globalization.CultureInfo.InvariantCulture), ["hours"] = (s.Workflow?.Hours ?? 5.4).ToString("0.##", System.Globalization.CultureInfo.InvariantCulture),
-        ["version"] = s.Version, ["test_args"] = s.Workflow?.TestArgs ?? "",
+        ["version"] = s.Version, ["check_url"] = s.CheckUrl, ["test_args"] = s.Workflow?.TestArgs ?? "",
     };
 
     /// <summary>

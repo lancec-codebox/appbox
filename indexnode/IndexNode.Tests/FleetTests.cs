@@ -162,6 +162,19 @@ public class FleetTests
     }
 
     [Fact]
+    public async Task DownloaderInputsCarryTheCheckUrl()
+    {
+        var s = new FleetSettings();
+        Assert.Equal(FleetSettings.DefaultCheckUrl, Inputs(s)["check_url"]);
+        Assert.Equal("https://ddindex-check-westus2.greenriver-79c5437e.westus2.azurecontainerapps.io", FleetSettings.DefaultCheckUrl);
+        var (_, _, f) = await Make();
+        var set = await f.SetSettingsAsync(new JsonObject { ["checkUrl"] = "https://check.example.org/" }, "test", default);
+        Assert.Equal("https://check.example.org", Inputs(set)["check_url"]);
+        await Assert.ThrowsAsync<ArgumentException>(() => f.SetSettingsAsync(new JsonObject { ["checkUrl"] = "http://plain" }, "test", default));
+        static Dictionary<string, string> Inputs(FleetSettings s) => FleetController.Inputs(s, "1207u0800a", 4);
+    }
+
+    [Fact]
     public async Task UnknownNodesAreRefused()
     {
         var (_, _, f) = await Make();

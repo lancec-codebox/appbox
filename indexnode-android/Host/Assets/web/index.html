@@ -155,6 +155,7 @@
   <label class="f"><span>Downloaders per runner</span><input type="number" id="ndper" min="1" max="8"></label>
   <label class="f"><span>Listing<small>Downloaders run listings (the refresh stage)</small></span><input type="checkbox" id="ndlist1"></label>
   <label class="f"><span>List allowance<small>List operations per downloader run; 0 = none</small></span><input type="number" id="ndallow" min="0"></label>
+   <label class="f"><span>Check server URL<small>Downloaders report to it (check_url)</small></span><input type="url" id="ndcheck" style="width:12em;text-align:right" autocapitalize="off" spellcheck="false"></label>
   <label class="f"><span>Dry mode<small>Log the actions; touch neither the T4 queues nor GitHub</small></span><input type="checkbox" id="nddry"></label>
   <div class="pad"><div class="btns" style="margin-top:0"><button class="b p" id="ndsave">Save fleet settings</button></div><div class="msg" id="ndsmsg"></div></div></div>
  <div class="ndbar"><span class="sp" id="ndsel">Nothing selected</span><button class="b p" id="ndrun" disabled>Run</button><button class="b" id="nddrain" disabled>Drain</button><button class="b" id="ndabort" disabled aria-label="More: abort">…</button></div>
@@ -547,7 +548,7 @@ function ndDraw(){const rows=(ND&&ND.nodes)||[];for(const k of [...NDSEL])if(!ro
 function ago(t){const s=(Date.now()-Date.parse(t))/1000;return s<90?Math.max(0,Math.round(s))+' s ago':s<5400?Math.round(s/60)+' min ago':Math.round(s/3600)+' h ago';}
 function ndBar(){const n=NDSEL.size;$('ndsel').textContent=n?n+' selected':'Nothing selected';for(const id of ['ndrun','nddrain','ndabort'])$(id).disabled=!n;}
 function ndSettings(){const s=ND&&ND.settings;if(!s)return;
- {const per=s.downloadersPerRunner||4,n=Math.max(1,+$('ndcount').value||per);$('ndstarth').textContent=(ND.github||s.dry?'':'No GitHub token configured · ')+Math.ceil(n/per)+' runner'+(Math.ceil(n/per)>1?'s':'')+' of up to '+per+', listing '+(s.listing==='off'?'off':'on (allowance '+(s.listAllowance||0)+')')+', '+(s.version||'latest')+(s.dry?' · dry':'');}$('ndver').value=s.version||'latest';$('ndper').value=s.downloadersPerRunner||4;$('ndlist1').checked=s.listing!=='off';$('ndallow').value=s.listAllowance||0;$('nddry').checked=!!s.dry;}
+ {const per=s.downloadersPerRunner||4,n=Math.max(1,+$('ndcount').value||per);$('ndstarth').textContent=(ND.github||s.dry?'':'No GitHub token configured · ')+Math.ceil(n/per)+' runner'+(Math.ceil(n/per)>1?'s':'')+' of up to '+per+', listing '+(s.listing==='off'?'off':'on (allowance '+(s.listAllowance||0)+')')+', '+(s.version||'latest')+(s.dry?' · dry':'');}$('ndver').value=s.version||'latest';$('ndper').value=s.downloadersPerRunner||4;$('ndlist1').checked=s.listing!=='off';$('ndallow').value=s.listAllowance||0;$('ndcheck').value=s.checkUrl||'';$('nddry').checked=!!s.dry;}
 $('ndlist').addEventListener('change',e=>{const c=e.target.closest('[data-nd]');if(!c)return;c.checked?NDSEL.add(c.dataset.nd):NDSEL.delete(c.dataset.nd);ndBar();});
 $('ndlist').addEventListener('click',e=>{const g=e.target.closest('[data-ndg]');if(g){const rs=(ND.nodes||[]).filter(r=>r.kind===g.dataset.ndg&&r.controllable);const all=rs.every(r=>NDSEL.has(r.name));for(const r of rs)all?NDSEL.delete(r.name):NDSEL.add(r.name);ndDraw();return;}
  const m=e.target.closest('[data-ndm]');if(m)ndConfirm([m.dataset.ndm]);});
@@ -571,7 +572,7 @@ $('ndabort').onclick=()=>ndConfirm([...NDSEL]);
 $('ndcfno').onclick=()=>{ndAbortFor=null;$('ndcf').classList.remove('on');};
 $('ndcfgo').onclick=async()=>{const n=ndAbortFor;ndAbortFor=null;$('ndcf').classList.remove('on');if(n&&n.length)await ndAct(n,'abort');};
 $('ndsave').onclick=async()=>{$('ndsmsg').className='msg';$('ndsmsg').textContent='Saving…';
- try{await api('POST','/v1/fleet/settings',{json:{version:$('ndver').value.trim()||'latest',downloadersPerRunner:+$('ndper').value||4,listing:$('ndlist1').checked?'on':'off',listAllowance:+$('ndallow').value||0,dry:$('nddry').checked,by:'phone'}});
+ try{await api('POST','/v1/fleet/settings',{json:{version:$('ndver').value.trim()||'latest',downloadersPerRunner:+$('ndper').value||4,listing:$('ndlist1').checked?'on':'off',listAllowance:+$('ndallow').value||0,checkUrl:$('ndcheck').value.trim()||undefined,dry:$('nddry').checked,by:'phone'}});
   $('ndsmsg').className='msg ok';$('ndsmsg').textContent='Saved';await ndLoad();}catch(e){$('ndsmsg').className='msg bad';$('ndsmsg').textContent=ndErr(e);}};
 $('fleetlog').addEventListener('toggle',async()=>{if(!$('fleetlog').open)return;$('flog').textContent='Loading…';
  try{const r=await api('GET','/v1/fleet/log?days=3&max=300');$('flog').textContent=(r.entries||[]).slice().reverse().map(x=>x.at.replace('T',' ').slice(0,19)+(x.dry?' [dry]':'')+' '+(x.by||'')+' '+(x.node||'-')+' '+x.action+(x.ok===false?' FAILED':'')+(x.call?' '+x.call+' ->':'')+' '+(x.result||'')).join('\n')||'Empty.';}
