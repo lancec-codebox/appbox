@@ -105,6 +105,8 @@ public sealed class FleetRow
     public string? Since { get; set; }
     public string? Env { get; set; }
     public string? Revision { get; set; }
+    /// <summary>0.13.161: T4: messages in the app's trigger queue (null when not read: dry mode or no queue).</summary>
+    public int? Messages { get; set; }
     public string? Note { get; set; }
 }
 

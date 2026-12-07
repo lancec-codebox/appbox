@@ -5,13 +5,16 @@ namespace IndexNode;
 
 /// <summary>
 /// 0.13.158: the fleet's state machine, run by the check server. Run / Drain / Abort per node; a timed <see cref="TickAsync"/> turns a drained node off once it holds no claims.
-/// T4 (processing) nodes are container apps: Run = an active revision (a new one when the version setting changed), at most one per app and within the environment's GPU quota;
-/// Drain = control nodes.&lt;node&gt;.mode=drain, then the revision is deactivated by the tick; Abort = stop in control and deactivate now (unfinished claims lapse back to the queue).
+/// T4 (processing) nodes are container apps scaled by a KEDA azure-queue rule on their own queue (0.13.161): Run = one never-expiring message in the app's queue, within the environment's GPU quota
+/// (apps in the env whose queue holds a message); Drain = control nodes.&lt;node&gt;.mode=drain, then the tick deletes the messages; Abort = stop in control and delete them now.
+/// The box stops about 5 min after its queue is empty. The server no longer changes a box's version (scripts/mkt4.py upgrade does).
 /// Dry mode (settings.dry) logs every step and calls nothing outside. Every outside call and its result is a line of the fleet log.
 /// </summary>
-public sealed class FleetController(IStore store, Paths paths, IFleetArm? arm, IFleetGitHub? github)
+public sealed class FleetController(IStore store, Paths paths, IFleetQueue? queue, IFleetGitHub? github)
 {
     public Func<DateTimeOffset> Now { get; set; } = () => DateTimeOffset.UtcNow;
+    /// <summary>0.13.161: is the T4 trigger queue configured (FLEET_T4_QUEUE_CONN)?</summary>
+    public bool QueueConfigured => queue != null;
     /// <summary>0.13.160: is a GitHub token there (downloaders can be started)?</summary>
     public bool GitHubConfigured => github is { Configured: true };
     readonly SemaphoreSlim gate = new(1, 1);
@@ -128,13 +131,13 @@ public sealed class FleetController(IStore store, Paths paths, IFleetArm? arm, I
         foreach (var app in f.Settings.Apps)
         {
             var it = f.Nodes.GetValueOrDefault(app.NodeName); recs.TryGetValue(app.NodeName, out var rec); seen.Add(app.NodeName);
-            ArmApp? a = null; string? note = it?.Note;
-            if (!f.Settings.Dry && arm != null) try { a = await arm.GetAppAsync(app.Name, ct); } catch (Exception e) when (e is not OperationCanceledException) { note = "Azure: " + e.Message; }
-            bool active = a != null ? a.ActiveRevisions.Any() : it?.Want is "run" or "drain";
+            int? msgs = null; string? note = it?.Note;
+            if (!f.Settings.Dry && queue != null) try { msgs = await queue.CountAsync(app.Name, ct); } catch (Exception e) when (e is not OperationCanceledException) { note = "queue: " + Redact.Sas(e.Message); }
+            bool active = msgs != null ? msgs > 0 : it?.Want is "run" or "drain";
             rows.Add(new FleetRow
             {
-                Name = app.NodeName, Kind = "processing", Controllable = true, Env = app.Env, Revision = a?.ActiveRevisions.FirstOrDefault()?.Name,
-                State = T4State(it, active, rec) is var st ? st : "", Version = rec != null && Alive(rec) ? rec.Version : a?.Version ?? it?.Version,
+                Name = app.NodeName, Kind = "processing", Controllable = true, Env = app.Env, Messages = msgs,
+                State = T4State(it, active, rec) is var st ? st : "", Version = rec != null && Alive(rec) ? rec.Version : rec?.Version ?? it?.Version,
                 Jobs = Alive(rec) ? rec!.Running.Count : 0, Running = Alive(rec) ? rec!.Running.Select(r => r.Step ?? r.Stage).ToList() : null,
                 LastSeen = rec?.LastSeen, Want = it?.Want, Since = it?.Since, Note = Disagreement(it, st, rec) is { } dn ? (note == null ? dn : note + "; " + dn) : note,
             });
@@ -154,7 +157,7 @@ public sealed class FleetController(IStore store, Paths paths, IFleetArm? arm, I
         return (f.Settings, rows);
     }
 
-    /// <summary>The state follows reality: a fresh heartbeat is running (draining when its control says drain), whatever the last action was; stopped needs no heartbeat and no active revision.</summary>
+    /// <summary>The state follows reality: a fresh heartbeat is running (draining when its control says drain), whatever the last action was; stopped needs no heartbeat and no message in the app's queue; a message without a heartbeat is starting.</summary>
     public string T4State(FleetIntent? it, bool active, NodeInfo? rec)
     {
         if (Alive(rec) && it?.Want == "stopped" && !active && rec!.Running.Count == 0) return "stopped";   // drained and turned off: its last heartbeat is still fresh
@@ -224,66 +227,50 @@ public sealed class FleetController(IStore store, Paths paths, IFleetArm? arm, I
 
     async Task<string> T4ActAsync(FleetFile f, FleetApp app, string action, string by, CancellationToken ct)
     {
-        var s = f.Settings; bool dry = s.Dry || arm == null; var node = app.NodeName;
-        if (!s.Dry && arm == null) throw new InvalidOperationException("Azure is not configured on this server (no managed identity or subscription); turn dry mode on or set it up");
+        var s = f.Settings; bool dry = s.Dry; var node = app.NodeName;
+        if (!dry && queue == null) throw new InvalidOperationException($"the T4 trigger queue is not configured on this server ({FleetQueue.EnvVar}); turn dry mode on or set it up");
         switch (action)
         {
             case "drain":
             {
                 if (f.Nodes.GetValueOrDefault(node)?.Want == "stopped") return "already stopped";
                 await T4ModeAsync(node, "drain", by, ct); SetIntent(f, node, "drain", by);
-                return "draining: it finishes what it holds, then the server turns it off";
+                return "draining: it finishes what it holds, then the server empties its queue and it stops";
             }
             case "abort":
             {
                 await T4ModeAsync(node, "stop", by, ct); SetIntent(f, node, "stopped", by);
-                int n = await DeactivateAllAsync(app, "abort", dry, by, ct);
-                return dry ? "stopped (dry: nothing deactivated)" : n == 0 ? "stopped (no active revision)" : $"stopped: {n} revision(s) deactivated; its unfinished claims return to the queue when their leases lapse";
+                int n = await DeleteMessagesAsync(app, "abort", dry, by, ct);
+                return dry ? "stopped (dry: queue not touched)" : $"stopped: {n} queue message(s) deleted, the box stops after the cooldown (~5 min); its unfinished claims return to the queue when their leases lapse";
             }
             default:
             {
-                var want = s.Version;
                 await T4ModeAsync(node, null, by, ct);   // run: the node's own mode goes before it starts
-                if (dry) { SetIntent(f, node, "run", by, want); await CallAsync(node, "run", $"activate {app.Name} at {want}", true, () => Task.FromResult(""), "", by, ct); return $"running at {want} (dry)"; }
-                var a = await CallAsync(node, "run", $"GET containerApps/{app.Name}", false, () => arm!.GetAppAsync(app.Name, ct), null!, by, ct);
-                bool versionOk = string.Equals(a.Version ?? "latest", want, StringComparison.OrdinalIgnoreCase);
-                if (versionOk && a.ActiveRevisions.Any()) { SetIntent(f, node, "run", by, want); return $"already running ({a.ActiveRevisions.First().Name})"; }
-                // the env's GPU quota: other apps' active revisions in this env (this app's own go off first)
-                int used = await ActiveInEnvAsync(f.Settings, app, by, ct); int quota = s.QuotaOf(app.Env);
-                if (used >= quota) { f.Nodes[node] = f.Nodes.GetValueOrDefault(node) ?? new FleetIntent(); f.Nodes[node].Note = $"waiting: {app.Env} has {used} of {quota} GPUs in use"; throw new InvalidOperationException($"{app.Env} has {used} of {quota} GPU revisions active: drain or abort one first"); }
-                if (!versionOk)
-                {   // an app's old revision must be off before a new one gets a GPU
-                    await DeactivateAllAsync(app, "run", false, by, ct);
-                    await CallAsync(node, "run", $"PATCH containerApps/{app.Name} INDEXNODE_VERSION={want}", false, () => arm!.SetVersionAsync(app.Name, want, s.T4Breaker.ToJsonString(), ct), "", by, ct);
-                    SetIntent(f, node, "run", by, want);
-                    return $"starting a new revision at {want}";
-                }
-                var rev = a.LatestRevision ?? a.Revisions.OrderByDescending(r => r.Created).FirstOrDefault()?.Name ?? throw new InvalidOperationException($"{app.Name} has no revision to activate");
-                await CallAsync(node, "run", $"POST containerApps/{app.Name}/revisions/{rev}/activate", false, () => arm!.ActivateAsync(app.Name, rev, ct), "", by, ct);
-                SetIntent(f, node, "run", by, want);
-                return $"starting ({rev})";
+                if (dry) { SetIntent(f, node, "run", by); await CallAsync(node, "run", $"queue {app.Name}: add 'run' (ttl -1)", true, () => Task.FromResult(""), "", by, ct); return "running (dry)"; }
+                int have = await CallAsync(node, "run", $"queue {app.Name}: count", false, () => queue!.CountAsync(app.Name, ct), 0, by, ct);
+                if (have > 0) { SetIntent(f, node, "run", by); return $"already triggered ({have} message(s) in its queue)"; }
+                // the env's GPU quota: other apps in this env whose queue holds a message
+                int used = await TriggeredInEnvAsync(s, app, by, ct); int quota = s.QuotaOf(app.Env);
+                if (used >= quota) { f.Nodes[node] = f.Nodes.GetValueOrDefault(node) ?? new FleetIntent(); f.Nodes[node].Note = $"waiting: {app.Env} has {used} of {quota} GPUs in use"; throw new InvalidOperationException($"{app.Env} has {used} of {quota} GPU apps triggered: drain or abort one first"); }
+                await CallAsync(node, "run", $"queue {app.Name}: add 'run' (ttl -1)", false, () => queue!.AddAsync(app.Name, "run", ct), "", by, ct);
+                SetIntent(f, node, "run", by);
+                return "starting (message in its queue; the box comes up within a minute or two at the version its app carries)";
             }
         }
     }
 
-    async Task<int> ActiveInEnvAsync(FleetSettings s, FleetApp self, string by, CancellationToken ct)
+    async Task<int> TriggeredInEnvAsync(FleetSettings s, FleetApp self, string by, CancellationToken ct)
     {
         int n = 0;
         foreach (var other in s.Apps.Where(x => x.Env == self.Env && x.Name != self.Name))
-        {
-            var oa = await CallAsync(self.NodeName, "quota", $"GET containerApps/{other.Name}", false, () => arm!.GetAppAsync(other.Name, ct), null!, by, ct);
-            if (oa.ActiveRevisions.Any()) n++;
-        }
+            if (await CallAsync(self.NodeName, "quota", $"queue {other.Name}: count", false, () => queue!.CountAsync(other.Name, ct), 0, by, ct) > 0) n++;
         return n;
     }
 
-    async Task<int> DeactivateAllAsync(FleetApp app, string action, bool dry, string by, CancellationToken ct)
+    async Task<int> DeleteMessagesAsync(FleetApp app, string action, bool dry, string by, CancellationToken ct)
     {
-        if (dry) { await CallAsync(app.NodeName, action, $"deactivate {app.Name}'s active revisions", true, () => Task.FromResult(""), "", by, ct); return 0; }
-        var a = await CallAsync(app.NodeName, action, $"GET containerApps/{app.Name}", false, () => arm!.GetAppAsync(app.Name, ct), null!, by, ct);
-        int n = 0;
-        foreach (var r in a.ActiveRevisions.ToList()) { await CallAsync(app.NodeName, action, $"POST containerApps/{app.Name}/revisions/{r.Name}/deactivate", false, () => arm!.DeactivateAsync(app.Name, r.Name, ct), "", by, ct); n++; }
-        return n;
+        if (dry || queue == null) { await CallAsync(app.NodeName, action, $"queue {app.Name}: delete messages", true, () => Task.FromResult(0), 0, by, ct); return 0; }
+        return await CallAsync(app.NodeName, action, $"queue {app.Name}: delete messages", false, () => queue.DeleteAllAsync(app.Name, ct), 0, by, ct);
     }
 
     async Task<string> DownloaderActAsync(FleetFile f, string node, FleetIntent it, string action, string by, CancellationToken ct)
@@ -403,7 +390,7 @@ public sealed class FleetController(IStore store, Paths paths, IFleetArm? arm, I
 
     // ---------------------------------------------------------------- the tick
 
-    /// <summary>Every 30 s on the check server: a draining T4 that has seen the drain and holds nothing is turned off; one that is gone (offline) is turned off too.</summary>
+    /// <summary>Every 30 s on the check server: a draining T4 that has seen the drain and holds nothing has its queue emptied (it stops after the cooldown); one that is gone (offline) is turned off too.</summary>
     public async Task<int> TickAsync(CancellationToken ct)
     {
         await gate.WaitAsync(ct);
@@ -423,10 +410,10 @@ public sealed class FleetController(IStore store, Paths paths, IFleetArm? arm, I
                 var app = f.Settings.Apps.FirstOrDefault(a => a.NodeName == node);
                 try
                 {
-                    if (app != null) await DeactivateAllAsync(app, "drained", f.Settings.Dry || arm == null, "fleet", ct);
+                    if (app != null) await DeleteMessagesAsync(app, "drained", f.Settings.Dry, "fleet", ct);
                     await T4ModeAsync(node, "stop", "fleet", ct);
                     SetIntent(f, node, "stopped", "fleet").Note = idle ? "drained" : "drained (the node was gone)";
-                    await LogAsync(new FleetLogEntry { By = "fleet", Node = node, Action = "drained", Dry = f.Settings.Dry, Result = (idle ? "no claims left" : "offline") + (app != null ? ": revision deactivated" : ": node stopped") }, ct);
+                    await LogAsync(new FleetLogEntry { By = "fleet", Node = node, Action = "drained", Dry = f.Settings.Dry, Result = (idle ? "no claims left" : "offline") + (app != null ? ": queue emptied" : ": node stopped") }, ct);
                     done++;
                 }
                 catch (FleetCallException e) { it.Note = "drain: " + e.Message; }

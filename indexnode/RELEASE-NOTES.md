@@ -1,3 +1,13 @@
+## 0.13.161
+
+Fleet: the T4s start and stop by a message in their trigger queue; the check server makes no Azure Resource Manager call (owner 2026-12-07: no managed identity; "create a queue in the same storage account ... and create a SAS for that, which we use for our trigger").
+- Each T4 app `ddindex-t4-<n>` scales 0..1 on a KEDA `azure-queue` rule on the queue of the same name in `nexisdrivewus2`: a message = the box runs, an empty queue = it stops about 5 minutes later. The check server reads the connection string from `FLEET_T4_QUEUE_CONN` (app secret `fleett4queue`; a queue-only SAS, sp=rap). Plain REST (x-ms-version 2021-12-02); the SAS never reaches a log or an error message.
+- **Run** adds one message `run` with `messagettl=-1` when the app's queue is empty (never a second one). The env GPU quota (t4-1..4 `ddindex-gpu-env`, t4-5..8 `ddindex-gpu-env2`, 5 each) counts the other apps in that env whose queue holds a message; over quota is refused as before.
+- **Drain** is control `drain` as before; the 30 s tick deletes the app's messages (get with a visibility timeout, delete by pop receipt; no Clear, the SAS has no `d`) once the node has seen the drain and holds nothing, or is gone. **Abort** = control `stop`, then the messages deleted at once.
+- **State**: running = fresh heartbeat; starting = message, no heartbeat yet; stopped = neither. Fleet rows carry `messages` (the queue's count); the phone shows "queue N" / "queue empty".
+- **Version**: the server no longer changes a T4's version; the version setting now applies to downloaders only (T4 upgrades: `scripts/mkt4.py upgrade`). Without the queue configured, real-mode T4 actions say so (`FLEET_T4_QUEUE_CONN`); dry mode logs and touches nothing. Every queue call is a fleet log line. Downloaders unchanged.
+
+
 ## 0.13.160
 
 Fleet control, phase 2: downloaders from the phone and the CLI (owner 2026-12-06: "the downloaders are GitHub runners so they need to kick off a GitHub run").

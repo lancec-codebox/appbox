@@ -8,31 +8,25 @@ public class FleetTests
 {
     static readonly Paths P = new("index/");
 
-    sealed class FakeArm : IFleetArm
+    /// <summary>0.13.161: a fake trigger queue per app; never the real one.</summary>
+    sealed class FakeQueue : IFleetQueue
     {
-        public readonly Dictionary<string, (string Env, string? Version, List<ArmRevision> Revs)> Apps = new();
+        public readonly Dictionary<string, List<string>> Q = new();
         public readonly List<string> Calls = new();
         public bool Forbid;
-        public void Add(string app, string env, bool active, string? version = "latest") => Apps[app] = (env, version, [new ArmRevision(app + "--r1", active, active ? 1 : 0, active ? "Running" : "Stopped", "2026-12-01T00:00:00Z")]);
         void Call(string c) { if (Forbid) throw new InvalidOperationException("dry mode made an outside call: " + c); Calls.Add(c); }
-        public Task<ArmApp> GetAppAsync(string app, CancellationToken ct) { Call("get " + app); var a = Apps[app]; return Task.FromResult(new ArmApp(app, a.Env, a.Revs.Last().Name, a.Version, a.Revs.ToList())); }
-        public Task<string> ActivateAsync(string app, string revision, CancellationToken ct) { Call("activate " + revision); Set(app, revision, true); return Task.FromResult("activated"); }
-        public Task<string> DeactivateAsync(string app, string revision, CancellationToken ct) { Call("deactivate " + revision); Set(app, revision, false); return Task.FromResult("deactivated"); }
-        public Task<string> SetVersionAsync(string app, string version, string breakerJson, CancellationToken ct)
-        {
-            Call($"version {app} {version}"); var a = Apps[app];
-            a.Revs.Add(new ArmRevision(app + "--r" + (a.Revs.Count + 1), true, 1, "Running", "2026-12-06T00:00:00Z")); Apps[app] = (a.Env, version, a.Revs); return Task.FromResult("ok");
-        }
-        void Set(string app, string rev, bool on) { var a = Apps[app]; var i = a.Revs.FindIndex(r => r.Name == rev); a.Revs[i] = a.Revs[i] with { Active = on }; }
+        public Task<int> CountAsync(string queue, CancellationToken ct) { Call("count " + queue); return Task.FromResult(Q.GetValueOrDefault(queue)?.Count ?? 0); }
+        public Task<string> AddAsync(string queue, string text, CancellationToken ct) { Call($"add {queue} {text} ttl=-1"); (Q.TryGetValue(queue, out var l) ? l : Q[queue] = []).Add(text); return Task.FromResult("added"); }
+        public Task<int> DeleteAllAsync(string queue, CancellationToken ct) { Call("delete " + queue); int n = Q.GetValueOrDefault(queue)?.Count ?? 0; Q.Remove(queue); return Task.FromResult(n); }
+        public int Count(string q) => Q.GetValueOrDefault(q)?.Count ?? 0;
     }
 
-    static async Task<(FakeStore Store, FakeArm Arm, FleetController F)> Make(bool dry = false, int quota = 5)
+    static async Task<(FakeStore Store, FakeQueue Q, FleetController F)> Make(bool dry = false, int quota = 5)
     {
-        var store = new FakeStore(); var arm = new FakeArm();
-        for (int i = 1; i <= 8; i++) arm.Add($"ddindex-t4-{i}", i <= 4 ? "ddindex-gpu-env" : "ddindex-gpu-env2", false);
-        var f = new FleetController(store, P, arm, null);
+        var store = new FakeStore(); var q = new FakeQueue();
+        var f = new FleetController(store, P, q, null);
         await f.SetSettingsAsync(new JsonObject { ["dry"] = dry, ["defaultEnvQuota"] = quota }, "test", default);
-        return (store, arm, f);
+        return (store, q, f);
     }
 
     static async Task<ControlFile> Control(FakeStore s) => ControlFile.Parse((await s.GetAsync(P.Control, default))?.Data);
@@ -44,82 +38,92 @@ public class FleetTests
     [Fact]
     public async Task DryModeCallsNothingAndKeepsTheIntent()
     {
-        var (store, arm, f) = await Make(dry: true); arm.Forbid = true;
+        var (store, q, f) = await Make(dry: true); q.Forbid = true;
         var r = await f.ActAsync(["ddindex-t4-1"], "run", "test", default);
         Assert.True(r[0].Ok, r[0].Message);
         Assert.Equal("run", (await f.ReadAsync(default)).Nodes["t4-1"].Want);
         r = await f.ActAsync(["ddindex-t4-1"], "abort", "test", default);
         Assert.True(r[0].Ok, r[0].Message);
-        Assert.Empty(arm.Calls);
+        await f.ListAsync(default);
+        Assert.Empty(q.Calls);
         var log = await f.ReadLogAsync(1, 100, default);
         Assert.Contains(log, e => e.Dry && e.Node == "t4-1" && e.Action == "run");
         Assert.Equal("stop", (await Control(store)).NodeMode("t4-1-a1b2c3", "t4-1"));
     }
 
     [Fact]
-    public async Task RunActivatesTheRevisionAndClearsTheNodeMode()
+
+    public async Task WithoutAQueueRealModeIsRefusedClearly()
     {
-        var (store, arm, f) = await Make();
+        var f = new FleetController(new FakeStore(), P, null, null);
+        await f.SetSettingsAsync(new JsonObject { ["dry"] = false }, "test", default);
+        var r = await f.ActAsync(["ddindex-t4-1"], "run", "test", default);
+        Assert.False(r[0].Ok); Assert.Contains("FLEET_T4_QUEUE_CONN", r[0].Message);
+    }
+
+    [Fact]
+    public async Task RunAddsOneNeverExpiringMessageAndClearsTheNodeMode()
+    {
+        var (store, q, f) = await Make();
         await ControlWatcher.SetNodeModeAsync(store, P, ["t4-2"], "stop", "test", default);
         var r = await f.ActAsync(["ddindex-t4-2"], "run", "test", default);
         Assert.True(r[0].Ok, r[0].Message);
-        Assert.Contains("activate ddindex-t4-2--r1", arm.Calls);
+        Assert.Contains("add ddindex-t4-2 run ttl=-1", q.Calls);
+        Assert.Equal(1, q.Count("ddindex-t4-2"));
         Assert.Null((await Control(store)).NodeMode(null, "t4-2"));
         var (_, rows) = await f.ListAsync(default);
-        Assert.Equal("starting", rows.Single(x => x.Name == "t4-2").State);   // active, the node not seen since
+        var row = rows.Single(x => x.Name == "t4-2");
+        Assert.Equal("starting", row.State); Assert.Equal(1, row.Messages);   // a message, no heartbeat yet
         await Heartbeat(store, "t4-2", "working", 1, DateTimeOffset.UtcNow.AddSeconds(5));
         (_, rows) = await f.ListAsync(default);
         Assert.Equal("running", rows.Single(x => x.Name == "t4-2").State);
-        // a second Run on a running app calls nothing new
-        int n = arm.Calls.Count(c => c.StartsWith("activate", StringComparison.Ordinal));
-        await f.ActAsync(["ddindex-t4-2"], "run", "test", default);
-        Assert.Equal(n, arm.Calls.Count(c => c.StartsWith("activate", StringComparison.Ordinal)));
+        // a second Run adds no second message
+        r = await f.ActAsync(["ddindex-t4-2"], "run", "test", default);
+        Assert.True(r[0].Ok, r[0].Message);
+        Assert.Equal(1, q.Count("ddindex-t4-2"));
+        Assert.Contains(await f.ReadLogAsync(1, 100, default), e => e.Call == "queue ddindex-t4-2: add 'run' (ttl -1)" && e.Ok);
     }
 
     [Fact]
-    public async Task TheEnvQuotaIsRespected()
+    public async Task NoMessageAndNoHeartbeatIsStopped()
     {
-        var (_, arm, f) = await Make(quota: 2);
-        arm.Add("ddindex-t4-1", "ddindex-gpu-env", true); arm.Add("ddindex-t4-3", "ddindex-gpu-env", true);
+        var (_, _, f) = await Make();
+        var (_, rows) = await f.ListAsync(default);
+        var row = rows.Single(x => x.Name == "t4-7");
+        Assert.Equal("stopped", row.State); Assert.Equal(0, row.Messages);
+    }
+
+    [Fact]
+    public async Task TheEnvQuotaIsCountedByQueue()
+    {
+        var (_, q, f) = await Make(quota: 2);
+        q.Q["ddindex-t4-1"] = ["run"]; q.Q["ddindex-t4-3"] = ["run"];
         var r = await f.ActAsync(["ddindex-t4-2", "ddindex-t4-5"], "run", "test", default);
         Assert.False(r[0].Ok); Assert.Contains("2 of 2", r[0].Message);
-        Assert.DoesNotContain("activate ddindex-t4-2--r1", arm.Calls);
+        Assert.Equal(0, q.Count("ddindex-t4-2"));
         Assert.True(r[1].Ok, r[1].Message);   // the other environment has room
-        Assert.Contains("activate ddindex-t4-5--r1", arm.Calls);
+        Assert.Equal(1, q.Count("ddindex-t4-5"));
     }
 
     [Fact]
-    public async Task AVersionChangeTurnsTheOldRevisionOffFirst()
+    public async Task DrainEmptiesTheQueueWhenTheNodeHoldsNothing()
     {
-        var (_, arm, f) = await Make();
-        arm.Add("ddindex-t4-1", "ddindex-gpu-env", true, "0.13.150");
-        await f.SetSettingsAsync(new JsonObject { ["version"] = "0.13.158" }, "test", default);
-        var r = await f.ActAsync(["ddindex-t4-1"], "run", "test", default);
-        Assert.True(r[0].Ok, r[0].Message);
-        int off = arm.Calls.IndexOf("deactivate ddindex-t4-1--r1"), make = arm.Calls.IndexOf("version ddindex-t4-1 0.13.158");
-        Assert.True(off >= 0 && make > off, string.Join("; ", arm.Calls));
-        Assert.Single(arm.Apps["ddindex-t4-1"].Revs, x => x.Active);
-    }
-
-    [Fact]
-    public async Task DrainCompletesIntoStoppedWhenTheNodeHoldsNothing()
-    {
-        var (store, arm, f) = await Make();
+        var (store, q, f) = await Make();
         await f.ActAsync(["ddindex-t4-3"], "run", "test", default);
         var r = await f.ActAsync(["ddindex-t4-3"], "drain", "test", default);
         Assert.True(r[0].Ok, r[0].Message);
+        Assert.Equal(1, q.Count("ddindex-t4-3"));   // drain itself leaves the message
         Assert.Equal(Level.Drain, (await Control(store)).Effective("process", "t4-3-a1b2c3", "t4-3"));
-        Assert.Equal(Level.Run, (await Control(store)).Effective("process", "t4-4-a1b2c3", "t4-4"));   // the others go on
-        // still working: nothing happens
+        Assert.Equal(Level.Run, (await Control(store)).Effective("process", "t4-4-a1b2c3", "t4-4"));
         await Heartbeat(store, "t4-3", "draining", 2, DateTimeOffset.UtcNow.AddSeconds(5));
         Assert.Equal(0, await f.TickAsync(default));
-        Assert.Single(arm.Apps["ddindex-t4-3"].Revs, x => x.Active);
+        Assert.Equal(1, q.Count("ddindex-t4-3"));
         var (_, rows) = await f.ListAsync(default);
         Assert.Equal("draining", rows.Single(x => x.Name == "t4-3").State);
-        // its last upload is done: the server turns it off
         await Heartbeat(store, "t4-3", "draining", 0, DateTimeOffset.UtcNow.AddSeconds(10));
         Assert.Equal(1, await f.TickAsync(default));
-        Assert.DoesNotContain(arm.Apps["ddindex-t4-3"].Revs, x => x.Active);
+        Assert.Contains("delete ddindex-t4-3", q.Calls);
+        Assert.Equal(0, q.Count("ddindex-t4-3"));
         Assert.Equal("stopped", (await f.ReadAsync(default)).Nodes["t4-3"].Want);
         (_, rows) = await f.ListAsync(default);
         Assert.Equal("stopped", rows.Single(x => x.Name == "t4-3").State);
@@ -129,24 +133,32 @@ public class FleetTests
     [Fact]
     public async Task AnIdleRecordFromBeforeTheDrainDoesNotCount()
     {
-        var (store, arm, f) = await Make();
+        var (store, q, f) = await Make();
         await f.ActAsync(["ddindex-t4-4"], "run", "test", default);
         await Heartbeat(store, "t4-4", "idle", 0, DateTimeOffset.UtcNow.AddMinutes(-1));   // written before the drain
         await f.ActAsync(["ddindex-t4-4"], "drain", "test", default);
         Assert.Equal(0, await f.TickAsync(default));
-        Assert.Single(arm.Apps["ddindex-t4-4"].Revs, x => x.Active);
+        Assert.Equal(1, q.Count("ddindex-t4-4"));
     }
 
     [Fact]
-    public async Task AbortStopsAtOnce()
+    public async Task AbortDeletesTheMessagesAtOnce()
     {
-        var (store, arm, f) = await Make();
+        var (store, q, f) = await Make();
         await f.ActAsync(["ddindex-t4-6"], "run", "test", default);
         await Heartbeat(store, "t4-6", "working", 3, DateTimeOffset.UtcNow.AddSeconds(5));
         var r = await f.ActAsync(["ddindex-t4-6"], "abort", "test", default);
         Assert.True(r[0].Ok, r[0].Message);
-        Assert.DoesNotContain(arm.Apps["ddindex-t4-6"].Revs, x => x.Active);
+        Assert.Equal(0, q.Count("ddindex-t4-6"));
         Assert.Equal(Level.Stop, (await Control(store)).Effective("download", "t4-6-a1b2c3", null));
+    }
+
+    [Fact]
+    public void TheConnectionStringIsParsed()
+    {
+        var p = FleetQueue.Parse("QueueEndpoint=https://acct.queue.core.windows.net;SharedAccessSignature=?sv=x&sig=y");
+        Assert.Equal("https://acct.queue.core.windows.net/", p!.Value.Endpoint); Assert.Equal("sv=x&sig=y", p.Value.Sas);
+        Assert.Null(FleetQueue.Parse("")); Assert.Null(FleetQueue.Parse("BlobEndpoint=https://x/"));
     }
 
     [Fact]

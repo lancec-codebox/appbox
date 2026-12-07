@@ -151,11 +151,11 @@
   <div id="ndlist"></div>
   <div class="pad" style="border-top:1px solid var(--line);padding-top:8px"><div style="display:flex;gap:8px;align-items:center"><span style="flex:1">Start downloaders<small id="ndstarth" style="display:block;color:var(--mute)">New GitHub runs with the settings below</small></span><input type="number" id="ndcount" min="1" max="64" value="4" style="width:4.5em;text-align:right"><button class="b p" id="ndstart">Start</button></div></div></div>
  <div class="card"><h2>Fleet settings</h2>
-  <label class="f"><span>Version<small>latest or x.y.z; nodes pull it when they start (upgrade = Drain, then Run)</small></span><input type="text" id="ndver" style="width:7.5em;text-align:right" autocapitalize="off" spellcheck="false"></label>
+  <label class="f"><span>Version<small>latest or x.y.z; downloaders pull it when they start. T4 boxes keep the version their app carries (change it with mkt4.py upgrade)</small></span><input type="text" id="ndver" style="width:7.5em;text-align:right" autocapitalize="off" spellcheck="false"></label>
   <label class="f"><span>Downloaders per runner</span><input type="number" id="ndper" min="1" max="8"></label>
   <label class="f"><span>Listing<small>Downloaders run listings (the refresh stage)</small></span><input type="checkbox" id="ndlist1"></label>
   <label class="f"><span>List allowance<small>List operations per downloader run; 0 = none</small></span><input type="number" id="ndallow" min="0"></label>
-  <label class="f"><span>Dry mode<small>Log the actions; call neither Azure nor GitHub</small></span><input type="checkbox" id="nddry"></label>
+  <label class="f"><span>Dry mode<small>Log the actions; touch neither the T4 queues nor GitHub</small></span><input type="checkbox" id="nddry"></label>
   <div class="pad"><div class="btns" style="margin-top:0"><button class="b p" id="ndsave">Save fleet settings</button></div><div class="msg" id="ndsmsg"></div></div></div>
  <div class="ndbar"><span class="sp" id="ndsel">Nothing selected</span><button class="b p" id="ndrun" disabled>Run</button><button class="b" id="nddrain" disabled>Drain</button><button class="b" id="ndabort" disabled aria-label="More: abort">…</button></div>
 </div>
@@ -203,7 +203,7 @@
   <pre id="crash" class="small" style="display:none"></pre>
   <div class="pad"><div class="btns" style="margin-top:8px"><button class="b p" id="copyd">Copy diagnostics</button><button class="b" id="cleard">Clear</button></div><div class="msg" id="diagmsg"></div></div>
   <details><summary>Recent log (kept across restarts)</summary><pre id="dlog" class="small"></pre></details>
-  <details id="fleetlog"><summary>Fleet log (check server: every run, drain, abort and Azure call)</summary><pre id="flog" class="small">Opening loads it.</pre></details></div>
+  <details id="fleetlog"><summary>Fleet log (check server: every run, drain, abort and queue call)</summary><pre id="flog" class="small">Opening loads it.</pre></details></div>
  <div class="savebar"><button class="b p" id="save">Save settings</button><span class="msg" id="savemsg" style="margin:0"></span></div>
 </div>
 </main>
@@ -537,7 +537,7 @@ function ndDraw(){const rows=(ND&&ND.nodes)||[];for(const k of [...NDSEL])if(!ro
  const groups=[['processing','Processing'],['downloader','Downloaders'],['service','Services']];let h='';
  for(const [k,t] of groups){const g=rows.filter(r=>r.kind===k);if(!g.length)continue;const on=g.filter(r=>r.controllable).length;
   h+='<div class="ndg"><span style="flex:1">'+t+' · '+g.filter(r=>r.state==='running').length+' running of '+g.length+'</span>'+(on?'<button class="b" style="min-height:28px;padding:2px 10px" data-ndg="'+k+'">Select</button>':'')+'</div>';
-  for(const r of g){const sub=[r.version?(/^\d/.test(r.version)?'v':'')+r.version:'',r.jobs?r.jobs+' job'+(r.jobs>1?'s':'')+(r.running&&r.running.length?' ('+r.running.slice(0,3).join(', ')+')':''):'',r.lastSeen?'seen '+ago(r.lastSeen):'',r.note||''].filter(Boolean).join(' · ');
+  for(const r of g){const sub=[r.version?(/^\d/.test(r.version)?'v':'')+r.version:'',r.jobs?r.jobs+' job'+(r.jobs>1?'s':'')+(r.running&&r.running.length?' ('+r.running.slice(0,3).join(', ')+')':''):'',r.messages!=null?(r.messages?'queue '+r.messages:'queue empty'):'',r.lastSeen?'seen '+ago(r.lastSeen):'',r.note||''].filter(Boolean).join(' · ');
    h+='<div class="nd'+(r.controllable?'':' ro')+'">'+(r.controllable?'<input type="checkbox" data-nd="'+esc(r.name)+'"'+(NDSEL.has(r.name)?' checked':'')+'>':'<span style="flex:0 0 20px"></span>')+
     '<span class="nm">'+esc(r.name)+'<small>'+esc(sub||'–')+'</small></span><span class="chip st-'+esc(r.state)+'">'+esc(r.state)+'</span>'+
     (r.controllable?'<button class="more" data-ndm="'+esc(r.name)+'" aria-label="More">…</button>':'')+'</div>';}}

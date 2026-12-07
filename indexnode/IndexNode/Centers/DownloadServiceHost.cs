@@ -21,11 +21,11 @@ public static class DownloadServiceHost
         svc.NodeOn = id => control.Current.Effective("download", id, Fleet.NameOfId(id)) == Level.Run;   // 0.13.158: nodes.<name>.mode drain|stop: no hand-over
         svc.StageOn = st => control.Effective(st) == Level.Run;   // 0.13.55: a download is checked again when the index was built after its check
         server.Downloads = svc;
-        // 0.13.158: fleet control (GET /v1/fleet, POST /v1/fleet/actions); Azure through this container app's managed identity, when it has one
+        // 0.13.158: fleet control (GET /v1/fleet, POST /v1/fleet/actions); 0.13.161: T4s start and stop by a message in their trigger queue
         FleetController? fleet = null;
-        fleet = new FleetController(store, paths, FleetArm.Available ? new FleetArm(new HttpClient { Timeout = TimeSpan.FromSeconds(60) }, () => fleet!.Settings.Subscription, () => fleet!.Settings.ResourceGroup) : null, FleetGitHub.FromEnvironment(new HttpClient { Timeout = TimeSpan.FromSeconds(60) }));
+        fleet = new FleetController(store, paths, FleetQueue.FromEnvironment(new HttpClient { Timeout = TimeSpan.FromSeconds(30) }), FleetGitHub.FromEnvironment(new HttpClient { Timeout = TimeSpan.FromSeconds(60) }));
         server.Fleet = fleet;
-        Log.Info("fleet: " + (FleetArm.Available ? "Azure through the managed identity" : "no managed identity: Azure actions need dry mode") + "; GitHub: " + (fleet.GitHubConfigured ? "token configured" : "no GitHub token configured (FLEET_GITHUB_TOKEN): downloaders cannot be started"));
+        Log.Info("fleet: T4 " + (fleet.QueueConfigured ? "through the trigger queues" : "trigger queue not configured (" + FleetQueue.EnvVar + "): T4 actions need dry mode") + "; GitHub: " + (fleet.GitHubConfigured ? "token configured" : "no GitHub token configured (FLEET_GITHUB_TOKEN): downloaders cannot be started"));
         _ = Task.Run(async () =>
         {
             var name = paths.DownloadQueue.Prefix + "jobs/download/service.json"; string? lease = null; bool loaded = false;
