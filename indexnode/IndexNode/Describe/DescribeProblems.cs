@@ -53,6 +53,7 @@ public static class DescribeProblems
     static JsonObject? First(string dir, params string[] names) { foreach (var n in names) if (Load(Path.Combine(dir, n)) is { } o) return o; return null; }
 
     /// <summary>The repair prompt: the problem record, the entry as it stands (title, description, plot, cast with faces, tags), the roster and the fixed claims; no transcript.</summary>
+    // run/cast.json is the cast step's answer BEFORE the repair: the repair reads it as its input. The result (after the repair and the merges) is v3/cast/checked.json, written by WindowedEntry.Build.
     public static string Prompt(string dir, List<JsonObject> rows)
     {
         var desc = Load(Path.Combine(dir, "description.json")) ?? new JsonObject(); var plot = Load(Path.Combine(dir, "plot.json")) ?? new JsonObject();
@@ -164,8 +165,7 @@ public static class DescribeProblems
                 case "cast.same":
                     var arr = cast["cast"] as JsonArray ?? []; var drop = arr.OfType<JsonObject>().FirstOrDefault(m => S(m["c"]) == c);
                     if (drop == null || !arr.OfType<JsonObject>().Any(m => S(m["c"]) == to)) break;
-                    arr.Remove(drop);
-                    foreach (var f in (faces["faces"] as JsonArray ?? []).OfType<JsonObject>().Where(f => S(f["c"]) == c)) f["c"] = to;
+                    Cast.Collapse(arr, new Dictionary<string, string> { [c!] = to }, faces["faces"] as JsonArray);   // one row for to: higher role, villain if either, faces joined
                     if (roster?["characters"] is JsonArray rc && rc.OfType<JsonObject>().Any(x => S(x["id"]) == to) && rc.OfType<JsonObject>().Any(x => S(x["id"]) == c)) Windowed.MergeSame(rc, new(), to, c!, S(r["why"]) ?? "repair", []);
                     break;
             }

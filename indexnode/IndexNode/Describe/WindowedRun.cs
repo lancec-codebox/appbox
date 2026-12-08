@@ -446,6 +446,8 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
                 // roster corrections: to the roster and the window records, so plot, description, cast, tags, faces and critic read the corrected cast
                 var (rf, rlist, rlog) = Windowed.ApplyRosterFixes(roster, wins, rfix, gone);
                 res["sameFixup"] = rlist.Count(x => Windowed.PyStr(x?["field"]) == "same" && x?["applied"]?.GetValue<bool>() == true);
+                // 0.13.172: the fix-up's merges join the gone map, so the entry folds their cast rows too
+                Save(Path.Combine(dir, "same.json"), new JsonObject { ["same"] = sameRows.DeepClone(), ["gone"] = new JsonObject(gone.Select(kv => KeyValuePair.Create(kv.Key, (JsonNode?)kv.Value))) });
                 roster = rf; Save(Path.Combine(dir, "roster.fixed.json"), new JsonObject { ["v"] = 1, ["upload"] = id, ["premise"] = premise?.DeepClone(), ["characters"] = rf.DeepClone() });
                 Save(Path.Combine(dir, "roster.fixes.json"), new JsonObject { ["roster"] = rlist, ["log"] = new JsonArray(rlog.Select(x => (JsonNode?)x).ToArray()) });
                 res["rosterFixes"] = rlist.Count; res["rosterFixesApplied"] = rlist.Count(x => x?["applied"]?.GetValue<bool>() == true);
@@ -463,6 +465,7 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
             await CallAsync("D.0", "plot", DD, Windowed.IData("record_plot"), dkey, null, ct);
             var got = await Task.WhenAll(dsteps.Select(async k => (k, v: await CallAsync("D." + k, k, DD, Windowed.ID(src, k, DD, DescribeTools.NameOf(k)!), dkey, null, ct))));
             foreach (var (k, v) in got) { if (v == null) return Done("failed", $"{k} has no answer"); outs[k] = v; Save(Path.Combine(dir, k + ".json"), v); }
+                // cast.json here is the cast step's raw answer, before the repair and the cast merges; the result is v3/cast/checked.json (WindowedEntry.Build)
         }
         // faces [H, W[all], F] when the export has face frames
         var fp = Path.Combine(src, "faces", "prompt.json");

@@ -14,6 +14,36 @@ public static class Cast
     public const string Folder = "cast";
     public static readonly string[] Roles = ["female lead", "male lead", "second female lead", "second male lead", "main", "supporting", "minor"];
 
+    /// <summary>
+    /// 0.13.172: after a same-person merge (window, fix-up or repair) the cast has exactly one row per character. Each id is redirected through gone
+    /// (dropped id -> kept id); rows that share an id become one: the first row's text, the higher role (lower index in <see cref="Roles"/>), villain if either was,
+    /// faces joined. Face rows (faces[].c) are redirected the same way. Returns the number of rows folded away.
+    /// </summary>
+    public static int Collapse(JsonArray cast, IReadOnlyDictionary<string, string>? gone, JsonArray? faces = null)
+    {
+        static string? Id(JsonNode? n) => n is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
+        static int Rank(string? r) { var i = Array.IndexOf(Roles, r ?? ""); return i < 0 ? Roles.Length : i; }
+        string? To(string? id) => id == null || gone == null ? id : Windowed.Redirect(gone, id) ?? id;
+        if (faces != null) foreach (var f in faces.OfType<JsonObject>()) if (Id(f["c"]) is { } fc && To(fc) is { } t && t != fc) f["c"] = t;
+        var keep = new Dictionary<string, JsonObject>(); var extra = new List<JsonObject>();
+        foreach (var m in cast.OfType<JsonObject>())
+        {
+            var id = To(Id(m["c"])); if (id == null) continue;
+            if (id != Id(m["c"])) m["c"] = id;
+            if (!keep.TryGetValue(id, out var k)) { keep[id] = m; continue; }
+            if (Rank(Id(m["role"])) < Rank(Id(k["role"]))) k["role"] = Id(m["role"]);
+            if ((bool?)m["villain"] == true) k["villain"] = true;
+            if (m["faces"] is JsonArray mf)
+            {
+                var kf = k["faces"] as JsonArray ?? (JsonArray)(k["faces"] = new JsonArray());
+                foreach (var f in mf) if (!kf.Any(x => JsonNode.DeepEquals(x, f))) kf.Add(f?.DeepClone());
+            }
+            extra.Add(m);
+        }
+        foreach (var m in extra) cast.Remove(m);
+        return extra.Count;
+    }
+
     static JsonObject Json(string f) => JsonNode.Parse(File.ReadAllText(f)) as JsonObject ?? throw new ArgumentException(f + " is not a JSON object");
 
     /// <summary>Per roster id: face samples on screen, the faces, named lines, claims that mention the character.</summary>

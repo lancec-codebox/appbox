@@ -50,6 +50,9 @@ public static class WindowedEntry
         desc = (JsonObject)desc!.DeepClone(); plot = (JsonObject)plot!.DeepClone(); cast = (JsonObject)cast!.DeepClone(); faces = (JsonObject)faces.DeepClone();
         roster = (JsonObject)roster!.DeepClone();
         DescribeProblems.Overlay(desc, plot, cast, faces, repairs, roster);
+        // 0.13.172: one cast row per character after the window and fix-up merges too (same.json's gone map: dropped id -> kept id)
+        var gone = (Load(Path.Combine(dir, "same.json"))?["gone"] as JsonObject ?? []).Where(kv => kv.Value is JsonValue).ToDictionary(kv => kv.Key, kv => (string)kv.Value!);
+        Cast.Collapse(cast["cast"] as JsonArray ?? [], gone, faces["faces"] as JsonArray);
         var v3 = Path.Combine(dir, Sub);
         if (Directory.Exists(v3)) Directory.Delete(v3, true);
         void Put(string rel, JsonNode n) { var f = Path.Combine(v3, rel); Directory.CreateDirectory(Path.GetDirectoryName(f)!); File.WriteAllText(f, n.ToJsonString(Pretty)); }
@@ -69,6 +72,7 @@ public static class WindowedEntry
             cc["faces"] = new JsonArray(fl.Where(f => (string?)f["c"] == id).OrderBy(f => Rank((string?)f["sure"])).Select(f => (JsonNode?)(int)f["face"]!).ToArray());
             castOut.Add(cc);
         }
+        // THE RESULT: v3/cast/checked.json is the cast as written into the entry (after the repair and the merges). run/cast.json is the cast step's raw answer, before both: never read it as the result.
         Put(Path.Combine(Cast.Folder, "checked.json"), new JsonObject { ["v"] = 1, ["cast"] = castOut });
         Put(Path.Combine("critic", "decision.json"), critic!.DeepClone());
         Put(Path.Combine("review", "corrections.json"), new JsonObject { ["v"] = 1, ["after"] = new JsonObject(), ["corrections"] = new JsonArray(), ["note"] = "windowed flow: no review step" });
