@@ -31,6 +31,10 @@ public sealed class ActorsStage(IStore store, ActorsBuild.Probe? probe = null, d
 
     public async Task RunAsync(JobContext ctx)
     {
+        // The job's r50 model is a shared CUDA session, and the end of every GPU section of the other lane disposes all shared CUDA sessions (GpuGate.Unload).
+        // Outside the lock that happened under a running actors job: onnxruntime's "SequentialExecutionPlan ... _M_is_engaged()" assertion and the node ended with exit code 139
+        // (2026-12-08: t4-3 four times in 31 minutes, t4-1 three times in 8; the uploads it held came back with epochs up to 7). So the actors job holds the card like any GPU step.
+        using var card = await GpuGate.SectionAsync(OrtOptions.Device, "actors", ctx.Token);
         var io = new ActorsIO(ctx.Store, ctx.Paths, dry, outLocal); ctx.Report("actors", "units");
         var q = ctx.Queue; List<string>? qpreds = q?.Read(st => st.Get(ctx.BlobName)?.Seq is { } me ? st.Subjects.Values.Where(x => x.Seq is { } sq && sq < me && PredKindOf(st, x.Id) != PredKind.Skip).OrderBy(x => x.Seq).ThenBy(x => x.Id, StringComparer.Ordinal).Select(x => x.Id).ToList() : new List<string>());
         // 0.13.27: predecessors (a) and which are AI (b) come from the queue this node holds; its own grouping record (c) from its own video.json. No read of the aggregate.

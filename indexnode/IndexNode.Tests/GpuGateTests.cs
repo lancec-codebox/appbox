@@ -26,6 +26,27 @@ public class GpuGateTests
         finally { GpuGate.Unload = prev; }
     }
     [Fact]
+    public async Task The_actors_job_waits_for_the_card_and_its_end_releases_no_models()
+    {
+        // 2026-12-08: the actors job ran its r50 model outside the lock; the other lane's section end disposed the shared CUDA sessions under it and the node crashed (exit 139)
+        int n = 0; var prev = GpuGate.Unload; GpuGate.Unload = () => n++;
+        try
+        {
+            Assert.Null(await GpuGate.SectionAsync("cpu", "actors", default));   // a CPU node: no lock
+            var upload = await GpuGate.SectionAsync("cuda", "sscd", default); Assert.NotNull(upload);
+            var actors = GpuGate.SectionAsync("cuda", "actors", default);
+            await Task.Delay(100); Assert.False(actors.IsCompleted);          // the other lane's section holds the card: the actors job waits
+            upload!.Dispose(); Assert.Equal(1, n);                              // that section's end releases the models: nothing of the actors job is running yet
+            var got = await actors.WaitAsync(TimeSpan.FromSeconds(5)); Assert.NotNull(got);
+            var next = GpuGate.SectionAsync("cuda", "cast", default);
+            await Task.Delay(100); Assert.False(next.IsCompleted);            // and while the actors job has the card no section starts (so none can end and unload)
+            got!.Dispose(); Assert.Equal(1, n);                                 // actors is not a step whose models are released
+            (await next.WaitAsync(TimeSpan.FromSeconds(5)))!.Dispose(); Assert.Equal(2, n);
+        }
+        finally { GpuGate.Unload = prev; }
+    }
+
+    [Fact]
     public void Models_are_released_after_a_GPU_step_on_a_cuda_node()
     {
         int n = 0; var prev = GpuGate.Unload; GpuGate.Unload = () => n++;
