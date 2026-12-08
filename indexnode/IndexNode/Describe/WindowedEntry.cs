@@ -48,7 +48,8 @@ public static class WindowedEntry
         if (bad.Count > 0) return (null, bad, fix);
         // 0.13.171: the applied repairs over copies of the step outputs (the run's own files are never changed)
         desc = (JsonObject)desc!.DeepClone(); plot = (JsonObject)plot!.DeepClone(); cast = (JsonObject)cast!.DeepClone(); faces = (JsonObject)faces.DeepClone();
-        DescribeProblems.Overlay(desc, plot, cast, faces, repairs);
+        roster = (JsonObject)roster!.DeepClone();
+        DescribeProblems.Overlay(desc, plot, cast, faces, repairs, roster);
         var v3 = Path.Combine(dir, Sub);
         if (Directory.Exists(v3)) Directory.Delete(v3, true);
         void Put(string rel, JsonNode n) { var f = Path.Combine(v3, rel); Directory.CreateDirectory(Path.GetDirectoryName(f)!); File.WriteAllText(f, n.ToJsonString(Pretty)); }

@@ -33,6 +33,8 @@ public sealed class DescribeRunConfig
     public bool? AllowUnfixed { get; set; }
     /// <summary>0.13.171: the critic call (default off); when on its findings only add rows to the problem record.</summary>
     public bool? Critic { get; set; }
+    /// <summary>D6: describe.roster = windowed (default: the windows build the roster) or whole (one roster call over the whole transcript; windows write claims against it).</summary>
+    public string? Roster { get; set; }
     /// <summary>0.13.171: the repair call's endpoint, key, model and effort; each defaults to the fix-up's (so the claude-serve limit covers both).</summary>
     public string? RepairBaseUrl { get; set; }
     public string? RepairKey { get; set; }
@@ -68,12 +70,13 @@ public sealed class DescribeRunConfig
             RepairKey = Pick(F("repair-key", "REPAIR_KEY", file?.RepairKey), F("fixup-key", "FIXUP_KEY", file?.FixupKey)),
             RepairModel = Pick(F("repair-model", "REPAIR_MODEL", file?.RepairModel), F("fixup-model", "FIXUP_MODEL", file?.FixupModel), DefaultFixupModel),
             RepairEffort = Pick(F("repair-effort", "REPAIR_EFFORT", file?.RepairEffort), F("fixup-effort", "FIXUP_EFFORT", file?.FixupEffort), DefaultEffort),
+            Roster = F("roster", "ROSTER", file?.Roster)?.ToLowerInvariant() is "whole" ? "whole" : "windowed",
             AllowUnfixed = F("allow-unfixed", "ALLOW_UNFIXED", file?.AllowUnfixed is { } au ? (au ? "on" : "off") : null)?.ToLowerInvariant() is "on" or "true" or "1" or "yes" or "",
         };
     }
 
     /// <summary>One line without keys.</summary>
-    public string Describe() => $"writer={WriterModel} effort={WriterEffort} api={WriterApi} base-url={WriterBaseUrl ?? "(none)"} fallback={WriterFallbackBaseUrl ?? "(none)"}; fixup={(Fixup == true ? "on" : "off")} model={FixupModel} effort={FixupEffort} base-url={FixupBaseUrl ?? "(none)"}; rules={RulesFile ?? "(store)"} backlog={FixupBacklog} allow-unfixed={(AllowUnfixed == true ? "on" : "off")}; critic={(Critic == true ? "on" : "off")}; repair model={RepairModel} base-url={RepairBaseUrl ?? "(none)"}";
+    public string Describe() => $"writer={WriterModel} effort={WriterEffort} api={WriterApi} base-url={WriterBaseUrl ?? "(none)"} fallback={WriterFallbackBaseUrl ?? "(none)"}; fixup={(Fixup == true ? "on" : "off")} model={FixupModel} effort={FixupEffort} base-url={FixupBaseUrl ?? "(none)"}; rules={RulesFile ?? "(store)"} backlog={FixupBacklog} allow-unfixed={(AllowUnfixed == true ? "on" : "off")}; critic={(Critic == true ? "on" : "off")}; roster={Roster ?? "windowed"}; repair model={RepairModel} base-url={RepairBaseUrl ?? "(none)"}";
 }
 
 /// <summary>
@@ -256,6 +259,16 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
         var rows0 = new List<JsonObject>();
         var (p0, bad0) = WindowedEntry.Plan(dir, id, "", work, allowUnfixed: true, problems: rows0, repairs: []);
         if (p0 == null) { res["problems"] = new JsonObject { ["skipped"] = string.Join("; ", bad0) }; return null; }   // a missing input: the stage reports it
+        // D3: a same row that failed its guards (a window's or the fix-up's) is a problem row
+        foreach (var s in (Load(Path.Combine(dir, "same.json"))?["same"] as JsonArray ?? []).OfType<JsonObject>().Where(s => (bool?)s["applied"] != true))
+            rows0.Add(DescribeProblems.Row("check:same-refused", "roster", "cast.same", $"{s["source"]}: {Windowed.PyStr(s["drop"])} said to be the same person as {Windowed.PyStr(s["keep"])} ({Windowed.PyStr(s["why"])}); refused: {s["dropped"]}", Windowed.PyStr(s["drop"]), ["cast.same"], s["times"]?.DeepClone() as JsonArray));
+        // D3: a same row whose guards refused it is a problem row (both ids) for the repair call, which may answer cast.same
+        foreach (var s in (Load(Path.Combine(dir, "same.json"))?["same"] as JsonArray ?? []).OfType<JsonObject>().Where(s => (bool?)s["applied"] != true))
+        {
+            var row = DescribeProblems.Row("check:same-refused", "roster", "cast.same", $"{s["source"]}: same {Windowed.PyStr(s["drop"])} as {Windowed.PyStr(s["keep"])} refused ({s["dropped"]}); why given: {Windowed.PyStr(s["why"])}",
+                Windowed.PyStr(s["drop"]), ["cast.same"], s["times"]?.DeepClone() as JsonArray);
+            row["other"] = Windowed.PyStr(s["keep"]); rows0.Add(row);
+        }
         var rows = DescribeProblems.Number(rows0); int found = rows.Count;
         JsonObject? call = null; var listed = new JsonArray(); List<JsonObject> settled;
         if (found == 0) settled = rows;
@@ -276,12 +289,22 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
         }
         var n = DescribeProblems.Count(settled, found);
         DescribeProblems.Save(dir, settled, n, call);
+        res["sameRepair"] = listed.Count(x => Windowed.PyStr(x?["field"]) == "cast.same" && x?["applied"]?.GetValue<bool>() == true);
+        res["sameRepair"] = listed.OfType<JsonObject>().Count(x => Windowed.PyStr(x["field"]) == "cast.same" && (bool?)x["applied"] == true);
         res["problems"] = new JsonObject { ["found"] = n.Found, ["repaired"] = n.Repaired, ["standing"] = n.Standing, ["open"] = n.Open, ["repairSeconds"] = call?["seconds"]?.DeepClone(), ["repairIn"] = call?["in"]?.DeepClone(), ["repairOut"] = call?["out"]?.DeepClone() };
         if (Directory.Exists(work)) try { Directory.Delete(work, true); } catch (IOException) { }
         return null;
     }
 
     /// <summary>The D prefix's R/C blocks: the window records' roster entries, with each window's claims taken from <paramref name="claims"/> (the fixed claims when fix-up ran; else the same as W).</summary>
+    /// <summary>The highest character id in use, counting dropped ids (a dropped id is never reused).</summary>
+    public static string LastId(JsonArray roster, IReadOnlyDictionary<string, string> gone)
+    {
+        var ids = roster.OfType<JsonObject>().Select(c => Windowed.PyStr(c["id"])).Concat(gone.Keys).ToList();
+        if (ids.Count == 0) return "c0";
+        return ids.OrderBy(x => int.TryParse(x.TrimStart('c'), out var k) ? k : -1).Last();
+    }
+
     public static string Prev(IReadOnlyList<JsonObject> windows, JsonArray claims)
     {
         var sb = new StringBuilder();
@@ -316,6 +339,28 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
         var h = Windowed.H(dir, en);
         var ws = Windowed.Windows(rows.Select(r => r.T).ToList()); int nw = ws.Count;
         var wins = new List<JsonObject>(); var roster = new JsonArray(); var claims = new JsonArray(); JsonNode? premise = null; var prev = "";
+        var gone = new Dictionary<string, string>(); var sameRows = new JsonArray();
+        bool whole = cfg.Roster == "whole"; res["roster"] = whole ? "whole" : "windowed";
+        if (whole)
+        {   // D6: the roster from ONE call over the whole transcript (roster.prompt.md, as the old flow); the windows then write claims against it
+            var rf = Path.Combine(dir, "roster.whole.json"); JsonObject? wr;
+            if (fromK > 1 && Load(rf) is { } savedR) wr = savedR;
+            else
+            {
+                var rp = Path.Combine(dir, Roster.PromptFileName);
+                if (!File.Exists(rp)) return Done("failed", "describe.roster=whole: roster.prompt.md is missing from the export");
+                wr = await CallAsync("roster", "roster", File.ReadAllText(rp).Replace("\r", ""), "\nAnswer with one call to record_roster.\n", $"dh-{id}-R", null, ct);
+                if (wr == null) return Done("failed", "the whole-transcript roster has no answer");
+                Save(rf, wr);
+            }
+            foreach (var c in (wr["characters"] as JsonArray ?? []).OfType<JsonObject>())
+            {
+                var cc = (JsonObject)c.DeepClone();
+                cc["faces"] = new JsonArray((wr["faces"] as JsonArray ?? []).OfType<JsonObject>().Where(x => Windowed.PyStr(x["c"]) == Windowed.PyStr(c["id"])).Select(x => (JsonNode?)("f" + Windowed.PyStr(x["face"]))).ToArray());
+                roster.Add(cc);
+            }
+            premise = wr["premise"]?.DeepClone();
+        }
         for (int n = 1; n <= nw; n++)
         {
             var (a, b) = ws[n - 1]; JsonObject? r;
@@ -323,31 +368,35 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
             if (fromK > 1 && Load(wf) is { } saved) r = saved;
             else
             {
-                var shared = h + prev + Windowed.T(n, nw, rows.GetRange(a, b - a)); var key = $"dh-{id}-w{n}";
+                var shared = h + prev + Windowed.RosterBlock(roster, $"ROSTER: the roster so far, merged, before section {n}") + Windowed.T(n, nw, rows.GetRange(a, b - a)); var key = $"dh-{id}-w{n}";
                 await CallAsync("w.0", "window_faces", shared, "\n# I.data\nCall record_window_faces with empty lists and premise null.\n", key, null, ct);
-                r = await CallAsync("w.1", "window_faces", shared, Windowed.IWindow(dir, n, nw, Windowed.NewFrom(rows, ws, n), roster.Count > 0 ? Windowed.PyStr(roster[^1]!["id"]) : "c0"), key, null, ct);
+                r = await CallAsync("w.1", "window_faces", shared, Windowed.IWindow(dir, n, nw, Windowed.NewFrom(rows, ws, n), LastId(roster, gone), whole: whole), key, null, ct);
             }
             if (r == null) return Done("failed", $"window {n} has no answer");
             if (n == 1)
             {
-                premise = r["premise"]?.DeepClone();
+                if (!whole) premise = r["premise"]?.DeepClone();
                 if (r["claims"] is not JsonArray c1 || c1.Count < 3) return Done("failed", "window 1: empty or near-empty claims");
             }
             Save(wf, r); wins.Add(r);
-            Windowed.Merge(roster, r["characters"] as JsonArray);
+            Windowed.Merge(roster, r["characters"] as JsonArray, gone);
+            foreach (var s in Windowed.ApplySame(roster, gone, r["same"] as JsonArray, $"window {n}", wins, rows[a].T, rows[b - 1].T)) { s!["window"] = n; sameRows.Add(s); }
             foreach (var c in r["claims"] as JsonArray ?? []) { var cc = (JsonObject)c!.DeepClone(); cc["window"] = n; claims.Add(cc); }
             prev += Windowed.W(n, r);
         }
         Save(Path.Combine(dir, "roster.windowed.json"), new JsonObject { ["v"] = 1, ["upload"] = id, ["premise"] = premise, ["characters"] = roster.DeepClone() });
         Save(Path.Combine(dir, "claims.windowed.json"), new JsonObject { ["claims"] = claims.DeepClone() });
         res["windows"] = nw; res["claims"] = claims.Count; res["characters"] = roster.Count;
+        Save(Path.Combine(dir, "same.json"), new JsonObject { ["same"] = sameRows.DeepClone(), ["gone"] = new JsonObject(gone.Select(kv => KeyValuePair.Create(kv.Key, (JsonNode?)kv.Value))) });
+        res["sameWindows"] = sameRows.Count(x => (bool?)x!["applied"] == true);
+        foreach (var s in sameRows.OfType<JsonObject>().Where(x => (bool?)x["applied"] != true)) errorLine($"{id}: same {Windowed.PyStr(s["keep"])} <- {Windowed.PyStr(s["drop"])} ({s["source"]}) refused: {s["dropped"]}");
         // fix-up: after the last window, before every step that reads the claims
         var used = claims;
         if (cfg.Fixup != true) { res["fixup"] = "off"; res["fixedUp"] = false; }
         else if (fromK > 2 && Load(Path.Combine(dir, "claims.fixed.json")) is { } cf && cf["claims"] is JsonArray fc)
         {
             used = fc; res["fixup"] = "reused"; res["fixedUp"] = true;
-            if (Load(Path.Combine(dir, "roster.fixes.json"))?["roster"] is JsonArray rl) roster = Windowed.ApplyRosterFixes(roster, wins, rl).Roster;   // the same corrections again, on the window records too
+            if (Load(Path.Combine(dir, "roster.fixes.json"))?["roster"] is JsonArray rl) roster = Windowed.ApplyRosterFixes(roster, wins, rl, gone).Roster;   // the same corrections again, on the window records too
         }
         else
         {
@@ -369,7 +418,8 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
                 Save(Path.Combine(dir, "fixes.json"), new JsonObject { ["fixes"] = list, ["log"] = new JsonArray(log.Select(x => (JsonNode?)x).ToArray()) });
                 Save(Path.Combine(dir, "claims.fixed.json"), new JsonObject { ["claims"] = fx.DeepClone() });
                 // roster corrections: to the roster and the window records, so plot, description, cast, tags, faces and critic read the corrected cast
-                var (rf, rlist, rlog) = Windowed.ApplyRosterFixes(roster, wins, rfix);
+                var (rf, rlist, rlog) = Windowed.ApplyRosterFixes(roster, wins, rfix, gone);
+                res["sameFixup"] = rlist.Count(x => Windowed.PyStr(x?["field"]) == "same" && x?["applied"]?.GetValue<bool>() == true);
                 roster = rf; Save(Path.Combine(dir, "roster.fixed.json"), new JsonObject { ["v"] = 1, ["upload"] = id, ["premise"] = premise?.DeepClone(), ["characters"] = rf.DeepClone() });
                 Save(Path.Combine(dir, "roster.fixes.json"), new JsonObject { ["roster"] = rlist, ["log"] = new JsonArray(rlog.Select(x => (JsonNode?)x).ToArray()) });
                 res["rosterFixes"] = rlist.Count; res["rosterFixesApplied"] = rlist.Count(x => x?["applied"]?.GetValue<bool>() == true);

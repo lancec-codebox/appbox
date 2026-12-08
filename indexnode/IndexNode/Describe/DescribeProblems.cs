@@ -15,7 +15,7 @@ public static class DescribeProblems
 {
     public const string File = "problems.json", RepairsFile = "repairs.json";
     /// <summary>The fields a repair may set: title.en, title.zh, description, plotOutline; per cast member (c) role, who, villain and face (a face id the faces step knows).</summary>
-    public static readonly string[] Fields = ["title.en", "title.zh", "description", "plotOutline", "cast.role", "cast.who", "cast.villain", "cast.face"];
+    public static readonly string[] Fields = ["title.en", "title.zh", "description", "plotOutline", "cast.role", "cast.who", "cast.villain", "cast.face", "cast.same"];
     static readonly JsonSerializerOptions Pretty = new() { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     static readonly JsonSerializerOptions Flat = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
@@ -81,7 +81,7 @@ public static class DescribeProblems
         sb.Append($"\n# Claims ({claims.Count})\n");
         int k = 0; foreach (var c in claims) sb.Append($"{++k}. [{string.Join(", ", (c?["times"] as JsonArray ?? []).Select(x => S(x)))}] {S(c?["claim"])}\n");
         sb.Append("\n# Instructions\nAnswer EVERY numbered problem once. action \"repair\" when the roster and claims show the problem is real and you can fix it: field = one of the fields listed for that problem, "
-            + "c = the character id when the field is a cast field, to = the corrected value in full (the whole new description or plot outline; a role; \"true\"/\"false\" for villain; a face id from the list above for cast.face). "
+            + "c = the character id when the field is a cast field, to = the corrected value in full (the whole new description or plot outline; a role; \"true\"/\"false\" for villain; a face id from the list above for cast.face; for cast.same the id of the cast member c is the same person as: c is then merged into it, its names kept as aliases, why citing times). "
             + "action \"stands\" with why when the problem is wrong (the record can be mistaken) or cannot be fixed from this text (for example a lead with no face you can name). "
             + "Change nothing outside the listed problems; keep every other sentence of a field you rewrite. Answer with one call to record_repairs.\n");
         return sb.ToString();
@@ -115,6 +115,8 @@ public static class DescribeProblems
                 else if (S(row["c"]) is { } rc && c != rc) not = $"problem {n} is about {rc}, not {c}";
                 else if (field == "cast.face" && (I(JsonValue.Create(to)) is not { } fid || !faceIds.Contains(fid))) not = $"face '{to}' is not one the faces step knows";
                 else if (field == "cast.villain" && to is not ("true" or "false")) not = "villain must be true or false";
+                else if (field == "cast.same" && (!castIds.Contains(to!) || to == c)) not = $"'{to}' is not another cast member (cast.same names the id {c} is the same person as)";
+                else if (field == "cast.same" && string.IsNullOrWhiteSpace(S(a["why"]))) not = "no why";
                 else { rec["c"] = c; rec["to"] = to; rec["from"] = Before(dir, field, c); }
             }
             if (not != null) { rec["applied"] = false; rec["dropped"] = not; } else rec["applied"] = true;
@@ -130,16 +132,17 @@ public static class DescribeProblems
         return field switch
         {
             "title.en" => S(desc?["title"]?["en"]), "title.zh" => S(desc?["title"]?["zh"]), "description" => S(desc?["description"]?["en"]), "plotOutline" => S(plot?["plotOutline"]?["en"]),
-            "cast.role" => S(m?["role"]), "cast.who" => S(m?["who"]), "cast.villain" => m?["villain"]?.ToJsonString(),
+            "cast.role" => S(m?["role"]), "cast.who" => S(m?["who"]), "cast.villain" => m?["villain"]?.ToJsonString(), "cast.same" => c,
             "cast.face" => string.Join(" ", (Load(Path.Combine(dir, "faces.json"))?["faces"] as JsonArray ?? []).OfType<JsonObject>().Where(x => S(x["c"]) == c).Select(x => I(x["face"])?.ToString())),
             _ => null,
         };
     }
 
     /// <summary>The applied repairs laid over copies of the step outputs (description, plot, cast, faces); unapplied ones are skipped.</summary>
-    public static void Overlay(JsonObject desc, JsonObject plot, JsonObject cast, JsonObject faces, JsonArray repairs)
+    public static void Overlay(JsonObject desc, JsonObject plot, JsonObject cast, JsonObject faces, JsonArray repairs, JsonObject? roster = null)
     {
-        foreach (var r in repairs.OfType<JsonObject>().Where(r => (bool?)r["applied"] == true))
+        // D5: cast.same (c is the same person as to) goes last, through the windows' merge code: c leaves the cast, its faces go to to, its names become to's aliases
+        foreach (var r in repairs.OfType<JsonObject>().Where(r => (bool?)r["applied"] == true).OrderBy(r => S(r["field"]) == "cast.same" ? 1 : 0))
         {
             var to = S(r["to"])!; var c = S(r["c"]);
             JsonObject Member() => (cast["cast"] as JsonArray ?? []).OfType<JsonObject>().First(m => S(m["c"]) == c);
@@ -155,6 +158,13 @@ public static class DescribeProblems
                 case "cast.face":
                     var fid = I(JsonValue.Create(to))!.Value;
                     foreach (var f in (faces["faces"] as JsonArray ?? []).OfType<JsonObject>().Where(f => I(f["face"]) == fid)) { f["c"] = c; f["sure"] = "high"; f["repaired"] = true; }
+                    break;
+                case "cast.same":
+                    var arr = cast["cast"] as JsonArray ?? []; var drop = arr.OfType<JsonObject>().FirstOrDefault(m => S(m["c"]) == c);
+                    if (drop == null || !arr.OfType<JsonObject>().Any(m => S(m["c"]) == to)) break;
+                    arr.Remove(drop);
+                    foreach (var f in (faces["faces"] as JsonArray ?? []).OfType<JsonObject>().Where(f => S(f["c"]) == c)) f["c"] = to;
+                    if (roster?["characters"] is JsonArray rc && rc.OfType<JsonObject>().Any(x => S(x["id"]) == to) && rc.OfType<JsonObject>().Any(x => S(x["id"]) == c)) Windowed.MergeSame(rc, new(), to, c!, S(r["why"]) ?? "repair", []);
                     break;
             }
         }

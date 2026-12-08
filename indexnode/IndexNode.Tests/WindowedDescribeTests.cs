@@ -47,6 +47,9 @@ public class WindowedDescribeTests
             var shared = h + prev + Windowed.T(n, nw, rows.GetRange(a, b - a));
             Assert.Equal(File.ReadAllText(Path.Combine(Golden, id, $"w{n}.shared.txt"), Encoding.UTF8), shared);
             var instr = Windowed.IWindow(d, n, nw, Windowed.NewFrom(rows, ws, n), seen.Count > 0 ? seen[^1] : "c0");
+            // 0.13.172 D1/D2 add the ROSTER legend and the check-before-adding rules on purpose; the rest stays byte-identical
+            Assert.Contains(Windowed.CheckBeforeAdding, instr);
+            instr = instr.Replace(" ROSTER the roster as it stands now (merged; read it first);", "").Replace(Windowed.CheckBeforeAdding, "");
             Assert.Equal(File.ReadAllText(Path.Combine(Golden, id, $"w{n}.instr.txt"), Encoding.UTF8), instr);
             var r = (JsonObject)JsonNode.Parse(File.ReadAllText(Path.Combine(d, $"w{n}.json")))!;
             foreach (var c in r["characters"] as JsonArray ?? []) if (!seen.Contains((string)c!["id"]!)) seen.Add((string)c["id"]!);

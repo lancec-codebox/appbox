@@ -132,9 +132,9 @@ public static class Windowed
     }
 
     /// <summary>I.window: the window step's instructions (faces on: record_window_faces).</summary>
-    public static string IWindow(string dir, int n, int nw, string newFrom, string ids, bool faces = true)
+    public static string IWindow(string dir, int n, int nw, string newFrom, string ids, bool faces = true, bool whole = false)
     {
-        var s = $"\n# I.window\nThe data above: H the video; R[k] and C[k] the roster entries and claims from the earlier sections; T[{n}] the lines of section {n} of {nw}. "
+        var s = $"\n# I.window\nThe data above: H the video; R[k] and C[k] the roster entries and claims from the earlier sections; ROSTER the roster as it stands now (merged; read it first); T[{n}] the lines of section {n} of {nw}. "
             + "The lines do not say who speaks: work it out from the exchange (a name in a line is usually the person spoken TO). Before you write a claim, make sure who says and does what in the lines it rests on.\n\n"
             + RosterRules(dir).Replace("in this order", "continuing after the ids already used") + "\n\n"
             + "**claims**: short statements in story order for THIS section only, new events from " + newFrom + " on (about 12 to 20 per 30 minutes): who does what to whom, what someone learns, decides, hides or reveals, and why "
@@ -145,6 +145,8 @@ public static class Windowed
                 + "transmigrates into another body or a book, travels in time, has a system, a countdown or a deadline, swaps identities, or makes a contract marriage, and who.\n";
         else
             s += $"**premise**: null (it was given in section 1). **characters**: ONLY characters new in this section (ids continue after {ids}) and roster characters this section adds something to (same id, the full entry with the addition). Do not repeat the others.\n";
+        s += CheckBeforeAdding;
+        if (whole) s += "The roster was written from the whole transcript: add a character only when a claim of this section needs someone it does not have.\n";
         if (faces)
         {
             s += "**faces**: rows like `(on screen: f3, f7)` say which faces are seen from then on (face recognition on frames about every 4 s); a face id is the same person through the whole drama"
@@ -175,12 +177,13 @@ public static class Windowed
     };
 
     /// <summary>merge: a window's characters into the roster (same id: zh, en, who replaced when given; alt, aliases, times added; faces replaced when given).</summary>
-    public static JsonArray Merge(JsonArray roster, JsonArray? add)
+    public static JsonArray Merge(JsonArray roster, JsonArray? add, IReadOnlyDictionary<string, string>? gone = null)
     {
         foreach (var cn in add ?? [])
         {
-            if (cn is not JsonObject c) continue;
-            var id = PyStr(c["id"]);
+            if (cn is not JsonObject c0) continue;
+            var c = c0; var id = PyStr(c["id"]);
+            if (gone != null && Redirect(gone, id) is { } kept && kept != id) { c = (JsonObject)c0.DeepClone(); c["id"] = kept; id = kept; }   // D3: a dropped id is never reused; it means its keep
             var o = roster.OfType<JsonObject>().FirstOrDefault(x => PyStr(x["id"]) == id);
             if (o == null) { roster.Add(c.DeepClone()); continue; }
             foreach (var k in new[] { "zh", "en", "who" }) if (Truthy(c[k])) o[k] = c[k]!.DeepClone();
@@ -200,6 +203,79 @@ public static class Windowed
     }
 
     static JsonArray Arr(IEnumerable<string> xs) => new(xs.Select(x => (JsonNode?)x).ToArray());
+
+    /// <summary>The id a dropped id now means (follows chains of merges); the id itself when it was not dropped.</summary>
+    public static string? Redirect(IReadOnlyDictionary<string, string> gone, string id) { var seen = new HashSet<string>(); while (gone.TryGetValue(id, out var k) && seen.Add(id)) id = k; return id; }
+
+    /// <summary>D1: the roster so far as one block, one line per character: id, name (Chinese), aliases, who, faces, first and last time.</summary>
+    public static string RosterBlock(JsonArray roster, string heading)
+    {
+        var sb = new StringBuilder($"\n# {heading}\n");
+        if (roster.Count == 0) return sb.Append("(empty: no character yet)\n").ToString();
+        foreach (var c in roster.OfType<JsonObject>())
+        {
+            var times = Strs(c["times"]).Where(IsClock).OrderBy(Secs).ToList();
+            var alt = Strs(c["alt"]).Concat((c["aliases"] as JsonArray ?? []).Select(x => PyStr(x?["zh"]))).Where(x => x.Length > 0 && x != "None").Distinct().ToList();
+            var faces = Strs(c["faces"]).ToList();
+            sb.Append($"{PyStr(c["id"])} {PyStr(c["en"])} ({PyStr(c["zh"])})")
+              .Append(alt.Count > 0 ? "; also: " + string.Join(", ", alt) : "")
+              .Append($"; who: {PyStr(c["who"])}")
+              .Append(faces.Count > 0 ? "; faces: " + string.Join(", ", faces) : "")
+              .Append(times.Count > 0 ? $"; seen {times[0]} to {times[^1]}" : "").Append('\n');
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>D2/D3: the window instructions on the roster so far: check before adding, and `same` rows.</summary>
+    public const string CheckBeforeAdding = "**Check before adding.** Before you add a character, look for them in the roster so far above. A new name, title, nickname, married name or role for someone already there "
+        + "(\"Master Ling\" for a man already listed, \"Mrs. Fu\" for a woman already listed, \"the aunt\") is that SAME id, sent again with the new name added to `alt`, never a new entry. "
+        + "A person with no name (a servant, a crowd, \"the shop's craftsmen\") is added only when a claim of this section needs them, and a group is never a character.\n"
+        + "**same**: when this section shows that two roster entries are ONE person (an identity is revealed, a nickname turns out to be a known character), a row {keep: the id to keep, drop: the other id, why, times: 1 to 3 times from THIS section that show it}; else [].\n";
+
+    /// <summary>
+    /// D3/D4/D5: merges a same-person row (drop into keep) for windows, the fix-up and the repair alike. Guards: both ids exist and differ, why is not empty, times are clocks and, when
+    /// <paramref name="lo"/>/<paramref name="hi"/> are given, inside that section. On success the names of drop become aliases of keep, alt, aliases, times and faces are joined, drop leaves the
+    /// roster, the window records' drop entries are renamed keep, and <paramref name="gone"/> records drop -> keep. Returns null, or why the row was refused (the row is not applied).
+    /// </summary>
+    public static string? MergeSame(JsonArray roster, Dictionary<string, string> gone, string keep, string drop, string why, IEnumerable<string> times, IReadOnlyList<JsonObject>? windows = null, int? lo = null, int? hi = null)
+    {
+        keep = (Redirect(gone, keep.Trim()) ?? keep).Trim(); drop = (Redirect(gone, drop.Trim()) ?? drop).Trim();
+        var k = roster.OfType<JsonObject>().FirstOrDefault(x => PyStr(x["id"]) == keep); var d = roster.OfType<JsonObject>().FirstOrDefault(x => PyStr(x["id"]) == drop);
+        var ts = times.ToList();
+        if (k == null) return $"no character {keep}";
+        if (d == null) return $"no character {drop}";
+        if (keep == drop) return "keep and drop are the same id";
+        if (string.IsNullOrWhiteSpace(why)) return "no why";
+        if (ts.Any(t => !IsClock(t))) return "a time that is not a clock";
+        if (lo != null && hi != null && ts.Any(t => Secs(t) < lo - 1 || Secs(t) > hi + 1)) return $"a time outside this section ({Hms(lo.Value)} to {Hms(hi.Value)})";
+        var names = new[] { PyStr(d["en"]), PyStr(d["zh"]) }.Concat(Strs(d["alt"])).Where(x => x.Length > 0 && x != "None" && x != PyStr(k["en"]) && x != PyStr(k["zh"]));
+        k["alt"] = Arr(Strs(k["alt"]).Concat(names).Distinct());
+        var have = (k["aliases"] as JsonArray ?? []).Select(x => PyStr(x?["zh"])).ToHashSet();
+        var aliases = new JsonArray((k["aliases"] as JsonArray ?? []).Select(x => x?.DeepClone()).ToArray());
+        foreach (var x in d["aliases"] as JsonArray ?? []) if (have.Add(PyStr(x?["zh"]))) aliases.Add(x?.DeepClone());
+        k["aliases"] = aliases;
+        k["times"] = Arr(Strs(k["times"]).Concat(Strs(d["times"])).Distinct().OrderBy(t => IsClock(t) ? Secs(t) : int.MaxValue).ToList() is var all && all.Count > 4 ? new[] { all[0], all[1], all[^2], all[^1] } : all);
+        var fs = Strs(k["faces"]).Concat(Strs(d["faces"])).Distinct().ToList();
+        if (fs.Count > 0) k["faces"] = Arr(fs);
+        roster.Remove(d); gone[drop] = keep;
+        foreach (var w in windows ?? []) foreach (var c in (w["characters"] as JsonArray ?? []).OfType<JsonObject>().Where(c => PyStr(c["id"]) == drop)) c["id"] = keep;
+        return null;
+    }
+
+    /// <summary>A window answer's `same` rows merged with <see cref="MergeSame"/> (times inside the section). Each row listed with applied or dropped and why.</summary>
+    public static JsonArray ApplySame(JsonArray roster, Dictionary<string, string> gone, JsonArray? same, string source, IReadOnlyList<JsonObject>? windows = null, int? lo = null, int? hi = null)
+    {
+        var listed = new JsonArray();
+        foreach (var s in (same ?? []).OfType<JsonObject>())
+        {
+            var rec = (JsonObject)s.DeepClone(); rec["source"] = source;
+            var not = MergeSame(roster, gone, PyStr(s["keep"]), PyStr(s["drop"]), s["why"] is JsonValue ? PyStr(s["why"]) : "", Strs(s["times"]), windows, lo, hi);
+            rec["applied"] = not == null; if (not != null) rec["dropped"] = not;
+            listed.Add(rec);
+        }
+        return listed;
+    }
+
 
     /// <summary>step_rules: the 'What to write' part (from <paramref name="cut"/> up to '## Your reply') of an existing step prompt, or null.</summary>
     public static string? StepRules(string file, string cut = "## What to write")
@@ -338,7 +414,8 @@ public static class Windowed
             + "when who did what to whom, what was said or what happened is wrong; action \"delete\" (claim null, times []) when the event did not happen. Do not change a claim only for style, "
             + "length or missing detail. `why`: one or two sentences citing transcript times. Leave correct claims out. "
             + "Then `roster`: corrections to the Cast above that the lines show, each {c: the character id, field: \"name\" (the English name), \"alias\" (one more name or title to add) or \"who\" (who the character is), to: the new value, why citing transcript times, times}; "
-            + "never remove a character and never change face ids; empty when the cast is right. Answer with one call to record_fixes.\n";
+            + "field \"same\" (to: the id of the character this one is the same person as; why citing times) when two entries are one person (a title, nickname or married name listed as a second character); "
+            + "never remove a character except by saying who it is the same person as, and never change face ids; empty when the cast is right. Answer with one call to record_fixes.\n";
     }
 
     public const int TimeGuardSeconds = 120;
@@ -394,8 +471,9 @@ public static class Windowed
     /// add one alias, or set who; it never removes a character, an alias or a face pairing. One naming an unknown character id, another field, an empty value, an empty why or a time
     /// that is not a clock is dropped and logged; a name equal to another character's name is dropped (it would merge two people).
     /// </summary>
-    public static (JsonArray Roster, JsonArray Listed, List<string> Log) ApplyRosterFixes(JsonArray roster, IReadOnlyList<JsonObject> windows, JsonArray? fixes)
+    public static (JsonArray Roster, JsonArray Listed, List<string> Log) ApplyRosterFixes(JsonArray roster, IReadOnlyList<JsonObject> windows, JsonArray? fixes, Dictionary<string, string>? gone = null)
     {
+        gone ??= new();
         var log = new List<string>(); var listed = new JsonArray(); var res = (JsonArray)roster.DeepClone();
         var byId = res.OfType<JsonObject>().GroupBy(c => PyStr(c["id"])).ToDictionary(g => g.Key, g => g.First());
         foreach (var fn in fixes ?? [])
@@ -404,8 +482,16 @@ public static class Windowed
             var rec = (JsonObject)f.DeepClone(); listed.Add(rec);
             string id = PyStr(f["c"]), field = PyStr(f["field"]), to = PyStr(f["to"]).Trim(), why = PyStr(f["why"]).Trim();
             string? not = null;
+            if (field == "same")
+            {   // D4: the fix-up says c is the same person as to: c is dropped into to, by the windows' merge code and guards
+                not = MergeSame(res, gone, to, id, why, Strs(f["times"]), windows);
+                rec["applied"] = not == null; if (not != null) { rec["dropped"] = not; log.Add($"roster {id} same as {to}: dropped: {not}"); }
+                byId = res.OfType<JsonObject>().GroupBy(c => PyStr(c["id"])).ToDictionary(g => g.Key, g => g.First());
+                continue;
+            }
+            id = Redirect(gone, id)!;
             if (!byId.TryGetValue(id, out var ch)) not = $"no character {id}";
-            else if (field is not ("name" or "alias" or "who")) not = $"field '{field}' (only name, alias, who)";
+            else if (field is not ("name" or "alias" or "who")) not = $"field '{field}' (only name, alias, who, same)";
             else if (to.Length == 0 || to is "null" or "None") not = "an empty value (a correction never deletes)";
             else if (why.Length == 0) not = "no why";
             else if (Strs(f["times"]).Any(t => !IsClock(t))) not = "a time that is not a clock";

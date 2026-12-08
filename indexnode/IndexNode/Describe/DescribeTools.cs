@@ -48,7 +48,8 @@ public static class DescribeTools
             ("checked", S))),
         ("window", "record_window", "This window's new or changed characters and its claims.", () => O(("premise", OrNull(Premise)), ("characters", A(Character)), ("claims", A(Claim)))),
         ("window_faces", "record_window_faces", "This window's new or changed characters (with the face ids that are them) and its claims.", () => O(("premise", OrNull(Premise)),
-            ("characters", A(O(("id", S), ("zh", S), ("en", S), ("alt", A(S)), ("aliases", A(O(("zh", S), ("kind", Enum("name", "title"))))), ("who", S), ("times", Times), ("faces", A(S))))), ("claims", A(Claim)))),
+            ("characters", A(O(("id", S), ("zh", S), ("en", S), ("alt", A(S)), ("aliases", A(O(("zh", S), ("kind", Enum("name", "title"))))), ("who", S), ("times", Times), ("faces", A(S))))), ("claims", A(Claim)),
+            ("same", A(O(("keep", S), ("drop", S), ("why", S), ("times", Times)))))),   // D3 (owner 2026-12-08): two roster entries are one person
         ("appearance", "record_appearance", "What each face looks like, one short line per face.", () => O(("faces", A(O(("face", S), ("looks", S)))))),
         ("critic", "record_critique", "Problems found in the whole entry.", () => O(
             ("verdict", Enum("ok", "fix", "rerun", "escalate")),
@@ -60,7 +61,7 @@ public static class DescribeTools
     public static IReadOnlyList<(string Step, string Name, string Description, Func<JsonObject> Parameters)> Extra { get; } =
     [
         ("fixup", "record_fixes", "Changes to the numbered claims: replace or delete, each with why citing times.", () => O(("fixes", A(O(("n", T("integer")), ("action", Enum("replace", "delete")), ("claim", Null("string")), ("times", A(S)), ("why", S)))),
-            ("roster", A(O(("c", S), ("field", Enum("name", "alias", "who")), ("to", S), ("why", S), ("times", A(S))))))),   // roster corrections (owner 2026-12-08); empty when none
+            ("roster", A(O(("c", S), ("field", Enum("name", "alias", "who", "same")), ("to", S), ("why", S), ("times", A(S))))))),   // roster corrections (owner 2026-12-08); empty when none
         // 0.13.171 the repair call (briefs/describe-stage-problems-repair.md): one answer per numbered problem, repaired field or why it stands
         ("repair", "record_repairs", "One answer per numbered problem: repair (field, c, to) or stands (why).", () => O(("repairs", A(O(("n", T("integer")), ("action", Enum("repair", "stands")), ("field", Null("string")), ("c", Null("string")), ("to", Null("string")), ("why", S)))))),
     ];

@@ -345,6 +345,7 @@ public static class Entry
         if (fl != null && de != null && (string?)fl["character"]?["en"] is { Length: > 0 } fn && !de.Contains(fn, StringComparison.OrdinalIgnoreCase)) Find($"description: does not name the female lead {fn}", "description", "description", "fl-named", null, "description");
         var claims = (JsonArray?)story!["claims"] ?? [];
         if (claims.Count == 0) Find("story: no claims", "story", "claims", "no-claims", null);
+        if (problems != null) problems.AddRange(RosterChecks(castOut, castIds, claims));
         po ??= "";
         if (bad.Count > 0) return (null, bad);
         var row = new JsonObject
@@ -358,6 +359,48 @@ public static class Entry
         else { blobs["entry/plot.en.txt"] = Encoding.UTF8.GetBytes(po); row["entryPlotOutline"] = ""; row["entryPlotBlob"] = "entry/plot.en.txt"; notes.Add($"plot outline is {po.Length} characters: it goes to the blob entry/plot.en.txt"); }
         notes.Add($"{castOut.Count} cast member(s), {claims.Count} claim(s) to the blob entry/claims.en.json");
         return (new Plan(upload, row, blobs, notes), bad);
+    }
+
+    /// <summary>
+    /// 0.13.172 D5 (problems mode only; code, no model call): two cast with the same lead role; no male lead or no female lead (may stand: some dramas have none); two cast sharing a face;
+    /// two cast whose Chinese names are equal or one is the other's alias; a cast member no claim names. Each row carries both ids (c and other) for the repair call, which may answer "same".
+    /// </summary>
+    public static List<JsonObject> RosterChecks(JsonArray castOut, IReadOnlyList<string> ids, JsonArray claims)
+    {
+        var rows = new List<JsonObject>(); var cs = castOut.OfType<JsonObject>().ToList();
+        static string Sx(JsonNode? n) => n is JsonValue v && v.TryGetValue<string>(out var s) ? s.Trim() : "";
+        JsonObject R(string check, string field, string what, string c, string? other, params string[] allow)
+        { var r = DescribeProblems.Row("check:" + check, "cast", field, what, c, allow); if (other != null) r["other"] = other; return r; }
+        string Name(int i) => $"{ids[i]} {Sx(cs[i]["character"]?["en"])}";
+        foreach (var role in new[] { "female lead", "male lead" })
+        {
+            var ix = Enumerable.Range(0, cs.Count).Where(i => Sx(cs[i]["role"]) == role).ToList();
+            if (ix.Count == 0) rows.Add(R($"no-{role.Replace(' ', '-')}", "cast.role", $"cast: no {role} (some dramas have none: say so, or give the role to the character who is)", ids.Count > 0 ? ids[0] : "", null, "cast.role"));
+            for (int k = 1; k < ix.Count; k++) rows.Add(R("two-" + role.Replace(' ', '-'), "cast.role", $"cast: two {role}s, {Name(ix[0])} and {Name(ix[k])} (the same person under two names, or one is not a lead)", ids[ix[k]], ids[ix[0]], "cast.role", "cast.same"));
+        }
+        if (rows.FirstOrDefault(r => (string?)r["source"] == "check:no-female-lead") is { } nf) nf["c"] = null;
+        if (rows.FirstOrDefault(r => (string?)r["source"] == "check:no-male-lead") is { } nm) nm["c"] = null;
+        for (int i = 0; i < cs.Count; i++)
+            for (int j = i + 1; j < cs.Count; j++)
+            {
+                var fi = (cs[i]["faces"] as JsonArray ?? []).Select(x => x?.ToString()).ToHashSet(); var fj = (cs[j]["faces"] as JsonArray ?? []).Select(x => x?.ToString());
+                var shared = fj.Where(fi.Contains).ToList();
+                if (shared.Count > 0) rows.Add(R("shared-face", "cast.face", $"cast: {Name(i)} and {Name(j)} share face {string.Join(", ", shared)}", ids[j], ids[i], "cast.face", "cast.same"));
+                string zi = Sx(cs[i]["character"]?["zh"]), zj = Sx(cs[j]["character"]?["zh"]);
+                var ai = (cs[i]["character"]?["alt"] as JsonArray ?? []).Select(Sx).Append(Sx(cs[i]["character"]?["en"])).Where(x => x.Length > 0).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var aj = (cs[j]["character"]?["alt"] as JsonArray ?? []).Select(Sx).Append(Sx(cs[j]["character"]?["en"])).Where(x => x.Length > 0).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                bool same = zi.Length > 0 && zi == zj || zi.Length > 0 && aj.Contains(zi) || zj.Length > 0 && ai.Contains(zj)
+                    || ai.Contains(Sx(cs[j]["character"]?["en"])) && Sx(cs[j]["character"]?["en"]).Length > 0 || aj.Contains(Sx(cs[i]["character"]?["en"])) && Sx(cs[i]["character"]?["en"]).Length > 0;
+                if (same) rows.Add(R("same-name", "cast.same", $"cast: {Name(i)} ({zi}) and {Name(j)} ({zj}) have the same name or one is the other's alias", ids[j], ids[i], "cast.same"));
+            }
+        var text = string.Join("\n", claims.Select(c => Sx(c?["claim"])));
+        for (int i = 0; i < cs.Count; i++)
+        {
+            var names = (cs[i]["character"]?["alt"] as JsonArray ?? []).Select(Sx).Append(Sx(cs[i]["character"]?["en"])).Append(Sx(cs[i]["character"]?["zh"])).Where(x => x.Length > 1);
+            if (!names.Any(n => text.Contains(n, StringComparison.OrdinalIgnoreCase)))
+                rows.Add(R("unnamed-in-claims", "cast", $"cast: no claim names {Name(i)} (an extra, a group, or listed twice under another name)", ids[i], null, "cast.role", "cast.same"));
+        }
+        return rows;
     }
 
     /// <summary>The upload row properties ingest v3 adds to v2's (designs/describe-store-and-stage.md in drama-index).</summary>

@@ -16,7 +16,7 @@ public class DescribeProblemsTests
         W("result.json", """{"id":"up1","fixedUp":true,"fixup":"applied"}""");
         var roster = """{"v":1,"upload":"up1","characters":[{"id":"c1","zh":"林夏","en":"Lin Xia","alt":[],"who":"a bride"},{"id":"c2","zh":"周川","en":"Zhou Chuan","alt":[],"who":"the groom"}]}""";
         W("roster.windowed.json", roster); W("roster.fixed.json", roster);
-        W("claims.fixed.json", """{"claims":[{"claim":"Lin Xia is reborn on her wedding day.","times":["0:00:10"]}]}""");
+        W("claims.fixed.json", """{"claims":[{"claim":"Lin Xia is reborn on her wedding day.","times":["0:00:10"]},{"claim":"Zhou Chuan waits at the altar.","times":["0:00:20"]}]}""");
         W("description.json", """{"title":{"en":"Reborn","zh":"重生"},"officialName":null,"description":{"en":"A bride wakes up on her wedding day."}}""");
         W("plot.json", """{"plotOutline":{"en":"Lin Xia is reborn."}}""");
         W("cast.json", """{"cast":[{"c":"c1","role":"female lead","villain":false,"actor":null,"actorEn":null,"who":"a bride"},{"c":"c2","role":"male lead","villain":false,"actor":null,"actorEn":null,"who":"the groom"}]}""");
