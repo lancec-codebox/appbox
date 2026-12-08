@@ -1,3 +1,7 @@
+## 0.13.166
+- Nodes write their record again every 2 minutes (the heartbeat: one put, no read; `EngineOptions.Heartbeat`, the record carries `heartbeat` in seconds). Since 0.13.28 the record was written only at start, stop, a control change and the 30-minute network check, but the fleet calls a node reporting only while its record is under 5 minutes old: the phone's Nodes tab showed a working T4 as "starting" (and "0 running") from five minutes after it registered, and a draining node whose record went over 5 minutes old was taken for gone, so its queue was emptied and its jobs cancelled.
+- Fleet: a record with no `heartbeat` field (a node before this version) counts as reporting while something else says the node should be up (a message in its T4 queue; a downloader wanted running or draining), its last word is not offline and it is under 45 minutes old. The GitHub run check and the row cleanup keep the 5-minute rule.
+
 ## 0.13.163
 - Fleet downloader list cleans itself in every mode, dry included: a stopped `dl-` row leaves fleet.json 10 minutes after it stopped (one log line per run), a dry-dispatched row becomes stopped after 2 minutes ("dry: nothing was started"), and a row whose GitHub run is not found within 10 minutes becomes stopped ("no GitHub run was found"). Fleet settings `dlRemoveMinutes`, `dlDryStopMinutes`, `dlNoRunMinutes`; T4 rows are never removed.
 

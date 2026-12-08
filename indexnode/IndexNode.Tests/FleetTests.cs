@@ -355,6 +355,65 @@ public class FleetTests
     }
 
     [Fact]
+    public void ARecordWithNoHeartbeatCountsWhileItsQueueHoldsAMessage()
+    {
+        var fc = new FleetController(new FakeStore(), new Paths("index/"), null, null);
+        var now = DateTimeOffset.UtcNow; fc.Now = () => now;
+        var run = new FleetIntent { Want = "run", Since = Protocol.Utc(now.AddHours(-2)) };
+        // a node from before the heartbeat: its record is 17 minutes old because nothing changed (the phone showed "starting" for a working node, 2026-12-08)
+        var old = new NodeInfo { NodeId = "t4-1-a1b2c3", Name = "t4-1", State = "working", LastSeen = Protocol.Utc(now.AddMinutes(-17)), Running = [new RunningJob { JobId = "abcdefgh", Stage = "process" }] };
+        Assert.Equal("running", fc.T4State(run, true, old));
+        Assert.Equal("stopped", fc.T4State(null, false, old));   // no message and nothing wanted: the old record alone says nothing
+        old.State = "offline"; Assert.Equal("starting", fc.T4State(run, true, old));   // it said it stopped: the message is a new start
+        old.State = "working"; old.LastSeen = Protocol.Utc(now.AddMinutes(-50)); Assert.Equal("starting", fc.T4State(run, true, old));   // past the 30-minute network write: gone
+        // a node with the heartbeat is judged by the heartbeat alone
+        var beat = new NodeInfo { NodeId = "t4-1-a1b2c3", Name = "t4-1", State = "working", Heartbeat = 120, LastSeen = Protocol.Utc(now.AddMinutes(-6)) };
+        Assert.Equal("starting", fc.T4State(run, true, beat));
+        beat.LastSeen = Protocol.Utc(now.AddMinutes(-3)); Assert.Equal("running", fc.T4State(run, true, beat));
+    }
+
+    [Fact]
+    public async Task ADrainingNodeWithNoHeartbeatIsNotCutOffAfterFiveMinutes()
+    {
+        var (store, q, f) = await Make(); var now = DateTimeOffset.UtcNow; f.Now = () => now;
+        await f.ActAsync(["ddindex-t4-3"], "run", "test", default);
+        await f.ActAsync(["ddindex-t4-3"], "drain", "test", default);
+        await Heartbeat(store, "t4-3", "draining", 2, now.AddSeconds(5));   // it saw the drain and holds two jobs
+        now = now.AddMinutes(12);   // still working; nothing changed, so there is no newer record
+        Assert.Equal(0, await f.TickAsync(default));
+        Assert.Equal(1, q.Count("ddindex-t4-3"));
+        Assert.Equal("draining", (await f.ListAsync(default)).Rows.Single(x => x.Name == "t4-3").State);
+        now = now.AddMinutes(40);   // past the 30-minute network write too: it is gone
+        Assert.Equal(1, await f.TickAsync(default));
+        Assert.Equal(0, q.Count("ddindex-t4-3"));
+    }
+
+    [Fact]
+    public async Task AnIdleNodeWritesItsRecordAgainWhenTheHeartbeatIsDue()
+    {
+        var s = new FakeStore(); var clock = DateTimeOffset.UtcNow; object g = new();
+        var o = new EngineOptions
+        {
+            NodeId = "hb-1-a1b2c3", Name = "hb-1", Stages = ["process"], Workers = 1, Threads = 1, Now = () => { lock (g) return clock; },
+            PollInterval = TimeSpan.FromMilliseconds(30), RenewInterval = TimeSpan.FromMilliseconds(40), RegistryInterval = TimeSpan.FromMilliseconds(20), ControlInterval = TimeSpan.FromMilliseconds(40),
+            TransientBackoff = _ => TimeSpan.Zero, Ops = new OpCounter(),
+            PlacementProbe = _ => Task.FromResult(new Placement { Provider = "unknown", Reason = "test", CheckedAt = Protocol.NowUtc() }),
+            NetworkFetch = (u, _) => Task.FromResult<string?>(u == NetworkProbe.V4Url ? "ip=203.0.113.7\nloc=US\n" : null),
+        };
+        var ne = new NodeEngine(s, P, o, new Dictionary<string, IStageHandler>());
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var run = ne.RunAsync(cts.Token);
+        async Task<int> Settled() { int last = -1; for (int i = 0; i < 100; i++) { await Task.Delay(150); int w = ne.RegistryWrites; if (w == last && w > 0) return w; last = w; } return last; }
+        int w0 = await Settled();   // the start writes; with the clock standing still no heartbeat is due
+        lock (g) clock += TimeSpan.FromMinutes(2);
+        Assert.Equal(w0 + 1, await Settled());   // one put when the last write is two minutes old, and no more until it is due again
+        Assert.Equal(120, NodeInfo.Parse((await s.GetAsync(P.Node(o.NodeId), default))!.Data)!.Heartbeat);
+        lock (g) clock += TimeSpan.FromMinutes(1);
+        Assert.Equal(w0 + 1, await Settled());   // a minute later: not due
+        cts.Cancel(); try { await run; } catch (OperationCanceledException) { }
+    }
+
+    [Fact]
     public void RunNamesMatchTheWorkflowTitle()
     {
         Assert.True(FleetGitHub.RunNameMatches("fleet 1207u0800a (4 nodes, latest)", "1207u0800a"));

@@ -93,6 +93,8 @@ public sealed class EngineOptions
     /// <summary>0.13.28: the queue tail is the one periodic read: this often while lines flow, doubling to <see cref="TailMax"/> when idle, back to this on any new line (both are capped by PollInterval).</summary>
     public TimeSpan TailMin { get; init; } = TimeSpan.FromSeconds(2); public TimeSpan TailMax { get; init; } = TimeSpan.FromSeconds(30);
     public TimeSpan RegistryInterval { get; init; } = TimeSpan.FromSeconds(60);
+    /// <summary>The heartbeat: the node record is written again when its last write is this old (one put, no read), so a reader can tell a node that is up from one that is gone. Zero turns it off. Readers call a record offline after 5 minutes (NodeInfo.EffectiveState), so this stays well under that.</summary>
+    public TimeSpan Heartbeat { get; init; } = TimeSpan.FromMinutes(2);
     public TimeSpan BotBackoff { get; init; } = TimeSpan.FromHours(1);
     /// <summary>0.13.34: the local disk guard. FreeSpace(path) is the free bytes where downloads land (null = unknown, never stops); the node stops cleanly when less than MinFreeBytes is left after a claim failed on the disk.</summary>
     public Func<string, long?> FreeSpace { get; init; } = DiskGuard.Free;
@@ -257,17 +259,17 @@ public sealed partial class NodeEngine
         Control = Control.Current.NodeMode(o.NodeId, o.Name) is { } nm && ControlFile.ParseLevel(nm) > ControlFile.ParseLevel(Control.Current.Mode) ? nm : Control.Current.Mode,   // 0.13.158: the node's own mode when it is the stricter
         Running = running.Keys.Select(r => new RunningJob { JobId = r.Info.JobId, Stage = r.Info.Stage, Step = r.Info.Step, Progress = r.Info.Progress, Worker = r.Info.Worker, StartedAt = r.Info.StartedAt }).ToList(),
         Traffic = traffic.Snapshot(), Ops = WithTop(ops.Snapshot(startedAt)), Placement = placement, Network = network, FirstSeen = firstSeen ?? Protocol.Utc(startedAt), Instance = instance, Instances = peers.Count == 0 ? null : new(peers),
-        LastSeen = Protocol.NowUtc(), StartedAt = Protocol.Utc(startedAt),
+        LastSeen = Protocol.NowUtc(), StartedAt = Protocol.Utc(startedAt), Heartbeat = o.Heartbeat > TimeSpan.Zero ? (int)o.Heartbeat.TotalSeconds : null,
     };
 
-    public async Task WriteRegistryAsync(string? state = null, CancellationToken ct = default)
+    public async Task WriteRegistryAsync(string? state = null, CancellationToken ct = default, bool heartbeat = false)
     {
         if (!recordLoaded) return;
         await registryGate.WaitAsync(ct);
         try
         {
             // 0.13.27: no read before a write. The record is read to find other live processes only at start (LoadPreviousRecordAsync) and then every PeerCheck; every other write is a single put.
-            if (NowUtc - lastPeerRead >= PeerCheck)
+            if (!heartbeat && NowUtc - lastPeerRead >= PeerCheck)   // a heartbeat is one put and never a read
             {
                 lastPeerRead = NowUtc;
                 try { peers = LivePeers(NodeInfo.Parse((await store.GetAsync(paths.Node(o.NodeId), ct))?.Data ?? []), instance, DateTimeOffset.UtcNow); } catch (Exception ex) when (ex is not OperationCanceledException) { }
@@ -389,7 +391,10 @@ public sealed partial class NodeEngine
                 bool changed = false;
                 if (!DateTimeOffset.TryParse(placement?.CheckedAt, out var chk) || DateTimeOffset.UtcNow - chk > Placement.Refresh) { await RefreshPlacementAsync(ct); changed = true; }
                 if (!DateTimeOffset.TryParse(network?.CheckedAt, out var nchk) || NowUtc - nchk >= NetworkProbe.Refresh) { await RefreshNetworkAsync(ct); changed = true; }
-                if (changed) await WriteRegistryAsync(ct: ct);   // 0.13.28: the registry is written on start, stop and a stage/config change (here: a placement or network refresh), never on a timer; liveness is the leases and claims
+                // The registry is written on start, stop and a stage/config change (here: a placement or network refresh), and as a heartbeat when its last write is o.Heartbeat old.
+                // 0.13.28 took every timed write out ("liveness is the leases and claims"), but an idle node holds neither, and the fleet (phone Nodes tab, drain) reads a record older than 5 minutes as a node that is gone.
+                if (changed) await WriteRegistryAsync(ct: ct);
+                else if (o.Heartbeat > TimeSpan.Zero && NowUtc - lastRegistryWrite >= o.Heartbeat - o.RegistryInterval / 2) await WriteRegistryAsync(ct: ct, heartbeat: true);   // half a loop early: the loop wakes a little after the last write's own time, and "just under" must not cost a whole extra loop
             }
         }
         catch (OperationCanceledException) { }

@@ -122,7 +122,11 @@ public sealed class FleetController(IStore store, Paths paths, IFleetQueue? queu
         return byName;
     }
 
-    bool Alive(NodeInfo? n) => n != null && n.EffectiveState(Now()) != "offline";
+    /// <summary>A record with no heartbeat (a node from before the heartbeat) is written at start, stop, a control change and the 30-minute network check: its age says little.</summary>
+    public static readonly TimeSpan NoHeartbeatFresh = TimeSpan.FromMinutes(45);
+    /// <summary>Reporting: a fresh record. <paramref name="expected"/> = something else says the node should be up (its T4 queue holds a message, the fleet wants it running or draining): then a record with no heartbeat counts while its last word is not offline and it is under <see cref="NoHeartbeatFresh"/> old.</summary>
+    bool Alive(NodeInfo? n, bool expected = false) => n != null && (n.EffectiveState(Now()) != "offline"
+        || (expected && n.Heartbeat == null && n.State != "offline" && DateTimeOffset.TryParse(n.LastSeen, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var seen) && Now() - seen <= NoHeartbeatFresh));
     static bool SeenSince(NodeInfo? n, string? since) => n != null && (since == null || string.CompareOrdinal(n.LastSeen, since) >= 0);
 
     /// <summary>GET /v1/fleet: every T4 app, every downloader the fleet started, and every other live node (view only).</summary>
@@ -138,16 +142,17 @@ public sealed class FleetController(IStore store, Paths paths, IFleetQueue? queu
             rows.Add(new FleetRow
             {
                 Name = app.NodeName, Kind = "processing", Controllable = true, Env = app.Env, Messages = msgs,
-                State = T4State(it, active, rec) is var st ? st : "", Version = rec != null && Alive(rec) ? rec.Version : rec?.Version ?? it?.Version,
-                Jobs = Alive(rec) ? rec!.Running.Count : 0, Running = Alive(rec) ? rec!.Running.Select(r => r.Step ?? r.Stage).ToList() : null,
+                State = T4State(it, active, rec) is var st ? st : "", Version = rec != null && Alive(rec, active) ? rec.Version : rec?.Version ?? it?.Version,
+                Jobs = Alive(rec, active) ? rec!.Running.Count : 0, Running = Alive(rec, active) ? rec!.Running.Select(r => r.Step ?? r.Stage).ToList() : null,
                 LastSeen = rec?.LastSeen, Want = it?.Want, Since = it?.Since, Note = Disagreement(it, st, rec) is { } dn ? (note == null ? dn : note + "; " + dn) : note,
             });
         }
         foreach (var (name, it) in f.Nodes.Where(kv => kv.Value.RunId != null || kv.Key.StartsWith("dl-", StringComparison.Ordinal)))
         {
             if (!seen.Add(name)) continue; recs.TryGetValue(name, out var rec);
-            rows.Add(new FleetRow { Name = name, Kind = "downloader", Controllable = true, State = DownloaderState(it, rec), Version = rec?.Version ?? it.Version, Jobs = Alive(rec) ? rec!.Running.Count : 0,
-                Running = Alive(rec) ? rec!.Running.Select(r => r.Stage).ToList() : null, LastSeen = rec?.LastSeen, Want = it.Want, Since = it.Since, Note = it.Note });
+            bool wanted = it.Want is "run" or "drain";
+            rows.Add(new FleetRow { Name = name, Kind = "downloader", Controllable = true, State = DownloaderState(it, rec), Version = rec?.Version ?? it.Version, Jobs = Alive(rec, wanted) ? rec!.Running.Count : 0,
+                Running = Alive(rec, wanted) ? rec!.Running.Select(r => r.Stage).ToList() : null, LastSeen = rec?.LastSeen, Want = it.Want, Since = it.Since, Note = it.Note });
         }
         foreach (var (name, rec) in recs)
         {
@@ -163,7 +168,7 @@ public sealed class FleetController(IStore store, Paths paths, IFleetQueue? queu
     {
         if (Alive(rec) && it?.Want == "stopped" && !active && rec!.Running.Count == 0) return "stopped";   // drained and turned off: its last heartbeat is still fresh
         if (Alive(rec) && it?.Want == "stopped" && !SeenSince(rec, it.Since)) return "aborting";   // no heartbeat since the abort: going away
-        if (Alive(rec)) return rec!.Control == "drain" || rec.State == "draining" || it?.Want == "drain" ? "draining" : "running";
+        if (Alive(rec, active)) return rec!.Control == "drain" || rec.State == "draining" || it?.Want == "drain" ? "draining" : "running";
         if (!active) return it?.Want == "run" ? "starting" : "stopped";
         return it?.Want switch { "stopped" => "aborting", "drain" => "draining", _ => "starting" };
     }
@@ -180,8 +185,8 @@ public sealed class FleetController(IStore store, Paths paths, IFleetQueue? queu
 
     string DownloaderState(FleetIntent it, NodeInfo? rec) => it.Want switch
     {
-        "run" => Alive(rec) ? "running" : "starting",
-        "drain" => Alive(rec) ? "draining" : "stopped",
+        "run" => Alive(rec, true) ? "running" : "starting",
+        "drain" => Alive(rec, true) ? "draining" : "stopped",
         _ => Alive(rec) ? "aborting" : "stopped",
     };
 
@@ -435,7 +440,7 @@ public sealed class FleetController(IStore store, Paths paths, IFleetQueue? queu
             {
                 recs.TryGetValue(node, out var rec);
                 bool idle = rec != null && SeenSince(rec, it.Since) && rec.Running.Count == 0 && rec.State is "draining" or "stopped" or "offline";
-                bool gone = !Alive(rec) && Now() - DateTimeOffset.Parse(it.Since ?? Protocol.Utc(Now()), System.Globalization.CultureInfo.InvariantCulture) > Fresh;
+                bool gone = !Alive(rec, true) && Now() - DateTimeOffset.Parse(it.Since ?? Protocol.Utc(Now()), System.Globalization.CultureInfo.InvariantCulture) > Fresh;
                 if (!idle && !gone) continue;
                 var app = f.Settings.Apps.FirstOrDefault(a => a.NodeName == node);
                 try
