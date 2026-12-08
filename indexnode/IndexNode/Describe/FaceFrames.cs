@@ -32,9 +32,8 @@ public static class FaceFrames
         async Task<byte[]> FrameJpeg(ChunkInfo c, ChunkFrame f)
         {
             var name = paths.Video(id, $"frames/{c.Chunk}.mjpeg");
-            if (!whole.ContainsKey(c.Chunk))
-                try { if ((await store.GetRangeAsync(name, f.Off, f.Len, null, ct)).Data is { Length: > 0 } d) return d; } catch (Exception) { }
-            if (!whole.TryGetValue(c.Chunk, out var all)) whole[c.Chunk] = all = await Read($"frames/{c.Chunk}.mjpeg") ?? throw new FileNotFoundException(name);   // inside the stage zip: the chunk once
+            // 0.13.170: no range series: frames.zip is one whole GET under the gather's OnlyZips scope, so each chunk is read once from it and sliced here
+            if (!whole.TryGetValue(c.Chunk, out var all)) whole[c.Chunk] = all = await Read($"frames/{c.Chunk}.mjpeg") ?? throw new FileNotFoundException(name);
             return all.AsSpan((int)f.Off, f.Len).ToArray();
         }
         var outDir = Path.Combine(dir, "frames"); Directory.CreateDirectory(outDir);
