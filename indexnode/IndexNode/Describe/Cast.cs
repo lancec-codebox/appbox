@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 
 namespace IndexNode;
 
@@ -93,6 +94,7 @@ public static class Cast
             var actorEn = actor == null ? null : ((string?)x["actorEn"])?.Trim() is { Length: > 0 } ae && ae.All(ch => ch < 0x2E80) ? ae : null;
             if (actor != null && actorEn == null) notes.Add($"{id}: actor \"{actor}\" has no name in Latin letters");
             var p = pres[id];
+            if (Regex.IsMatch((string?)x["who"] ?? "", @"\b(later|eventually|turns out|revealed?|reveals|ends up|finally)\b", RegexOptions.IgnoreCase)) notes.Add($"{id}: who \"{x["who"]}\" tells what comes later (who is as first shown)");
             cast.Add(new JsonObject { ["c"] = id, ["zh"] = (string?)chars[id]["zh"], ["en"] = (string?)chars[id]["en"], ["role"] = role, ["villain"] = villain, ["actor"] = actor, ["actorEn"] = actorEn, ["who"] = ((string?)x["who"] ?? "").Trim(),
                 ["faces"] = new JsonArray(p.Faces.Select(f => (JsonNode?)f).ToArray()), ["screen"] = p.Screen });
         }

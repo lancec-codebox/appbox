@@ -24,6 +24,8 @@ public static class Roster
     ];
 
     /// <summary>A title or its translation is not another name (roster-2 on 8FIX2oCdyEY: "Miss Chu", "Young Master Fu", "Mrs. Fu", "Old Mr. Fu").</summary>
+    /// <summary>A Chinese title rather than a name (少夫人, 江小姐, 王总, 王局长, 系统): REPORT-1 stopped dramas share these.</summary>
+    static readonly Regex ZhTitle = new(@"^(?:.?(?:总|总裁|董事长|经理|局长|队长|老板|老师|医生|小姐|夫人|少夫人|太太|先生|少爷|大小姐|公子|姑娘|王爷|皇上|太后|娘娘|爷|哥|姐)|系统|少夫人|夫人|大小姐|皇上|太后)$", RegexOptions.Compiled);
     static readonly Regex TitleWord = new(@"\b(?:Miss|Mr|Mrs|Ms|Master|Young|Old|Madam|Madame|Sir|Boss|Uncle|Aunt|Auntie|Grandpa|Grandma|Brother|Sister|President|CEO|Dr|Doctor|Secretary|Lady|Lord|Manager|Director|Chairman)\b\.?", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     public static JsonObject Example(string upload) => new()
@@ -167,13 +169,36 @@ public static class Roster
         var chars = (a["characters"] as JsonArray)?.OfType<JsonObject>().ToList() ?? [];
         if (chars.Count == 0) errors.Add("no characters");
         if (chars.Count > 60) errors.Add($"{chars.Count} characters (at most 60)");
+        // REPORT-1 stopped dramas: the same person twice (ZSbHZQ_6Lrw 君莫安 at c3 and c7) is merged into the first: same zh and en, the later one's aliases, alt and times joined in
+        var merged = new List<JsonObject>();
+        foreach (var c in chars)
+        {
+            var first = merged.FirstOrDefault(m => S(m["zh"]).Length > 0 && S(m["zh"]) == S(c["zh"]) && S(m["en"]).Equals(S(c["en"]), StringComparison.OrdinalIgnoreCase));
+            if (first == null) { merged.Add(c); continue; }
+            notes.Add($"WARNING: {S(c["id"])} {S(c["en"])} is the same as {S(first["id"])}: merged");
+            foreach (var key in new[] { "aliases", "alt", "times" })
+            {
+                var into = first[key] as JsonArray ?? new JsonArray(); first[key] = into;
+                foreach (var x in (c[key] as JsonArray) ?? []) if (!into.Any(y => JsonNode.DeepEquals(y, x))) into.Add(x?.DeepClone());
+            }
+            if (S(first["who"]).Length == 0) first["who"] = S(c["who"]);
+        }
+        if (merged.Count < chars.Count)   // renumber c1..; face pairings follow
+        {
+            var renum = new Dictionary<string, string>();
+            for (int i = 0; i < chars.Count; i++) { var c = chars[i]; var m = merged.IndexOf(c); if (m < 0) m = merged.FindIndex(x => S(x["zh"]) == S(c["zh"]) && S(x["en"]).Equals(S(c["en"]), StringComparison.OrdinalIgnoreCase)); renum[S(c["id"]).Length > 0 ? S(c["id"]) : "c" + (i + 1)] = "c" + (m + 1); }
+            foreach (var f in (a["faces"] as JsonArray)?.OfType<JsonObject>() ?? []) if (renum.TryGetValue(S(f["c"]), out var nid)) f["c"] = nid;
+            for (int i = 0; i < merged.Count; i++) merged[i]["id"] = "c" + (i + 1);
+            chars = merged;
+        }
         var outChars = new JsonArray(); var owner = new Dictionary<string, string>();   // a name (zh, or an alias of kind name) -> the id it belongs to; titles may be shared
         for (int i = 0; i < chars.Count; i++)
         {
             var c = chars[i]; var id = S(c["id"]); var want = "c" + (i + 1); var label = $"{want} {S(c["en"])}";
             if (id != want) errors.Add($"character {i + 1}: id \"{id}\", expected \"{want}\"");
             string zh = S(c["zh"]), en = S(c["en"]);
-            if (zh.Length > 0 && !HasHan(zh)) errors.Add($"{label}: zh \"{zh}\" has no Chinese");
+            // a Latin or empty zh is allowed (Lisa, David, Oreo the dog: the text never gives them a Chinese name)
+            if (zh.Length > 0 && !HasHan(zh)) notes.Add($"{label}: zh \"{zh}\" has no Chinese: kept as given");
             if (en.Length == 0) errors.Add($"{label}: en is empty"); else if (HasHan(en)) errors.Add($"{label}: en \"{en}\" has Chinese");
             List<string> alt = Strings(c["alt"]);
             // roster-6: each alias is {zh, kind}: "name" (this person only) or "title" (may fit several people); a plain string counts as a name. Misspellings are not listed (owner).
@@ -197,7 +222,10 @@ public static class Roster
             if (zh.Length == 0 && aliases.Count > 0) notes.Add($"{label}: no zh, but called {string.Join("/", aliases)}");
             var nameKind = aliases.Where(x => aliasKind[x] == "name").ToList(); var titles = aliases.Where(x => aliasKind[x] == "title").ToList();
             foreach (var n in new[] { zh }.Where(x => x.Length > 0).Concat(nameKind))
-                if (owner.TryGetValue(n, out var other) && other != want) errors.Add($"{label}: \"{n}\" also belongs to {other}"); else owner[n] = want;
+                if (owner.TryGetValue(n, out var other) && other != want)
+                    // shared title -> a warning; a shared name is kept and flagged (twins, impersonation, an assumed identity: N-K_pnqXgwY, AURxrNNArOI)
+                    notes.Add(ZhTitle.IsMatch(n) || TitleWord.IsMatch(n) || AddressWords.Contains(n) ? $"WARNING: {label}: title \"{n}\" is shared with {other}" : $"FLAG: {label}: name \"{n}\" is shared with {other} (kept: twins, impersonation or an assumed identity?)");
+                else owner[n] = want;
             var who = S(c["who"]); if (who.Length == 0) notes.Add($"{label}: who is empty"); else if (HasHan(who)) errors.Add($"{label}: who has Chinese");
             var times = Times(c["times"], label);
             // how often the text names this character (its name or a name alias; its titles apart, as they may mean others) and how often the uploader's English uses an alt name: the reviewer's check

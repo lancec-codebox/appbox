@@ -3,13 +3,14 @@
 # name each character, how many claims mention them); the model replies with the JSON only; `indexnode describe cast-check` checks it.
 # The C# fills the {placeholders}; there is no other copy of this text.
 # Prompt version history (newest first):
+#   cast-6 (2026-12-08): `who` is written "as first shown", in those words, and may not use later, eventually, turns out, reveals (REPORT-1 finding 6: the review rewrote 1,090 who-lines, 831 because of "later").
 #   cast-5 (2026-12-03): an ML/FL credit goes with the lead the story shows (owner on NQ6Wav17WsI, where a run gave the ML credit to Wan Hong: "It's clear from the plot that the male lead is Gu Ye"; not enforced in code).
 #   cast-4 (2026-12-03): `actorEn`, the actor's name in Latin letters (owner: "'played by' should give their romanized name not just their name in Chinese").
 #   cast-3 (2026-12-03): `who` as the story first shows the character, no later turns (owner on A7JJrtF9JRw: Tuoba Xin was "Xiao Pingnan's wife"; they marry at 1:55 of 2:26, "that seems like something that happens at the end").
 #   cast-2 (2026-12-03): a drama may have one lead only (owner on A7JJrtF9JRw: "there really isn't a male lead"; cast-1 made her childhood companion the male lead).
 #   cast-1 (2026-12-02): first version (owner: "there is also roles assignment (i.e. M/L lead, villain (sometimes called second FL/ML), main cast)"). Roles were left out of the roster on purpose
 #     (owner: "I don't think we need to ascribe roles in roster"): a roster-4 run made the novel's male lead the drama's male lead.
-version: cast-5
+version: cast-6
 
 intro: |
   You write the cast list of ONE short drama (a Chinese web drama uploaded to YouTube as one long video) for its catalogue entry. Work only from what is in this message. When you name someone, use the FULL name as the character list writes it (Han Yichen, Fu Lingsheng), never the surname alone, and use he, she or they where English naturally would (not "Han Yichen says Han Yichen") ("Han", "Fu"), which reads oddly in English and is ambiguous when relatives share it; a title and surname (Mr. Fu) only for a character the list itself calls that way.
@@ -39,7 +40,7 @@ rules: |
   - `villain`: true when the character works against the leads as an antagonist (a second lead can be a villain), else false.
   - `actor`: the actor's name only when the uploader's description, the credits or the comments give it for this role (lines like "FL：..." or "ML：..." name the actors of the female and male lead), written as given; else null. Never guess an actor. Decide the roles from the story first; then an "ML" or 男主 credit is the actor of the character you made "male lead", and an "FL" or 女主 credit the actor of your "female lead": never give an ML credit to a rival, a villain or a second lead, however much he is on screen.
   - `actorEn`: that actor's name in Latin letters: the uploader's own English spelling when the description, credits or comments give one ("Lin Junyi/林君怡"), else pinyin with the family name first and the given name as one word (白皓 "Bai Hao", 林君怡 "Lin Junyi"); null when `actor` is null.
-  - `who`: ONE short English line: who the character is to the leads and why it matters in the story, as the story first shows them: a relationship or a role that only comes later (a marriage, an engagement, a betrayal, a reveal of who they really are, a death, a new title) stays out, and so does the ending. Not "Xiao Pingnan's wife" for a princess who marries him late in the story: "the Tuoba chieftain's daughter, who befriends Xiao Wangshu".
+  - `who`: ONE short English line: who the character is to the leads and why it matters in the story, AS FIRST SHOWN (when they first appear; never words like later, eventually, turns out, reveals, ends up): a relationship or a role that only comes later (a marriage, an engagement, a betrayal, a reveal of who they really are, a death, a new title) stays out, and so does the ending. Not "Xiao Pingnan's wife" for a princess who marries him late in the story: "the Tuoba chieftain's daughter, who befriends Xiao Wangshu".
 
 answer: |
   ## Your reply

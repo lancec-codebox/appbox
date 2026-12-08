@@ -11,6 +11,8 @@ namespace IndexNode;
 public static class Story
 {
     public const string Folder = "story";
+    public const int MinClaims = 5;
+    static readonly System.Text.RegularExpressions.Regex MetaClaim = new(@"\b(subtitle|subtitles|transcript|the (provided|supplied) (lines|text)|track is|corrupted|garbled|unreadable)\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
 
     static string Clock(double s) { int t = (int)Math.Max(0, s); return $"{t / 3600}:{t / 60 % 60:D2}:{t % 60:D2}"; }
 
@@ -109,8 +111,12 @@ public static class Story
             claims.Add(new JsonObject { ["claim"] = text, ["times"] = new JsonArray(times.Select(x => (JsonNode?)JsonValue.Create(x)).ToArray()) });
             sb.AppendLine($"- [{string.Join(", ", times)}] {text}");
         }
+        // REPORT-1: {"claims": []} after 4-6 s (oL3rq4X0f6o) and 1-claim answers on junk text (6tOonZfTyGU) are no answer: the driver tries again or stops
+        var meta = claims.Select(c => (string)c!["claim"]!).Where(t => MetaClaim.IsMatch(t)).ToList();
         if (claims.Count == 0) errors.Add("no claims");
+        else if (claims.Count < MinClaims) errors.Add($"only {claims.Count} claim(s) (at least {MinClaims}): no answer");
         else if (claims.Count < 20) notes.Add($"only {claims.Count} claims");
+        foreach (var m in meta) errors.Add($"a claim about the text, not the story: \"{(m.Length > 80 ? m[..80] + "..." : m)}\"");
         return new Chunks.Result(new JsonObject { ["v"] = 1, ["claims"] = claims, ["stats"] = new JsonObject { ["claims"] = claims.Count, ["timesAtNoLine"] = bad } }, errors, notes, sb.ToString());
     }
 }

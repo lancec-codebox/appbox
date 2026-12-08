@@ -179,7 +179,7 @@ public static class SiteCommands
         {
             var sd = a.Get("export") ?? throw new ArgumentException("describe summary-check --export <folder> [--plot <reply>] [--desc <reply>]");
             int soft = a.Get("soft") is { } sw2 ? int.Parse(sw2) : Summary.SoftWords, hard = a.Get("hard") is { } hw ? int.Parse(hw) : Summary.HardWords;
-            var sr = Summary.Check(File.ReadAllText(a.Get("plot") ?? Path.Combine(sd, Summary.Folder, "plot.reply.txt")), File.ReadAllText(a.Get("desc") ?? Path.Combine(sd, Summary.Folder, "description.reply.txt")), soft, hard);
+            var sr = Summary.Check(File.ReadAllText(a.Get("plot") ?? Path.Combine(sd, Summary.Folder, "plot.reply.txt")), File.ReadAllText(a.Get("desc") ?? Path.Combine(sd, Summary.Folder, "description.reply.txt")), soft, hard, sd);
             if (sr.Errors.Count == 0 && (bool?)sr.Checked["stats"]?["needsShortening"] == true)   // over the hard limit: the outline goes back to be shortened (owner)
             {
                 File.WriteAllText(Path.Combine(sd, Summary.Folder, "plot.shorten.prompt.md"), Summary.ShortenPrompt((string)sr.Checked["plotOutline"]!["en"]!, soft, hard));   // the plain way: halve it
@@ -280,10 +280,13 @@ public static class SiteCommands
         var dir = a.Get("export") ?? throw new ArgumentException("describe roster --export <folder> [--from <roster.json>]");
         var from = a.Get("from") ?? Path.Combine(dir, Roster.AnswerFile);
         var r = Roster.Check(Roster.ParseReply(File.ReadAllText(from)) ?? throw new ArgumentException(from + ": no JSON object in it"), dir);
+        // REPORT-1: a 32-39 character roster pushed the ERROR line past the driver's `head -40`; errors go first and also to roster.errors.txt
+        var errFile = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(from))!, "roster.errors.txt");
+        if (r.Errors.Count > 0) { foreach (var e in r.Errors) Console.WriteLine("ERROR: " + e); File.WriteAllLines(errFile, r.Errors.Select(e => "ERROR: " + e)); }
+        else if (File.Exists(errFile)) File.Delete(errFile);
         Console.Write(Roster.Table(r.Roster));
         foreach (var n in r.Notes) Console.WriteLine("note: " + n);
-        foreach (var e in r.Errors) Console.WriteLine("ERROR: " + e);
-        if (r.Errors.Count > 0) return 1;
+        if (r.Errors.Count > 0) { Console.WriteLine($"describe roster: {r.Errors.Count} ERROR(s): not written"); return 1; }
         var outFile = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(from))!, Roster.CheckedFile); File.WriteAllText(outFile, r.Roster.ToJsonString(Roster.Pretty));
         Console.WriteLine($"describe roster: {((JsonArray)r.Roster["characters"]!).Count} character(s), {r.Notes.Count} note(s); written {outFile}");
         return 0;

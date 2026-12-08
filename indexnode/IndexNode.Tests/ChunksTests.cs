@@ -106,7 +106,8 @@ public class ChunksTests
         var md = File.ReadAllText(Story.BuildPrompt(d)).Replace("\r\n", "\n");
         Assert.Contains("[0:00:06] (on screen: Chu Ruoxue)\n[0:00:10] Chloe, don't go\n[0:00:11] (on screen: Chu Ruoxue, someone)", md);
         Assert.DoesNotContain("若雪，你别走", md); Assert.Contains("the uploader's English subtitles", md);
-        var r = Story.Check(d, """{"claims":[{"claim":"Fu Lingsheng begs Chu Ruoxue to stay","times":["0:00:10","0:05:00"]}]}""");
+        var more = string.Concat(Enumerable.Range(1, 5).Select(i => $$""",{"claim":"Chu Ruoxue acts {{i}}","times":["0:00:10"]}"""));   // REPORT-1: under Story.MinClaims is no answer
+        var r = Story.Check(d, """{"claims":[{"claim":"Fu Lingsheng begs Chu Ruoxue to stay","times":["0:00:10","0:05:00"]}""" + more + "]}");
         Assert.Empty(r.Errors); Assert.Contains(r.Notes, n => n.Contains("0:05:00")); Assert.Contains("- [0:00:10, 0:05:00] Fu Lingsheng begs", r.Readable);
     }
 

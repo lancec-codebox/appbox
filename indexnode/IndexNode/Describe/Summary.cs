@@ -87,16 +87,43 @@ public static class Summary
     public static string RewritePrompt(string plot, List<string> kept, int soft = SoftWords) =>
         PromptFile.Load("summary").Fill("rewrite", ("words", Words(plot).ToString()), ("keptWords", Words(string.Join(" ", kept)).ToString()), ("soft", soft.ToString()), ("plot", plot), ("kept", string.Join("\n", kept.Select(k => "- " + k)))).TrimEnd() + "\n";
 
-    public static Chunks.Result Check(string plotReply, string descReply, int soft = SoftWords, int hard = HardWords)
+    /// <summary>
+    /// REPORT-1 finding 1: Luna sometimes nests title/officialName inside description ({"description":{"en":"...","title":{"en":"..."}}}) and adds stray keys ("oops", "safety", "stop").
+    /// The nested fields are lifted to the top when the top has none; stray keys are noted and ignored.
+    /// </summary>
+    public static JsonObject Unnest(JsonObject d, List<string> notes)
+    {
+        if (d["description"] is JsonObject inner)
+            foreach (var k in new[] { "title", "officialName" })
+                if (inner[k] is JsonNode n && d[k] is null) { inner.Remove(k); d[k] = n; notes.Add($"{k} was inside description: taken from there"); }
+        foreach (var k in d.Select(x => x.Key).Where(k => k is not ("v" or "upload" or "description" or "title" or "officialName")).ToList()) notes.Add($"stray key \"{k}\" ignored");
+        return d;
+    }
+
+    /// <summary>REPORT-1 finding 10: officialName.zh only as given: it must appear word for word in the YouTube title or description, or in a line of the text; else it is dropped (not guessed from pinyin or the English name).</summary>
+    public static bool GivenInSource(string zh, string? dir)
+    {
+        if (dir == null) return true;
+        var m = Path.Combine(dir, "manifest.json");
+        var src = File.Exists(m) ? File.ReadAllText(m) : "";
+        var mj = File.Exists(m) ? JsonNode.Parse(src) : null;
+        var yt = ((string?)mj?["youtube"]?["title"] ?? "") + "\n" + ((string?)mj?["youtube"]?["description"] ?? "");
+        if (yt.Contains(zh, StringComparison.Ordinal)) return true;
+        return Directory.GetFiles(dir, "*.txt").Where(f => Path.GetFileName(f).StartsWith("text.") || Path.GetFileName(f).StartsWith("subs.")).Any(f => File.ReadAllText(f).Contains(zh, StringComparison.Ordinal));
+    }
+
+    public static Chunks.Result Check(string plotReply, string descReply, int soft = SoftWords, int hard = HardWords, string? dir = null)
     {
         var errors = new List<string>(); var notes = new List<string>();
         var p = Roster.ParseReply(plotReply); var d = Roster.ParseReply(descReply);
         if (p == null) errors.Add("no JSON object in the plot answer");
         if (d == null) errors.Add("no JSON object in the description answer");
         if (errors.Count > 0) return new Chunks.Result(new JsonObject(), errors, notes, "");
+        d = Unnest(d!, notes);
         string plot = ((string?)p!["plotOutline"]?["en"] ?? "").Trim(), desc = ((string?)d!["description"]?["en"] ?? "").Trim();
         string ten = ((string?)d["title"]?["en"] ?? "").Trim(), tzh = ((string?)d["title"]?["zh"] ?? "").Trim();
         var off = d["officialName"] as JsonObject; string? ozh = ((string?)off?["zh"])?.Trim(), oen = ((string?)off?["en"])?.Trim();
+        if (ozh is { Length: > 0 } && !GivenInSource(ozh, dir)) { notes.Add($"officialName.zh \"{ozh}\" is in no title, description or line: dropped (zh only as given)"); ozh = null; }
         int words = Words(plot), sentences = Regex.Matches(desc, @"[.!?](\s|$)").Count;
         if (plot.Length == 0) errors.Add("plotOutline.en is empty"); else if (words > hard) notes.Add($"plotOutline: {words} words, over the hard limit {hard}: shorten it (summary/plot.shorten.prompt.md)"); else if (words < 300) notes.Add($"plotOutline: {words} words (at least 300)");
         if (desc.Length == 0) errors.Add("description.en is empty"); else if (sentences < 2 || sentences > 4) notes.Add($"description: {sentences} sentences (2 to 4)");

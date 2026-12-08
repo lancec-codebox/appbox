@@ -117,7 +117,7 @@ public class RosterTests
         c[1]!["id"] = "c3"; c[1]!["en"] = "傅 Lingsheng"; ((JsonArray)c[1]!["aliases"]!).Add(new JsonObject { ["zh"] = "若雪", ["kind"] = "name" }); ((JsonArray)c[1]!["aliases"]!).Add(new JsonObject { ["zh"] = "楚小姐", ["kind"] = "title" }); ((JsonArray)c[1]!["times"]!).Add("0:09:59");
         var r = Roster.Check(a, dir);
         Assert.Contains(r.Errors, e => e.Contains("expected \"c2\""));
-        Assert.Contains(r.Errors, e => e.Contains("has Chinese")); Assert.Contains(r.Errors, e => e.Contains("\"若雪\" also belongs to c1")); Assert.DoesNotContain(r.Errors, e => e.Contains("楚小姐"));   // a name is one person's; a title may be shared
+        Assert.Contains(r.Errors, e => e.Contains("has Chinese")); Assert.Contains(r.Notes, n => n.StartsWith("FLAG:") && n.Contains("\"若雪\" is shared with c1")); Assert.DoesNotContain(r.Errors, e => e.Contains("若雪"));   // REPORT-1: a shared name is kept and flagged Assert.DoesNotContain(r.Errors, e => e.Contains("楚小姐"));   // a name is one person's; a title may be shared
         Assert.Contains(r.Notes, n => n.Contains("0:09:59"));
     }
 
