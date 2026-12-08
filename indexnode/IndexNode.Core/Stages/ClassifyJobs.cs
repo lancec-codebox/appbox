@@ -87,7 +87,7 @@ public static class ClassifyJobs
 
     /// <summary>The unclassified download entries, oldest first (added, then id): read from the queue's memory, no listing.</summary>
     /// <summary>The unclassified uploads in the order classify takes them: priority first (0.13.104, owner 2026-11-29: the DramaTag channels at 200 before the 56,802 older ones at 0), then oldest.</summary>
-    public static List<(string Id, QEntry Entry)> ListUnclassified(JobQueue queue) => ListUnclassified(queue.Read(st => st));
+    public static List<(string Id, QEntry Entry)> ListUnclassified(JobQueue queue) => queue.Read(st => ListUnclassified(st));   // 0.13.168: listed under the queue's lock. It took the state out of the lock and walked it while a listing's lines were applied: "Collection was modified", and POST /v1/download/next answered 500 (2026-12-08, 14 times in a day on one node)
     public static List<(string Id, QEntry Entry)> ListUnclassified(QueueState state) =>
         state.Subjects.Values.Where(s => s.Entries.TryGetValue("download", out var e) && e.State == Tags.Unclassified).Select(s => (Id: s.Id, Entry: s.Entries["download"])).ToList()
             .OrderByDescending(x => x.Entry.Job?.Priority ?? 0).ThenBy(x => x.Entry.Added, StringComparer.Ordinal).ThenBy(x => x.Id, StringComparer.Ordinal).ToList();   // 0.13.104: higher priority first (a source's priority is on its uploads' jobs), then oldest
