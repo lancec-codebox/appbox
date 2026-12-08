@@ -119,7 +119,35 @@ public class WindowedDescribeTests
     }
 
     [Fact]
+    public void A_refused_fixup_model_is_an_error_line_naming_model_and_endpoint()
+    {
+        var res = new JsonObject { ["id"] = "x1", ["fixedUp"] = false,
+            ["fixupError"] = new JsonObject { ["model"] = "opus", ["endpoint"] = WindowedRun.Endpoint("http://user:pw@gw.test/v1?sig=secret"), ["why"] = "HTTP 400: model not found" } };
+        var line = WindowedRun.FixupErrorLine(res)!;
+        Assert.StartsWith("ERROR: x1: not fixed up", line);
+        Assert.Contains("'opus'", line); Assert.Contains("http://gw.test/v1", line);
+        Assert.DoesNotContain("secret", line); Assert.DoesNotContain("pw@", line);
+        Assert.Null(WindowedRun.FixupErrorLine(new JsonObject { ["id"] = "x2", ["fixedUp"] = true }));
+        Assert.Equal("(none)", WindowedRun.Endpoint(null));
+    }
+
+    [Fact]
+    public async Task A_refused_forced_tool_choice_is_retried_with_auto()
+    {
+        var fake = new Fake((req, body) =>
+        {
+            var b = JsonNode.Parse(body)!;
+            if (b["tool_choice"] is JsonObject) return (400, """{"error":{"message":"tool_choice forcing a tool is not supported with thinking"}}""");
+            Assert.Equal("auto", (string?)b["tool_choice"]);
+            return (200, new JsonObject { ["choices"] = new JsonArray(new JsonObject { ["finish_reason"] = "tool_calls", ["message"] = new JsonObject { ["role"] = "assistant", ["tool_calls"] = new JsonArray(new JsonObject { ["id"] = "t1", ["type"] = "function", ["function"] = new JsonObject { ["name"] = "record_fixes", ["arguments"] = """{"fixes":[],"roster":[]}""" } }) } }) }.ToJsonString());
+        });
+        var (fixes, skipped, _) = await new WindowedRun(new HttpClient(fake), Cfg()).FixupCallAsync("prompt", CancellationToken.None);
+        Assert.Null(skipped); Assert.NotNull(fixes); Assert.Equal(2, fake.Bodies.Count);
+    }
+
+    [Fact]
     public async Task Fixup_is_skipped_on_429()
+
     {
         var fake = new Fake((_, _) => (429, """{"error":{"code":"usage_limit","message":"weekly limit reached"}}"""));
         var run = new WindowedRun(new HttpClient(fake), Cfg());

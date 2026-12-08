@@ -58,12 +58,13 @@ public sealed class DescribeRunConfig
 /// 0.13.166 `indexnode describe run`: drama-index scripts/describe_windowed.py run() (faces-b: face rows on) as a local command, plus the Opus fix-up step after the last window.
 /// Reads an export folder, writes only to the output folder. Steps: gate, windows, fixup, d (plot, description, cast, tags), faces, critic.
 /// </summary>
-public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<TimeSpan, CancellationToken, Task>? delay = null)
+public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<TimeSpan, CancellationToken, Task>? delay = null, Action<string>? error = null)
 {
     public static readonly string[] StepOrder = ["gate", "windows", "fixup", "d", "faces", "critic"];
     /// <summary>The prompt and tool set this run sends (result.json "promptSet"); tags-5 (2026-12-08): record_tags gained wakesAs, so every cached prefix changed once.</summary>
     public const string PromptSet = "tags-6";
     readonly Func<TimeSpan, CancellationToken, Task> sleep = delay ?? Task.Delay;
+    readonly Action<string> errorLine = error ?? (s => Console.Error.WriteLine(s));
     readonly object lk = new();
     string callsFile = "";
     string drama = "";
@@ -73,7 +74,15 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
 
     void Log(JsonObject rec) { if (callsFile.Length == 0) return; lock (lk) File.AppendAllText(callsFile, rec.ToJsonString(new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }) + "\n"); }
 
-    static long? L(JsonNode? n) => n is JsonValue v && v.TryGetValue<long>(out var x) ? x : null;
+    /// <summary>The fix-up endpoint for an error line: scheme, host and path only (no query, no user info), or "(none)".</summary>
+    public static string Endpoint(string? url) => string.IsNullOrWhiteSpace(url) ? "(none)" : Uri.TryCreate(url, UriKind.Absolute, out var u) ? $"{u.Scheme}://{u.Authority}{u.AbsolutePath}".TrimEnd('/') : "(unparseable)";
+
+    /// <summary>The ERROR line for a run whose fix-up was on but did not run, else null.</summary>
+    public static string? FixupErrorLine(JsonObject res) => res["fixupError"] is JsonObject e
+        ? $"ERROR: {res["id"]}: not fixed up: fix-up model '{e["model"]}' at {e["endpoint"]}: {e["why"]}" : null;
+
+    static long? L(JsonNode? n)
+ => n is JsonValue v && v.TryGetValue<long>(out var x) ? x : null;
 
     /// <summary>The Responses body of one writer call, as the script builds it: shared data with a breakpoint, images (breakpoint on the last), instructions; the full tool list, tool_choice the step's tool.</summary>
     public JsonObject WriterBody(string step, string shared, string instr, string key, IReadOnlyList<string>? images = null)
@@ -237,16 +246,21 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
         res["windows"] = nw; res["claims"] = claims.Count; res["characters"] = roster.Count;
         // fix-up: after the last window, before every step that reads the claims
         var used = claims;
-        if (cfg.Fixup != true) res["fixup"] = "off";
+        if (cfg.Fixup != true) { res["fixup"] = "off"; res["fixedUp"] = false; }
         else if (fromK > 2 && Load(Path.Combine(dir, "claims.fixed.json")) is { } cf && cf["claims"] is JsonArray fc)
         {
-            used = fc; res["fixup"] = "reused";
+            used = fc; res["fixup"] = "reused"; res["fixedUp"] = true;
             if (Load(Path.Combine(dir, "roster.fixes.json"))?["roster"] is JsonArray rl) roster = Windowed.ApplyRosterFixes(roster, wins, rl).Roster;   // the same corrections again, on the window records too
         }
         else
         {
             var (fixes, skipped, rfix) = await FixupCallAsync(Windowed.FixupPrompt(roster, rows, claims), ct);
-            if (fixes == null) res["fixup"] = "skipped: " + skipped;
+            if (fixes == null)
+            {   // not silent (owner 2026-12-08): the entry is marked not fixed up, with the model, the endpoint and why, and the command prints an ERROR line
+                res["fixup"] = "skipped: " + skipped; res["fixedUp"] = false;
+                res["fixupError"] = new JsonObject { ["model"] = cfg.FixupModel, ["endpoint"] = Endpoint(cfg.FixupBaseUrl), ["why"] = skipped };
+                errorLine(FixupErrorLine(res)!);
+            }
             else
             {
                 var (fx, list, log) = Windowed.ApplyFixes(claims, fixes);
@@ -257,7 +271,7 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
                 roster = rf; Save(Path.Combine(dir, "roster.fixed.json"), new JsonObject { ["v"] = 1, ["upload"] = id, ["premise"] = premise?.DeepClone(), ["characters"] = rf.DeepClone() });
                 Save(Path.Combine(dir, "roster.fixes.json"), new JsonObject { ["roster"] = rlist, ["log"] = new JsonArray(rlog.Select(x => (JsonNode?)x).ToArray()) });
                 res["rosterFixes"] = rlist.Count; res["rosterFixesApplied"] = rlist.Count(x => x?["applied"]?.GetValue<bool>() == true);
-                used = fx; res["fixup"] = "applied"; res["fixes"] = list.Count; res["fixesApplied"] = list.Count(x => x?["applied"]?.GetValue<bool>() == true); res["claimsFixed"] = fx.Count;
+                used = fx; res["fixup"] = "applied"; res["fixedUp"] = true; res["fixes"] = list.Count; res["fixesApplied"] = list.Count(x => x?["applied"]?.GetValue<bool>() == true); res["claimsFixed"] = fx.Count;
             }
         }
         if (!ReferenceEquals(used, claims) || res["rosterFixesApplied"] is JsonValue rv && rv.GetValue<int>() > 0) prev = Prev(wins, used);   // the W blocks carry the corrected roster entries too
