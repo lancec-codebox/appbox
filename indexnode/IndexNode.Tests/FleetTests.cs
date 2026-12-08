@@ -462,4 +462,51 @@ public class FleetTests
         await f.TickAsync(default);
         Assert.Equal(before + 1, store.PutCount(f.FleetPath));
     }
+
+    static int TotalOps(FakeStore s) => s.Ops.Values.Sum();
+
+    [Fact]
+    public async Task AnAliveRowIsNotStoppedByTheNoGitHubRunRule()
+    {
+        var (store, gh, f) = await MakeDl(); gh.ReturnId = false; gh.FindId = null;
+        var now = T0; f.Now = () => now;
+        await f.StartDownloadersAsync(1, "test", default);
+        var name = (await f.ReadAsync(default)).Nodes.Keys.Single();
+        now = T0.AddMinutes(11);
+        await Heartbeat(store, name, "working", 1, now);   // up and reporting, GitHub's list lags
+        await f.TickAsync(default);
+        Assert.Equal("run", (await f.ReadAsync(default)).Nodes[name].Want);
+        now = T0.AddMinutes(30);   // heartbeat now stale: the rule applies
+        await f.TickAsync(default);
+        Assert.Equal("stopped", (await f.ReadAsync(default)).Nodes[name].Want);
+    }
+
+    [Fact]
+    public async Task AStoppedRowWhoseNodeIsStillReportingIsKeptUntilTheHeartbeatIsStale()
+    {
+        var (store, _, f) = await MakeDl(dry: true);
+        var now = T0; f.Now = () => now;
+        await Seed(store, f, ("dl-r4-1", Row("stopped", T0.AddMinutes(-20), "r4")));
+        await Heartbeat(store, "dl-r4-1", "working", 1, now);
+        await f.TickAsync(default);
+        Assert.True((await f.ReadAsync(default)).Nodes.ContainsKey("dl-r4-1"));
+        now = T0.AddMinutes(6); await f.TickAsync(default);   // heartbeat 6 minutes old: stale (Fresh = 5)
+        Assert.False((await f.ReadAsync(default)).Nodes.ContainsKey("dl-r4-1"));
+    }
+
+    [Fact]
+    public async Task NodeRecordsAreReadOnlyWhenThereAreRemovalCandidates()
+    {
+        var (store, _, f) = await MakeDl(dry: true);
+        f.Now = () => T0;
+        await Seed(store, f, ("dl-r5-1", Row("stopped", T0.AddMinutes(-5), "r5")));
+        await f.TickAsync(default);   // warm
+        int a = TotalOps(store); await f.TickAsync(default); int idle = TotalOps(store) - a;
+        f.Now = () => T0.AddMinutes(6);
+        var snap = new Dictionary<string,int>(store.Ops); int b = TotalOps(store); await f.TickAsync(default); int cand = TotalOps(store) - b;
+        Assert.Equal(1, idle);   // one read of fleet.json, no node records, no write
+        Assert.True(cand > idle, $"idle={idle} candidates={cand}");
+        Assert.Equal(1, store.Ops["list"] - snap.GetValueOrDefault("list"));   // the node records are listed once, only now
+        Assert.Equal(5, cand);   // get fleet.json + get log + list nodes + put fleet.json + put log
+    }
 }
