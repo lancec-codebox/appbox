@@ -19,6 +19,8 @@ public static class ClaudeServeCommand
             Log = l => Console.WriteLine($"{DateTime.Now:HH:mm:ss} {l}"),
         };
         Console.WriteLine($"claude-serve: CLI {exe} ({version}); CLAUDE_CODE_OAUTH_TOKEN {(string.IsNullOrEmpty(Environment.GetEnvironmentVariable("CLAUDE_CODE_OAUTH_TOKEN")) ? "not set (the CLI's own sign-in is used)" : "set")}");
+        var ignored = new[] { "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL" }.Where(k => !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(k))).ToList();
+        if (ignored.Count > 0) Console.WriteLine($"claude-serve: {string.Join(", ", ignored)} set here and not passed to the CLI (calls go through the CLI's own sign-in)");
         Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
         using var sigterm = System.Runtime.InteropServices.PosixSignalRegistration.Create(System.Runtime.InteropServices.PosixSignal.SIGTERM, c => { c.Cancel = true; cts.Cancel(); });
         var app = await server.StartAsync($"http://127.0.0.1:{port}", cts.Token);

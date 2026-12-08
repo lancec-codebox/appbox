@@ -92,6 +92,13 @@ public sealed class ClaudeServeMoreTests : IAsyncLifetime
     }
 
     [Fact]
+    public void The_CLI_does_not_inherit_an_API_key_or_base_url_but_keeps_the_sign_in_token()
+    {
+        foreach (var k in new[] { "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT" }) Assert.True(ClaudeCli.Dropped(k), k);
+        foreach (var k in new[] { "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR", "PATH", "ANTHROPIC_MODEL" }) Assert.False(ClaudeCli.Dropped(k), k);
+    }
+
+    [Fact]
     public void Parsing_maps_messages_effort_and_the_tool_line()
     {
         var b = JsonNode.Parse("""{"model":"opus","reasoning_effort":"medium","max_completion_tokens":100,"messages":[{"role":"system","content":"S"},{"role":"user","content":[{"type":"text","text":"T"},{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,QUJD"}}]}],"tools":[{"type":"function","function":{"name":"rec","parameters":{"type":"object"}}}],"tool_choice":"auto"}""")!.AsObject();

@@ -21,7 +21,7 @@ public static class ClaudeCli
     }
 
     /// <summary>A start info for the CLI (a .cmd goes through cmd.exe, a .dll through dotnet: the tests' fake), UTF-8 on all three pipes.
-    /// Inherited CLAUDE* variables are dropped (a nested Claude Code session marks itself with them) except the sign-in token and the config dir.</summary>
+    /// Inherited CLAUDE* variables are dropped (a nested Claude Code session marks itself with them) except the sign-in token and the config dir; so are the ANTHROPIC_* key, token and base URL.</summary>
     public static ProcessStartInfo StartInfo(string exe, IEnumerable<string> args, string cwd)
     {
         var ext = Path.GetExtension(exe).ToLowerInvariant();
@@ -36,9 +36,15 @@ public static class ClaudeCli
         psi.RedirectStandardInput = psi.RedirectStandardOutput = psi.RedirectStandardError = true;
         psi.StandardOutputEncoding = psi.StandardErrorEncoding = psi.StandardInputEncoding = new UTF8Encoding(false);
         foreach (var k in psi.Environment.Keys.ToList())
-            if (k.StartsWith("CLAUDE", StringComparison.OrdinalIgnoreCase) && !k.Equals("CLAUDE_CODE_OAUTH_TOKEN", StringComparison.OrdinalIgnoreCase) && !k.Equals("CLAUDE_CONFIG_DIR", StringComparison.OrdinalIgnoreCase)) psi.Environment.Remove(k);
+            if (Dropped(k)) psi.Environment.Remove(k);
         return psi;
     }
+
+    /// <summary>A variable the CLI must not inherit: the CLAUDE* marks of a nested session, and ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN / ANTHROPIC_BASE_URL,
+    /// which would send the call to the paid API or another gateway in place of the CLI's own sign-in (the reason this endpoint exists).</summary>
+    public static bool Dropped(string k) =>
+        (k.StartsWith("CLAUDE", StringComparison.OrdinalIgnoreCase) && !k.Equals("CLAUDE_CODE_OAUTH_TOKEN", StringComparison.OrdinalIgnoreCase) && !k.Equals("CLAUDE_CONFIG_DIR", StringComparison.OrdinalIgnoreCase))
+        || k.Equals("ANTHROPIC_API_KEY", StringComparison.OrdinalIgnoreCase) || k.Equals("ANTHROPIC_AUTH_TOKEN", StringComparison.OrdinalIgnoreCase) || k.Equals("ANTHROPIC_BASE_URL", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>The CLI's version line ("2.1.296 (Claude Code)"), or null when it does not answer.</summary>
     public static async Task<string?> VersionAsync(string exe)
