@@ -88,7 +88,7 @@ public sealed class ClaudeServer
         catch (BadRequestException e) { await Write(ctx, 400, Err(e.Message, "invalid_request_error")); return; }
         catch (JsonException) { await Write(ctx, 400, Err("body: not valid JSON", "invalid_request_error")); return; }
 
-        await gate.WaitAsync(ctx.RequestAborted);
+        var queuedAt = Stopwatch.StartNew(); await gate.WaitAsync(ctx.RequestAborted); var waited = queuedAt.Elapsed;   // 0.13.171: time behind the --parallel limit (not counted in CallTimeout)
         Interlocked.Increment(ref inFlight);
         var call = new ClaudeCall(req); calls[call.Id] = call;
         var sw = Stopwatch.StartNew(); CallOutcome o;
@@ -98,7 +98,7 @@ public sealed class ClaudeServer
 
         var u = call.Usage;
         Interlocked.Increment(ref o.Status == 200 && o.Kind is "tool" or "prose" ? ref served : ref failed);
-        Log($"claude-serve {call.Id}: model={req.Model} effort={req.Effort} tool={req.Tool?.Name ?? "-"} {sw.Elapsed.TotalSeconds:0.0}s in={u.Prompt} cached={u.CacheRead} out={u.Completion} thinking={u.Thinking}{(u.Partial ? " (partial)" : "")} retries={call.Rejections} outcome={o.Kind}" +
+        Log($"claude-serve {call.Id}: model={req.Model} effort={req.Effort} tool={req.Tool?.Name ?? "-"} {sw.Elapsed.TotalSeconds:0.0}s waited={waited.TotalSeconds:0.0}s in={u.Prompt} cached={u.CacheRead} out={u.Completion} thinking={u.Thinking}{(u.Partial ? " (partial)" : "")} retries={call.Rejections} outcome={o.Kind}" +
             (req.SessionId != null ? $" session={Safe(req.SessionId)}" : "") + (req.CacheKey != null ? $" cache-key={Safe(req.CacheKey)}" : ""));
 
         var h = new Dictionary<string, string>();
