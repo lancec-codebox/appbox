@@ -449,7 +449,7 @@ public sealed class LookServer(IStore store, Paths paths, Tools tools, HttpClien
                 res["storeOps"] = ops;
                 return Results.Text(res.ToJsonString(), "application/json");
             }
-            catch (Exception e) when (e is ArgumentException or FormatException or OverflowException or InvalidDataException or BadHttpRequestException) { return Results.BadRequest(new { error = e.Message }); }
+            catch (Exception e) when (e is ArgumentException or FormatException or OverflowException or InvalidDataException or BadHttpRequestException or System.Text.Json.JsonException) { return Results.BadRequest(new { error = e.Message }); }   // an empty or malformed JSON body is the caller's fault (0.13.164 answered 500)
             catch (FileNotFoundException e) { return Results.Json(new { error = e.Message }, statusCode: 404); }
             catch (OperationCanceledException) { return Results.StatusCode(499); }
             catch (StorageBudgetExceeded e) { return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 503); }
