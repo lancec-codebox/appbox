@@ -305,9 +305,11 @@ public static class Entry
     /// the cast (role, villain, actor, character {en, zh, alt}, who, the faces the faces step paired; no portrait: the site takes cast/portrait_<face>.jpg, the cast stage's pick from the face detection, owner 2026-12-02 "Drop it"), the claims as a blob, entryVersion 2.
     /// Refused (the list of reasons) when a step's output is missing, the plot outline is still over its hard limit, a lead has no face, or the description does not name the female lead.
     /// </summary>
-    public static (Plan? Plan, List<string> Bad) FromSteps(string dir, string upload, string nowUtc)
+    public static (Plan? Plan, List<string> Bad) FromSteps(string dir, string upload, string nowUtc, List<JsonObject>? problems = null)
     {
         var bad = new List<string>(); var notes = new List<string>();
+        // 0.13.171 problems mode (briefs/describe-stage-problems-repair.md): with a problems list a content finding becomes a row there and the entry is still built; a missing step output still refuses
+        void Find(string text, string step, string field, string check, string? c, params string[] allow) { if (problems == null) bad.Add(text); else problems.Add(DescribeProblems.Row("check:" + check, step, field, text, c, allow)); }
         JsonObject? Read(string rel) { var f = Path.Combine(dir, rel); if (!File.Exists(f)) { bad.Add($"{rel} is missing (run that step and its check)"); return null; } return JsonNode.Parse(File.ReadAllText(f)) as JsonObject; }
         var roster = Read(Roster.CheckedFile); var faces = Read(Path.Combine("faces", "checked.json")); var story = Read(Path.Combine(Story.Folder, "checked.json"));
         var summary = Read(Path.Combine(Summary.Folder, "checked.json")); var cast = Read(Path.Combine(Cast.Folder, "checked.json"));
@@ -315,13 +317,16 @@ public static class Entry
         var chars = ((JsonArray)roster!["characters"]!).OfType<JsonObject>().ToDictionary(c => (string)c["id"]!, c => c);
         string? S(JsonNode? n) => n is JsonValue v && v.TryGetValue<string>(out var s) ? s.Trim() : null;
         string? te = S(summary!["title"]?["en"]), tz = S(summary["title"]?["zh"]), ne = S(summary["officialName"]?["en"]), nz = S(summary["officialName"]?["zh"]), de = S(summary["description"]?["en"]), po = S(summary["plotOutline"]?["en"]);
-        if (string.IsNullOrEmpty(te)) bad.Add("summary: no title.en"); if (string.IsNullOrEmpty(de)) bad.Add("summary: no description"); if (string.IsNullOrEmpty(po)) bad.Add("summary: no plot outline");
-        if ((bool?)summary["stats"]?["needsShortening"] == true) bad.Add("summary: the plot outline is still over its hard limit (shorten it, then summary-check --plot <the shorter one>)");
-        var castOut = new JsonArray();
+        if (string.IsNullOrEmpty(te)) Find("summary: no title.en", "description", "title.en", "no-title", null, "title.en");
+        if (string.IsNullOrEmpty(de)) Find("summary: no description", "description", "description", "no-description", null, "description");
+        if (string.IsNullOrEmpty(po)) Find("summary: no plot outline", "plot", "plotOutline", "no-plot", null, "plotOutline");
+        if ((bool?)summary["stats"]?["needsShortening"] == true) Find("summary: the plot outline is still over its hard limit (shorten it, then summary-check --plot <the shorter one>)", "plot", "plotOutline", "plot-long", null, "plotOutline");
+        var castOut = new JsonArray(); var castIds = new List<string>();
         foreach (var c in ((JsonArray?)cast!["cast"] ?? []).OfType<JsonObject>())
         {
-            var id = (string)c["c"]!; if (!chars.TryGetValue(id, out var ch)) { bad.Add($"cast: {id} is not in the roster"); continue; }
+            var id = (string)c["c"]!; if (!chars.TryGetValue(id, out var ch)) { Find($"cast: {id} is not in the roster", "cast", "cast", "cast-roster", id); continue; }
             var fs = ((JsonArray?)c["faces"] ?? []).Select(f => (int)f!).ToList();
+            castIds.Add(id);
             castOut.Add(new JsonObject
             {
                 ["role"] = (string?)c["role"], ["villain"] = (bool?)c["villain"] ?? false, ["actor"] = (string?)c["actor"], ["actorEn"] = (string?)c["actorEn"], ["who"] = (string?)c["who"],
@@ -333,17 +338,18 @@ public static class Entry
         foreach (var r in new[] { "female lead", "male lead" })
         {
             var leads = castOut.OfType<JsonObject>().Where(x => (string?)x["role"] == r).ToList();
-            if (leads.Count == 0 && r == "female lead" && !castOut.OfType<JsonObject>().Any(x => (string?)x["role"] == "male lead")) bad.Add("cast: no lead");   // a drama may have one lead only (cast-2)
-            foreach (var l in leads) if (l["cluster"] == null) bad.Add($"cast: the {r} {l["character"]?["en"]} has no face (the faces step paired none with them)");
+            if (leads.Count == 0 && r == "female lead" && !castOut.OfType<JsonObject>().Any(x => (string?)x["role"] == "male lead")) Find("cast: no lead", "cast", "cast.role", "no-lead", null, "cast.role");   // a drama may have one lead only (cast-2)
+            foreach (var l in leads) if (l["cluster"] == null) Find($"cast: the {r} {l["character"]?["en"]} has no face (the faces step paired none with them)", "cast", "cast.face", "lead-face", castIds[castOut.IndexOf(l)], "cast.face");
         }
         var fl = castOut.OfType<JsonObject>().FirstOrDefault(x => (string?)x["role"] == "female lead");
-        if (fl != null && de != null && (string?)fl["character"]?["en"] is { Length: > 0 } fn && !de.Contains(fn, StringComparison.OrdinalIgnoreCase)) bad.Add($"description: does not name the female lead {fn}");
+        if (fl != null && de != null && (string?)fl["character"]?["en"] is { Length: > 0 } fn && !de.Contains(fn, StringComparison.OrdinalIgnoreCase)) Find($"description: does not name the female lead {fn}", "description", "description", "fl-named", null, "description");
         var claims = (JsonArray?)story!["claims"] ?? [];
-        if (claims.Count == 0) bad.Add("story: no claims");
+        if (claims.Count == 0) Find("story: no claims", "story", "claims", "no-claims", null);
+        po ??= "";
         if (bad.Count > 0) return (null, bad);
         var row = new JsonObject
         {
-            ["entryTitle"] = te, ["entryTitleZh"] = tz ?? "", ["entryName"] = ne ?? "", ["entryNameZh"] = nz ?? "", ["entryDescription"] = de, ["entryCast"] = castOut.ToJsonString(new System.Text.Json.JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }),
+            ["entryTitle"] = te ?? "", ["entryTitleZh"] = tz ?? "", ["entryName"] = ne ?? "", ["entryNameZh"] = nz ?? "", ["entryDescription"] = de ?? "", ["entryCast"] = castOut.ToJsonString(new System.Text.Json.JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }),
             ["entryCuesBlob"] = "", ["entryClaimsBlob"] = "entry/claims.en.json", ["entryAt"] = nowUtc, ["entryVersion"] = 2,
             ["entrySource"] = "pipeline: " + string.Join(", ", new[] { "roster", "faces", "story", "summary", "cast" }.Select(n => PromptFile.Load(n).Version)),
         };
@@ -355,7 +361,7 @@ public static class Entry
     }
 
     /// <summary>The upload row properties ingest v3 adds to v2's (designs/describe-store-and-stage.md in drama-index).</summary>
-    public static readonly string[] UploadFieldsV3 = ["entryTags", "entryTagsOther", "entryPeriod", "entryFaces", "entryVerdict", "entryCritic", "entryWakesAs"];
+    public static readonly string[] UploadFieldsV3 = ["entryTags", "entryTagsOther", "entryPeriod", "entryFaces", "entryVerdict", "entryCritic", "entryWakesAs", "entryProblems"];
 
     /// <summary>Ingest v3 (2026-12-08, describe-fixes item 6): the drama row to merge (partition <c>drama</c>, RowKey = the drama's first upload) and the portraits to copy, beside the upload plan.</summary>
     public sealed record PlanV3(Plan Upload, string DramaKey, JsonObject DramaRow, List<string> Portraits);
@@ -367,7 +373,7 @@ public static class Entry
     /// Refused unless every step finished: a drama the gate stopped, a critic marked for escalation or with no answer, or a missing step output is not ingested.
     /// The folder is never changed: the corrections are applied to a copy in <paramref name="work"/>.
     /// </summary>
-    public static (PlanV3? Plan, List<string> Bad) FromStepsV3(string dir, string upload, string nowUtc, string work, string? dramaKey = null)
+    public static (PlanV3? Plan, List<string> Bad) FromStepsV3(string dir, string upload, string nowUtc, string work, string? dramaKey = null, List<JsonObject>? problems = null)
     {
         var bad = new List<string>();
         JsonObject? Opt(string rel) { var f = Path.Combine(dir, rel); try { return File.Exists(f) ? JsonNode.Parse(File.ReadAllText(f)) as JsonObject : null; } catch (JsonException) { bad.Add($"{rel} is not JSON"); return null; } }
@@ -375,7 +381,8 @@ public static class Entry
         if (gate == null) bad.Add("gate.json is missing (run describe gate)");
         else if ((bool?)gate["pass"] != true) bad.Add("gated: " + string.Join("; ", ((JsonArray?)gate["reasons"] ?? []).Select(x => (string?)x)));
         var critic = Opt(Path.Combine("critic", "decision.json"));
-        if (critic == null) bad.Add("critic/decision.json is missing (run the critic step)");
+        if (problems != null) { if (critic != null && (string?)critic["decision"] is { } cd && cd != "off") problems.AddRange(DescribeProblems.FromCritic(critic)); }   // 0.13.171: the critic only adds rows
+        else if (critic == null) bad.Add("critic/decision.json is missing (run the critic step)");
         else if ((string?)critic["decision"] != "pass") bad.Add($"critic: {(string?)critic["decision"]} ({critic["high"]} high; steps {string.Join(", ", ((JsonArray?)critic["steps"] ?? []).Select(x => (string?)x))})");
         var review = Opt(Path.Combine("review", "corrections.json"));
         if (review == null) bad.Add("review/corrections.json is missing (run the review step)");
@@ -399,7 +406,7 @@ public static class Entry
         }
         if (after["cast"] is JsonNode ca) Put(Path.Combine(Cast.Folder, "checked.json"), ca is JsonArray arr ? new JsonObject { ["v"] = 1, ["cast"] = arr.DeepClone() } : ca.DeepClone());
         if (after["faces"] is JsonNode fa) Put(Path.Combine("faces", "checked.json"), fa is JsonArray far ? new JsonObject { ["v"] = 1, ["faces"] = far.DeepClone() } : fa.DeepClone());
-        var (p2, bad2) = FromSteps(work, upload, nowUtc);
+        var (p2, bad2) = FromSteps(work, upload, nowUtc, problems);
         if (p2 == null) return (null, bad2);
         // tags: the review's after.tags, else the tags step's answer; only ids with a why
         var tg = after["tags"] as JsonObject ?? tagsAns;
@@ -424,7 +431,7 @@ public static class Entry
         var row = p2.Row;
         row["entryTags"] = tags.ToJsonString(o); row["entryTagsOther"] = other.ToJsonString(o); row["entryPeriod"] = period?.ToJsonString(o) ?? ""; row["entryWakesAs"] = wakes?.ToJsonString(o) ?? "";
         row["entryFaces"] = entryFaces.ToJsonString(o); row["entryVerdict"] = verdict.ToJsonString(o);
-        row["entryCritic"] = new JsonObject { ["decision"] = (string?)critic!["decision"], ["high"] = critic["high"]?.DeepClone(), ["medium"] = critic["medium"]?.DeepClone() }.ToJsonString(o);
+        row["entryCritic"] = new JsonObject { ["decision"] = (string?)critic?["decision"] ?? "off", ["high"] = critic?["high"]?.DeepClone(), ["medium"] = critic?["medium"]?.DeepClone() }.ToJsonString(o);
         row["entryVersion"] = 3; row["entrySource"] = (string?)row["entrySource"] + ", review, tags, critic";
         p2.Notes.Add($"v3: {tags.Count} tag(s) ({tags.Count(t => (string?)t!["level"] == "central")} central), {other.Count} other, period {(string?)period?["period"] ?? "none"}, wakes as {(wakes == null ? "none" : string.Join(" + ", ((JsonArray)wakes["roles"]!).Select(x => (string?)x)))}, {entryFaces.Count} named face(s); {((JsonArray?)review["corrections"] ?? []).Count} review correction(s) applied");
         var portraits = JsonNode.Parse((string)row["entryCast"]!)!.AsArray().OfType<JsonObject>().SelectMany(c => ((JsonArray?)c["faces"] ?? []).Select(x => (int?)x)).OfType<int>().Distinct().Select(f => $"cast/portrait_{f}.jpg").ToList();

@@ -27,7 +27,7 @@ public static class WindowedEntry
     }
 
     /// <summary>Writes the v3 layout under dir/v3 and returns it, or the reasons it cannot (missing run files; the fix-up did not run and allowUnfixed is off).</summary>
-    public static (string? V3Dir, List<string> Bad, (bool FixedUp, string? Why) Fixup) Build(string dir, bool allowUnfixed)
+    public static (string? V3Dir, List<string> Bad, (bool FixedUp, string? Why) Fixup) Build(string dir, bool allowUnfixed, JsonArray? repairs = null)
     {
         var bad = new List<string>();
         var fix = FixupState(dir);
@@ -41,9 +41,14 @@ public static class WindowedEntry
         if (gate != null && (bool?)gate["pass"] != true) return (null, ["gated: " + string.Join("; ", ((JsonArray?)gate["reasons"] ?? []).Select(x => (string?)x))], fix);   // a gated drama has no other step output
         var roster = Need(fix.FixedUp ? "roster.fixed.json" : "roster.windowed.json", "roster.windowed.json");
         var claims = Need(fix.FixedUp ? "claims.fixed.json" : "claims.windowed.json", "claims.windowed.json");
-        var desc = Need("description.json"); var plot = Need("plot.json"); var cast = Need("cast.json"); var tags = Need("tags.json"); var critic = Need("critic.json");
+        var desc = Need("description.json"); var plot = Need("plot.json"); var cast = Need("cast.json"); var tags = Need("tags.json");
+        var critic = Load(Path.Combine(dir, "critic.json")) ?? new JsonObject { ["decision"] = "off" };   // 0.13.171: the critic is a setting, off by default
+        repairs ??= Load(Path.Combine(dir, DescribeProblems.RepairsFile))?["repairs"] as JsonArray ?? [];
         var faces = Load(Path.Combine(dir, "faces.json")) ?? new JsonObject { ["faces"] = new JsonArray() };
         if (bad.Count > 0) return (null, bad, fix);
+        // 0.13.171: the applied repairs over copies of the step outputs (the run's own files are never changed)
+        desc = (JsonObject)desc!.DeepClone(); plot = (JsonObject)plot!.DeepClone(); cast = (JsonObject)cast!.DeepClone(); faces = (JsonObject)faces.DeepClone();
+        DescribeProblems.Overlay(desc, plot, cast, faces, repairs);
         var v3 = Path.Combine(dir, Sub);
         if (Directory.Exists(v3)) Directory.Delete(v3, true);
         void Put(string rel, JsonNode n) { var f = Path.Combine(v3, rel); Directory.CreateDirectory(Path.GetDirectoryName(f)!); File.WriteAllText(f, n.ToJsonString(Pretty)); }
@@ -71,12 +76,22 @@ public static class WindowedEntry
     }
 
     /// <summary>The v3 plan from a describe run folder: the adapter, then FromStepsV3 unchanged; the source names the windowed flow and its fix-up.</summary>
-    public static (Entry.PlanV3? Plan, List<string> Bad) Plan(string dir, string upload, string nowUtc, string work, bool allowUnfixed, string? dramaKey = null)
+    /// <remarks>0.13.171 problems mode (<paramref name="problems"/> not null): content checks and the critic add rows instead of refusing; the entry carries entryProblems, the settled
+    /// record of problems.json when the run has one, else these rows (open). Only a missing input, a gated drama or the fix-up rule still refuses.</remarks>
+    public static (Entry.PlanV3? Plan, List<string> Bad) Plan(string dir, string upload, string nowUtc, string work, bool allowUnfixed, string? dramaKey = null, List<JsonObject>? problems = null, JsonArray? repairs = null)
     {
-        var (v3, bad, fix) = Build(dir, allowUnfixed);
+        var (v3, bad, fix) = Build(dir, allowUnfixed, repairs);
         if (v3 == null) return (null, bad);
-        var (p, bad3) = Entry.FromStepsV3(v3, upload, nowUtc, work, dramaKey);
+        var (p, bad3) = Entry.FromStepsV3(v3, upload, nowUtc, work, dramaKey, problems);
         if (p == null) return (null, bad3);
+        if (problems != null)
+        {
+            var rec = Load(Path.Combine(dir, DescribeProblems.File));
+            var rows = rec?["problems"] is JsonArray ra && repairs == null ? ra.OfType<JsonObject>().Select(x => (JsonObject)x.DeepClone()).ToList() : DescribeProblems.Number(problems.Select(x => (JsonObject)x.DeepClone()).ToList());
+            var n = rec != null && repairs == null ? new DescribeProblems.Counts((int?)rec["found"] ?? rows.Count, (int?)rec["repaired"] ?? 0, (int?)rec["standing"] ?? 0, (int?)rec["open"] ?? 0) : DescribeProblems.Count(rows, rows.Count);
+            p.Upload.Row["entryProblems"] = DescribeProblems.ForEntry(rows, n);
+            p.Upload.Notes.Add($"problems: {n.Found} found, {n.Repaired} repaired, {n.Standing} standing, {n.Open} open");
+        }
         var ps = Load(Path.Combine(dir, "result.json"))?["promptSet"]?.ToString();
         p.Upload.Row["entrySource"] = (string?)p.Upload.Row["entrySource"] + $"; windowed{(ps is { Length: > 0 } ? " " + ps : "")}, fixup {(fix.FixedUp ? "applied" : "NOT RUN (" + fix.Why + ")")}";
         if (!fix.FixedUp) p.Upload.Notes.Add($"NOT FIXED UP: {fix.Why} (written only because allowUnfixed is on)");

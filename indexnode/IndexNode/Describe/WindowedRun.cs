@@ -31,6 +31,13 @@ public sealed class DescribeRunConfig
     public int? FixupBacklog { get; set; }
     /// <summary>0.13.170: write the entry even when the fix-up did not run (default false: not written, counted "not fixed up").</summary>
     public bool? AllowUnfixed { get; set; }
+    /// <summary>0.13.171: the critic call (default off); when on its findings only add rows to the problem record.</summary>
+    public bool? Critic { get; set; }
+    /// <summary>0.13.171: the repair call's endpoint, key, model and effort; each defaults to the fix-up's (so the claude-serve limit covers both).</summary>
+    public string? RepairBaseUrl { get; set; }
+    public string? RepairKey { get; set; }
+    public string? RepairModel { get; set; }
+    public string? RepairEffort { get; set; }
 
     public const int DefaultFixupBacklog = 20;
     public const string DefaultWriterModel = "gpt-6-luna", DefaultFixupModel = "opus", DefaultEffort = "high";
@@ -56,12 +63,17 @@ public sealed class DescribeRunConfig
             FixupEffort = Pick(F("fixup-effort", "FIXUP_EFFORT", file?.FixupEffort), DefaultEffort),
             RulesFile = Pick(flag("rules"), env("INDEXNODE_DESCRIBE_RULES"), file?.RulesFile),
             FixupBacklog = int.TryParse(F("fixup-backlog", "FIXUP_BACKLOG", file?.FixupBacklog?.ToString()), out var bl) && bl > 0 ? bl : DefaultFixupBacklog,
+            Critic = F("critic", "CRITIC", file?.Critic is { } cr ? (cr ? "on" : "off") : null)?.ToLowerInvariant() is "on" or "true" or "1" or "yes",
+            RepairBaseUrl = Pick(F("repair-base-url", "REPAIR_BASE_URL", file?.RepairBaseUrl), F("fixup-base-url", "FIXUP_BASE_URL", file?.FixupBaseUrl)),
+            RepairKey = Pick(F("repair-key", "REPAIR_KEY", file?.RepairKey), F("fixup-key", "FIXUP_KEY", file?.FixupKey)),
+            RepairModel = Pick(F("repair-model", "REPAIR_MODEL", file?.RepairModel), F("fixup-model", "FIXUP_MODEL", file?.FixupModel), DefaultFixupModel),
+            RepairEffort = Pick(F("repair-effort", "REPAIR_EFFORT", file?.RepairEffort), F("fixup-effort", "FIXUP_EFFORT", file?.FixupEffort), DefaultEffort),
             AllowUnfixed = F("allow-unfixed", "ALLOW_UNFIXED", file?.AllowUnfixed is { } au ? (au ? "on" : "off") : null)?.ToLowerInvariant() is "on" or "true" or "1" or "yes" or "",
         };
     }
 
     /// <summary>One line without keys.</summary>
-    public string Describe() => $"writer={WriterModel} effort={WriterEffort} api={WriterApi} base-url={WriterBaseUrl ?? "(none)"} fallback={WriterFallbackBaseUrl ?? "(none)"}; fixup={(Fixup == true ? "on" : "off")} model={FixupModel} effort={FixupEffort} base-url={FixupBaseUrl ?? "(none)"}; rules={RulesFile ?? "(store)"} backlog={FixupBacklog} allow-unfixed={(AllowUnfixed == true ? "on" : "off")}";
+    public string Describe() => $"writer={WriterModel} effort={WriterEffort} api={WriterApi} base-url={WriterBaseUrl ?? "(none)"} fallback={WriterFallbackBaseUrl ?? "(none)"}; fixup={(Fixup == true ? "on" : "off")} model={FixupModel} effort={FixupEffort} base-url={FixupBaseUrl ?? "(none)"}; rules={RulesFile ?? "(store)"} backlog={FixupBacklog} allow-unfixed={(AllowUnfixed == true ? "on" : "off")}; critic={(Critic == true ? "on" : "off")}; repair model={RepairModel} base-url={RepairBaseUrl ?? "(none)"}";
 }
 
 /// <summary>
@@ -205,6 +217,64 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
         return (fx, null, ans["roster"] as JsonArray);
     }
 
+    /// <summary>0.13.171 the repair call: one chat call, tool record_repairs forced, to the repair endpoint (default the fix-up's). (repairs, null, usage) or (null, why, null); a 429 sets <see cref="LimitHold"/>.</summary>
+    public async Task<(JsonArray? Repairs, string? Skipped, JsonObject? Call)> RepairCallAsync(string prompt, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(cfg.RepairBaseUrl)) return (null, "no repair base URL", null);
+        var client = new AiClient(http, new AiConfig { BaseUrl = cfg.RepairBaseUrl, Key = cfg.RepairKey, Api = AiConfig.ApiChat, Effort = cfg.RepairEffort });
+        var sw = Stopwatch.StartNew(); string? err = null; JsonObject? ans = null; LimitHold = null;
+        try { ans = await client.JsonAsync(cfg.RepairModel!, JsonValue.Create(prompt), "repair", ct); }
+        catch (AiRateLimitException e) when (!ct.IsCancellationRequested) { err = "usage limit: " + (e.Message.Length > 280 ? e.Message[..280] : e.Message); LimitHold = e.RetryAfter is { } ra && ra > TimeSpan.Zero ? ra : DefaultHold; }
+        catch (Exception e) when (!ct.IsCancellationRequested) { err = e.Message.Length > 300 ? e.Message[..300] : e.Message; }
+        var u = client.LastUsage ?? [];
+        var rec = new JsonObject
+        {
+            ["drama"] = drama, ["kind"] = "repair", ["step"] = "repair", ["model"] = cfg.RepairModel, ["route"] = "repair", ["status"] = err == null ? "completed" : "failed", ["error"] = err,
+            ["in"] = L(u["prompt_tokens"] ?? u["input_tokens"]), ["cached"] = L(u["prompt_tokens_details"]?["cached_tokens"] ?? u["cache_read_input_tokens"]), ["out"] = L(u["completion_tokens"] ?? u["output_tokens"]),
+            ["seconds"] = Math.Round(sw.Elapsed.TotalSeconds, 1), ["sharedChars"] = prompt.Length, ["at"] = DateTime.Now.ToString("yyyy-MM-ddTHH:mm:ss"),
+        };
+        Log(rec);
+        if (err != null) return (null, err, rec);
+        if (ans?["repairs"] is not JsonArray rp) return (null, "the answer has no repairs list", rec);
+        return (rp, null, rec);
+    }
+
+    /// <summary>
+    /// 0.13.171: the problem record of a finished run: the checks (and the critic's rows) in problems mode; when there are rows, one repair call, the answer applied with guards
+    /// (repairs.json), the checks once more, each row settled (problems.json); the counts to result.json. Returns a held result on a 429, else null. A failed repair call is not a refusal:
+    /// every row stays open and the error is in problems.json.
+    /// </summary>
+    internal async Task<JsonObject?> ProblemsAsync(string id, string dir, JsonObject res, CancellationToken ct)
+    {
+        var work = Path.Combine(dir, "v3check");
+        var rows0 = new List<JsonObject>();
+        var (p0, bad0) = WindowedEntry.Plan(dir, id, "", work, allowUnfixed: true, problems: rows0, repairs: []);
+        if (p0 == null) { res["problems"] = new JsonObject { ["skipped"] = string.Join("; ", bad0) }; return null; }   // a missing input: the stage reports it
+        var rows = DescribeProblems.Number(rows0); int found = rows.Count;
+        JsonObject? call = null; var listed = new JsonArray(); List<JsonObject> settled;
+        if (found == 0) settled = rows;
+        else
+        {
+            var (ans, why, rec) = await RepairCallAsync(DescribeProblems.Prompt(dir, rows), ct); call = rec;
+            if (ans == null && LimitHold is { } hold)
+            {
+                res["repair"] = "held"; res["holdSeconds"] = (int)Math.Ceiling(hold.TotalSeconds); res["retryAt"] = DateTime.UtcNow.Add(hold).ToString("yyyy-MM-ddTHH:mm:ssZ");
+                res["state"] = "held"; res["why"] = why; Save(Path.Combine(dir, "result.json"), res); return res;
+            }
+            if (ans != null) listed = DescribeProblems.Apply(dir, rows, ans);
+            else { call ??= new JsonObject(); call["skipped"] = why; errorLine($"ERROR: {id}: repair call did not run: {why}"); }
+            Save(Path.Combine(dir, DescribeProblems.RepairsFile), new JsonObject { ["repairs"] = listed });
+            var rows1 = new List<JsonObject>();
+            WindowedEntry.Plan(dir, id, "", work, allowUnfixed: true, problems: rows1, repairs: listed);
+            settled = DescribeProblems.Settle(rows, rows1, listed);
+        }
+        var n = DescribeProblems.Count(settled, found);
+        DescribeProblems.Save(dir, settled, n, call);
+        res["problems"] = new JsonObject { ["found"] = n.Found, ["repaired"] = n.Repaired, ["standing"] = n.Standing, ["open"] = n.Open, ["repairSeconds"] = call?["seconds"]?.DeepClone(), ["repairIn"] = call?["in"]?.DeepClone(), ["repairOut"] = call?["out"]?.DeepClone() };
+        if (Directory.Exists(work)) try { Directory.Delete(work, true); } catch (IOException) { }
+        return null;
+    }
+
     /// <summary>The D prefix's R/C blocks: the window records' roster entries, with each window's claims taken from <paramref name="claims"/> (the fixed claims when fix-up ran; else the same as W).</summary>
     public static string Prev(IReadOnlyList<JsonObject> windows, JsonArray claims)
     {
@@ -322,10 +392,13 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
             var fv = await CallAsync("faces", "faces", DD, Windowed.IFaces(blocks), $"dh-{id}-F", ims, ct);
             if (fv != null) Save(Path.Combine(dir, "faces.json"), Windowed.FoldFaces(fv, blocks, roster));
         }
-        // critic: a flag only
-        var cr = await CallAsync("critic", "critic", DD, Windowed.ICritic(outs), dkey, null, ct);
-        var dec = Windowed.CriticDecision(cr);
+        // critic: a setting, off by default (0.13.171); when on its problems only add rows to the problem record
+        JsonObject dec;
+        if (cfg.Critic == true) { var cr = await CallAsync("critic", "critic", DD, Windowed.ICritic(outs), dkey, null, ct); dec = Windowed.CriticDecision(cr); }
+        else dec = new JsonObject { ["decision"] = "off" };
         Save(Path.Combine(dir, "critic.json"), dec);
+        // problem record and repair (0.13.171): never a refusal; a 429 on the repair holds the upload like the fix-up's
+        if (await ProblemsAsync(id, dir, res, ct) is { } held) return held;
         res["wakesAs"] = (outs["tags"]?["wakesAs"] as JsonObject) is { } wa ? (wa["roles"]?.DeepClone() ?? (wa["role"] is { } r1 ? new JsonArray(r1.DeepClone()) : null)) : null; res["cast"] = (outs["cast"]?["cast"] as JsonArray)?.Count ?? 0; res["critic"] = dec["decision"]?.DeepClone(); res["high"] = dec["high"]?.DeepClone();
         return Done("written");
     }

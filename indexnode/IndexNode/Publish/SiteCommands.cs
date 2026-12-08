@@ -355,7 +355,7 @@ public static class SiteCommands
         if (a.Has("write")) { Console.WriteLine("describe ingest --v3: --write is not available yet (dry run only until the owner says so)"); return 2; }
         var work = Path.Combine(Path.GetTempPath(), "indexnode-ingest-v3", id);
         // 0.13.170: a describe run folder (the windowed flow) goes through the adapter; an old step-by-step export is read as before
-        var (p3, why3) = WindowedEntry.IsRun(exportDir) ? WindowedEntry.Plan(exportDir, id, Protocol.NowUtc(), work, a.Has("allow-unfixed"), a.Get("drama")) : Entry.FromStepsV3(exportDir, id, Protocol.NowUtc(), work, a.Get("drama"));
+        var (p3, why3) = WindowedEntry.IsRun(exportDir) ? WindowedEntry.Plan(exportDir, id, Protocol.NowUtc(), work, a.Has("allow-unfixed"), a.Get("drama"), problems: []) : Entry.FromStepsV3(exportDir, id, Protocol.NowUtc(), work, a.Get("drama"));
         if (WindowedEntry.IsRun(exportDir)) Console.WriteLine($"describe ingest: {id}: describe run folder: v3 layout written to {Path.Combine(exportDir, WindowedEntry.Sub)} (the run's own files are untouched)");
         if (p3 == null) { Console.WriteLine($"describe ingest: {id}: not written (v3):"); foreach (var w in why3) Console.WriteLine("  - " + w); return 1; }
         Console.WriteLine($"describe ingest: {id}: v3 dry run: the upload row gets {p3.Upload.Row.Count} entry properties:");
