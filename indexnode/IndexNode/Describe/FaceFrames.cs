@@ -13,7 +13,7 @@ public static class FaceFrames
 {
     public static async Task<int> ExportAsync(IStore store, Paths paths, string id, string dir, int scenes, int longSide, CancellationToken ct)
     {
-        async Task<byte[]?> Read(string f) => await FrameChunks.ReadAsync(store, paths.Video(id, f), ct, f.EndsWith(".json") && !f.StartsWith("cast/") ? false : true);
+        async Task<byte[]?> Read(string f) => (await store.GetAsync(paths.Video(id, f), ct))?.Data;   // 0.13.170: members of the stage zips: the zip store reads them (one whole GET per zip under OnlyZips); no per-member touch
         var facesDoc = StoredJson.Object(await Read("cast/faces.json") ?? throw new InvalidOperationException($"{id}: no cast/faces.json"), $"{id}/cast/faces.json");
         var boxes = (facesDoc["faces"] as JsonArray ?? []).OfType<JsonObject>().Where(f => f["box"] is JsonArray)
             .Select(f => (T: (double)f["t"]!, Cluster: (int?)f["cluster"] ?? -1, Box: ((JsonArray)f["box"]!).Select(v => (double)v!).ToArray())).ToList();

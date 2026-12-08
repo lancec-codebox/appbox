@@ -13,8 +13,18 @@ public static class DescribeGather
 
     public sealed record Result(string Dir, bool Frames, string? FramesNote);
 
+    /// <summary>The stage zips the describe gather reads, each for one reason; nothing else is opened (a listing of the upload's folder opens only these):
+    /// download.zip: info.json, description.txt, thumb.jpg, the uploader's subs/, downloaded.json (duration);
+    /// ocrsubs.zip: ocr/subs.zh.vtt and ocr/subs.en.vtt (burned-in text); transcribe.zip: asr/&lt;model&gt;.zh.vtt (speech);
+    /// cast.zip: cast/clusters.json, faces.json, credits.json, sheet_&lt;id&gt;.jpg (roster and face hints);
+    /// comments.zip: comments/*.json (actor names); frames.zip: frames/manifest.json, frames/NNNN.json and .mjpeg (the face frames).
+    /// Not read: sscd.zip (dedupe vectors and the pruned frame index; the face frames use frames.zip's own index), thumbs.zip, centers.zip, sync.zip, describe.zip, translate.zip.
+    /// Inside the scope every listed zip is ONE whole GET (no head / meta / tags per member, no range series).</summary>
+    public static readonly string[] Zips = ["download.zip", "ocrsubs.zip", "transcribe.zip", "cast.zip", "comments.zip", "frames.zip"];
+
     public static async Task<Result> RunAsync(IStore raw, Paths paths, string id, string dir, DescribeRules rules, CancellationToken ct)
     {
+        using var only = StageZipStore.OnlyZips(Zips);
         Directory.CreateDirectory(dir);
         var zip = StageZipStore.Wrap(raw);
         async Task<JsonObject?> VideoOf(string u) => await raw.GetAsync(paths.Video(u, "video.json"), ct) is { } b ? JsonNode.Parse(b.Data) as JsonObject : null;
