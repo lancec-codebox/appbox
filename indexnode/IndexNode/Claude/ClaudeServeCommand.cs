@@ -3,10 +3,17 @@ namespace IndexNode.Claude;
 /// <summary>indexnode claude-serve [--port 8791] [--claude &lt;path&gt;] [--parallel 1] [--timeout-minutes 15]: a local chat-completions endpoint over the Claude CLI (127.0.0.1 only).</summary>
 public static class ClaudeServeCommand
 {
+    /// <summary>0.13.170: calls at once: --parallel, else INDEXNODE_CLAUDE_PARALLEL, else config claudeServe.parallel, else 1.</summary>
+    public static int Parallel(string? flag, string? env, int? file)
+    {
+        foreach (var s in new[] { flag, env }) if (!string.IsNullOrWhiteSpace(s)) return int.TryParse(s.Trim(), out var v) && v > 0 ? v : throw new ArgumentException($"claude-serve: parallel must be a positive whole number, not '{s}'");
+        return file is > 0 ? file.Value : 1;
+    }
+
     public static async Task<int> RunAsync(Args a)
     {
         int port = a.Get("port") is { } p ? int.Parse(p) : 8791;
-        int parallel = a.Get("parallel") is { } n ? Math.Max(1, int.Parse(n)) : 1;
+        int parallel = Parallel(a.Get("parallel"), Environment.GetEnvironmentVariable("INDEXNODE_CLAUDE_PARALLEL"), NodeConfig.Load().ClaudeServe?.Parallel);
         var exe = ClaudeCli.Find(a.Get("claude"));
         if (exe == null) { Console.Error.WriteLine("claude-serve: the Claude CLI was not found (give --claude <path>, set INDEXNODE_CLAUDE_EXE, or put claude on PATH)"); return 2; }
         using var cts = new CancellationTokenSource();

@@ -82,6 +82,8 @@ public sealed class NodeConfig
     public AiConfig? Ai { get; set; }
     /// <summary>0.13.166: `describe run` settings (writer and fix-up); flags and INDEXNODE_DESCRIBE_* override.</summary>
     public DescribeRunConfig? DescribeRun { get; set; }
+    /// <summary>0.13.170: claude-serve settings (parallel); --parallel and INDEXNODE_CLAUDE_PARALLEL override.</summary>
+    public ClaudeServeConfig? ClaudeServe { get; set; }
 
     /// <summary>When false the node never downloads models by itself: a step whose model files are missing is not advertised and its jobs are not claimed.</summary>
     public bool ModelsAutoDownload { get; set; } = true;
@@ -323,4 +325,10 @@ public sealed class SearchSettings
     public string ScanMode { get; set; } = "fast";
     /// <summary>0.13.7 (config scan.rerank): codes the fast scan's first stage keeps for the exact score (at least 20 x topC).</summary>
     public int ScanRerank { get; set; } = 10000;
+}
+
+/// <summary>0.13.170: config claudeServe.</summary>
+public sealed class ClaudeServeConfig
+{
+    public int? Parallel { get; set; }
 }

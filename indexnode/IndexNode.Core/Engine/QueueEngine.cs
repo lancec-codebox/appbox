@@ -54,7 +54,8 @@ public sealed partial class NodeEngine
 
 
     private bool CanRunEntry(QSubject s, QEntry e) =>
-        StageDeps.Held(e) ? false   // 0.13.24: an actors entry with a hold (AI) is never ready; a manual "actors add" replaces it
+        StageDeps.Held(e) ? false
+        : handlers.GetValueOrDefault(e.Stage) is IClaimGate g && !g.MayStart(s.Id) ? false   // 0.13.170: describe: at most N uploads wait for a fix-up; new ones are not started meanwhile   // 0.13.24: an actors entry with a hold (AI) is never ready; a manual "actors add" replaces it
         : e.Hold == "ai" && !Control.Current.AiDramasOn ? false   // 0.13.23: an AI-held entry of any stage (a download too) waits for control aiDramas=on
         : e.Stage == "process" && s.Entries.TryGetValue("check", out var ck0) && !ck0.Final ? false   // 0.13.16: the check comes first (a process entry never runs the pre-check itself while a check is pending)
         : e.Stage != "process" || (PlanSteps(e).Length > 0 && !(e.Hold == "ai" && !Control.Current.AiDramasOn));   // an AI-held drama waits for control aiDramas=on (it stays pending, priority unchanged)

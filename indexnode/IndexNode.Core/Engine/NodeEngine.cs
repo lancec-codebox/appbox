@@ -54,6 +54,12 @@ public interface IStageHandler
     Task RunAsync(JobContext ctx);
 }
 
+/// <summary>0.13.170: a stage that may refuse to START a subject's entry for now (describe: too many uploads wait for a fix-up). A subject it already started (held) is always let through.</summary>
+public interface IClaimGate
+{
+    bool MayStart(string subject);
+}
+
 /// <summary>What POST /v1/download/next answers: one item the service claimed for this node (the claim line is in the work log; the lease is the node's to renew).</summary>
 public sealed record NextClaim(string Subject, string Stage, int Epoch, string Lease);
 

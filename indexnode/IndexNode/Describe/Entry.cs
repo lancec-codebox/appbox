@@ -465,10 +465,19 @@ public static class Entry
     }
 
     /// <summary>0.13.170: writes a v3 plan: the upload plan (blobs, upload row), then one merge of the drama row. The portraits are already under videos/&lt;upload&gt;/ (no copy). Returns the requests made.</summary>
-    public static async Task<int> WriteV3Async(IStore store, Paths paths, IMediaTable table, PlanV3 p, CancellationToken ct)
+    public static async Task<int> WriteV3Async(IStore store, Paths paths, IMediaTable table, PlanV3 p, CancellationToken ct) => (await WriteV3CountedAsync(store, paths, table, p, ct)).Total;
+
+    /// <summary>0.13.170: the store requests of one v3 entry write, by kind. Portraits are referenced in place (videos/&lt;upload&gt;/cast/portrait_&lt;face&gt;.jpg, written by the cast step): 0 copies.</summary>
+    public sealed record WriteOps(int Blobs, int UploadMerge, int DramaMerge, int Portraits)
+    {
+        public int Total => Blobs + UploadMerge + DramaMerge + Portraits;
+        public override string ToString() => $"{Total} write request(s): {Blobs} entry blob(s), {UploadMerge} upload-row merge, {DramaMerge} drama-row merge, {Portraits} portrait copies";
+    }
+
+    public static async Task<WriteOps> WriteV3CountedAsync(IStore store, Paths paths, IMediaTable table, PlanV3 p, CancellationToken ct)
     {
         int n = await WriteAsync(store, paths, table, p.Upload, ct);
-        await table.MergeAsync("drama", p.DramaKey, p.DramaRow, ct); n++;
-        return n;
+        await table.MergeAsync("drama", p.DramaKey, p.DramaRow, ct);
+        return new WriteOps(n - 1, 1, 1, 0);
     }
 }

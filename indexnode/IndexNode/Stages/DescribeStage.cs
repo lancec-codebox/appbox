@@ -7,8 +7,12 @@ namespace IndexNode;
 /// (the upload's entry blobs, one merge of its upload row, one merge of its drama row). Store writes go through ctx.Store and its media table, so a --shadow run writes only its overlay.
 /// Usage limit on the fix-up: the job goes back pending, due at the reset time (else 15 minutes); the writer's files stay in the lane's work folder and the fix-up starts again from them.
 /// </summary>
-public sealed class DescribeStage(HttpClient http, DescribeRunConfig cfg, DescribeRules rules, string workRoot) : IStageHandler
+public sealed class DescribeStage(HttpClient http, DescribeRunConfig cfg, DescribeRules rules, string workRoot) : IStageHandler, IClaimGate
 {
+    /// <summary>A held upload (its writer is done) may always resume; a new one only while fewer than the cap wait for a fix-up.</summary>
+    public bool MayStart(string subject) => held.ContainsKey(subject) || Open;
+    /// <summary>Test hook: marks an upload as held (as a usage limit does).</summary>
+    internal static void Hold(string id, DateTime until) { if (held.TryAdd(id, until)) Interlocked.Increment(ref backlog); }
     static int backlog, notFixedUp, written;
     static readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateTime> held = new(StringComparer.Ordinal);
     /// <summary>Uploads whose writer is done and whose fix-up is held by a usage limit.</summary>
@@ -54,10 +58,10 @@ public sealed class DescribeStage(HttpClient http, DescribeRunConfig cfg, Descri
         var (plan, bad) = WindowedEntry.Plan(run, id, Protocol.NowUtc(), Path.Combine(dir, "entry"), cfg.AllowUnfixed == true);
         if (plan == null) throw new InvalidOperationException($"describe {id}: entry refused: {string.Join("; ", bad)}");
         var table = MediaTables.For(ctx.Store) ?? throw new InvalidOperationException("describe: no media table attached");
-        int ops = await Entry.WriteV3Async(ctx.Store, ctx.Paths, table, plan, ct);
+        var ops = await Entry.WriteV3CountedAsync(ctx.Store, ctx.Paths, table, plan, ct);
         Interlocked.Increment(ref written);
         ctx.StepVersion = StepVersions.DescribeWindowed;
-        Log.Info($"describe {id}: entry written ({ops} store request(s): {plan.Upload.Blobs.Count} blob(s), upload row, drama row {plan.DramaKey}); fix-up {res["fixup"]}; rules {rules.Hash}");
+        Log.Info($"describe {id}: entry written ({ops}; drama row {plan.DramaKey}; {plan.Portraits.Count} portrait(s) referenced in place); fix-up {res["fixup"]}; rules {rules.Hash}");
     }
 
     /// <summary>The rules for a stage start: the local file when set, else ONE read of the store copy. Throws when neither gives one (the stage does not run without tag rules).</summary>
