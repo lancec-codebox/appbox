@@ -355,7 +355,7 @@ public static class Entry
     }
 
     /// <summary>The upload row properties ingest v3 adds to v2's (designs/describe-store-and-stage.md in drama-index).</summary>
-    public static readonly string[] UploadFieldsV3 = ["entryTags", "entryTagsOther", "entryPeriod", "entryFaces", "entryVerdict", "entryCritic"];
+    public static readonly string[] UploadFieldsV3 = ["entryTags", "entryTagsOther", "entryPeriod", "entryFaces", "entryVerdict", "entryCritic", "entryWakesAs"];
 
     /// <summary>Ingest v3 (2026-12-08, describe-fixes item 6): the drama row to merge (partition <c>drama</c>, RowKey = the drama's first upload) and the portraits to copy, beside the upload plan.</summary>
     public sealed record PlanV3(Plan Upload, string DramaKey, JsonObject DramaRow, List<string> Portraits);
@@ -412,17 +412,20 @@ public static class Entry
         }
         var other = new JsonArray(((JsonArray?)tg["other"] ?? []).OfType<JsonObject>().Where(o => !string.IsNullOrWhiteSpace((string?)o["en"])).Select(o => (JsonNode)new JsonObject { ["en"] = (string?)o["en"], ["zh"] = (string?)o["zh"] ?? "" }).ToArray());
         var period = tg["period"] as JsonObject ?? after["period"] as JsonObject;
+        // "wakes as" (tags-5): {role, why, times} or none; the review may correct it like a tag (after.tags.wakesAs)
+        var wakes = tg["wakesAs"] is JsonObject wk && ((string?)wk["role"])?.Trim().ToLowerInvariant() is { Length: > 0 } wrole && !string.IsNullOrWhiteSpace((string?)wk["why"])
+            ? new JsonObject { ["role"] = wrole, ["why"] = ((string?)wk["why"])!.Trim(), ["times"] = wk["times"]?.DeepClone() ?? new JsonArray() } : null;
         var faces = JsonNode.Parse(File.ReadAllText(Path.Combine(work, "faces", "checked.json")))?["faces"] as JsonArray ?? [];
         var entryFaces = new JsonArray(faces.OfType<JsonObject>().Where(f => (string?)f["c"] is { Length: > 0 } c && c != "?").Select(f => (JsonNode)new JsonObject { ["face"] = (int?)f["face"], ["c"] = (string?)f["c"], ["confidence"] = (string?)f["sure"] }).ToArray());
         var verdict = new JsonObject { ["lastLineSeconds"] = gate!["lastLineSeconds"]?.DeepClone(), ["durationSeconds"] = gate["durationSeconds"]?.DeepClone(), ["notes"] = gate["notes"]?.DeepClone(),
             ["facesSeen"] = faces.OfType<JsonObject>().Sum(f => (int?)f["seen"] ?? 0), ["facesNamed"] = entryFaces.Count };
         var o = new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
         var row = p2.Row;
-        row["entryTags"] = tags.ToJsonString(o); row["entryTagsOther"] = other.ToJsonString(o); row["entryPeriod"] = period?.ToJsonString(o) ?? "";
+        row["entryTags"] = tags.ToJsonString(o); row["entryTagsOther"] = other.ToJsonString(o); row["entryPeriod"] = period?.ToJsonString(o) ?? ""; row["entryWakesAs"] = wakes?.ToJsonString(o) ?? "";
         row["entryFaces"] = entryFaces.ToJsonString(o); row["entryVerdict"] = verdict.ToJsonString(o);
         row["entryCritic"] = new JsonObject { ["decision"] = (string?)critic!["decision"], ["high"] = critic["high"]?.DeepClone(), ["medium"] = critic["medium"]?.DeepClone() }.ToJsonString(o);
         row["entryVersion"] = 3; row["entrySource"] = (string?)row["entrySource"] + ", review, tags, critic";
-        p2.Notes.Add($"v3: {tags.Count} tag(s) ({tags.Count(t => (string?)t!["level"] == "central")} central), {other.Count} other, period {(string?)period?["period"] ?? "none"}, {entryFaces.Count} named face(s); {((JsonArray?)review["corrections"] ?? []).Count} review correction(s) applied");
+        p2.Notes.Add($"v3: {tags.Count} tag(s) ({tags.Count(t => (string?)t!["level"] == "central")} central), {other.Count} other, period {(string?)period?["period"] ?? "none"}, wakes as {(string?)wakes?["role"] ?? "none"}, {entryFaces.Count} named face(s); {((JsonArray?)review["corrections"] ?? []).Count} review correction(s) applied");
         var portraits = JsonNode.Parse((string)row["entryCast"]!)!.AsArray().OfType<JsonObject>().SelectMany(c => ((JsonArray?)c["faces"] ?? []).Select(x => (int?)x)).OfType<int>().Distinct().Select(f => $"cast/portrait_{f}.jpg").ToList();
         var key = dramaKey ?? upload;
         var drama = new JsonObject { ["describedUpload"] = upload, ["exemplar"] = upload, ["describedAt"] = nowUtc };

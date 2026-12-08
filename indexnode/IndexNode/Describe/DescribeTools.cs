@@ -40,9 +40,10 @@ public static class DescribeTools
         ("tags", "record_tags", "The period and tropes, each with why (full names).", () => O(
             ("period", OrNull(O(("period", S), ("era", Null("string")), ("why", S)))),
             ("tropes", A(O(("id", S), ("weight", Enum("central", "present")), ("times", Times), ("why", S)))),
-            ("other", A(O(("en", S), ("zh", S), ("times", Times)))))),
+            ("other", A(O(("en", S), ("zh", S), ("times", Times)))),
+            ("wakesAs", OrNull(O(("role", S), ("why", S), ("times", Times)))))),   // tags-5 (owner 2026-12-08): the role the lead wakes up as; labels are data (drama-index wakes.yaml)
         ("review", "record_review", "Corrections to the entry, each citing claims.", () => O(
-            ("corrections", A(O(("what", Enum("title", "description", "cast", "face", "tag", "period")), ("c", Null("string")), ("face", Null("integer")), ("field", Null("string")), ("op", Null("string")),
+            ("corrections", A(O(("what", Enum("title", "description", "cast", "face", "tag", "period", "wakes")), ("c", Null("string")), ("face", Null("integer")), ("field", Null("string")), ("op", Null("string")),
                 ("id", Null("string")), ("weight", Null("string")), ("to", AnyOf(S, EnZh, O(("period", S), ("era", Null("string"))), T("null"))), ("why", S), ("claims", A(T("integer")))))),
             ("checked", S))),
         ("window", "record_window", "This window's new or changed characters and its claims.", () => O(("premise", OrNull(Premise)), ("characters", A(Character)), ("claims", A(Claim)))),

@@ -61,6 +61,8 @@ public sealed class DescribeRunConfig
 public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<TimeSpan, CancellationToken, Task>? delay = null)
 {
     public static readonly string[] StepOrder = ["gate", "windows", "fixup", "d", "faces", "critic"];
+    /// <summary>The prompt and tool set this run sends (result.json "promptSet"); tags-5 (2026-12-08): record_tags gained wakesAs, so every cached prefix changed once.</summary>
+    public const string PromptSet = "tags-5";
     readonly Func<TimeSpan, CancellationToken, Task> sleep = delay ?? Task.Delay;
     readonly object lk = new();
     string callsFile = "";
@@ -193,7 +195,7 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
         int fromK = Array.IndexOf(StepOrder, from);
         if (fromK < 0) throw new ArgumentException($"--from: one of {string.Join(", ", StepOrder)}");
         Directory.CreateDirectory(dir); drama = id; callsFile = Path.Combine(dir, "calls.jsonl");
-        var res = new JsonObject { ["id"] = id, ["writer"] = cfg.WriterModel };
+        var res = new JsonObject { ["id"] = id, ["writer"] = cfg.WriterModel, ["promptSet"] = PromptSet };
         JsonObject Done(string state, string? why = null) { res["state"] = state; if (why != null) res["why"] = why; Save(Path.Combine(dir, "result.json"), res); return res; }
         // copy the export's text files, as the script does
         foreach (var f in Directory.GetFiles(src))
@@ -274,7 +276,7 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
         var cr = await CallAsync("critic", "critic", DD, Windowed.ICritic(outs), dkey, null, ct);
         var dec = Windowed.CriticDecision(cr);
         Save(Path.Combine(dir, "critic.json"), dec);
-        res["cast"] = (outs["cast"]?["cast"] as JsonArray)?.Count ?? 0; res["critic"] = dec["decision"]?.DeepClone(); res["high"] = dec["high"]?.DeepClone();
+        res["wakesAs"] = (outs["tags"]?["wakesAs"] as JsonObject)?["role"]?.DeepClone(); res["cast"] = (outs["cast"]?["cast"] as JsonArray)?.Count ?? 0; res["critic"] = dec["decision"]?.DeepClone(); res["high"] = dec["high"]?.DeepClone();
         return Done("written");
     }
 }
