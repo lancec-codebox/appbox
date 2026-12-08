@@ -31,7 +31,9 @@ public sealed partial class NodeEngine
             "actors" => handlers.ContainsKey("actors") && (o.Stages.Contains("actors") || o.Stages.Contains("process") || StandardSteps.Any(s => s != "sync" && o.Stages.Contains(s))),   // standard work of any process node (needs the cast step's files and the r50 model)
             "sample" => handlers.ContainsKey("sample") && (o.Stages.Contains("sample") || o.Stages.Contains("download")),   // 0.13.16: downloader nodes only (it needs YouTube)
             "check" => handlers.ContainsKey("check") && (o.Stages.Contains("check") || o.Stages.Contains("process") || StandardSteps.Any(s => s != "sync" && o.Stages.Contains(s))),   // 0.13.16: any processor, no YouTube
-            "describe" or "translate" => o.AiStages,   // opt-in: only a node started with the AI stages and an endpoint
+            // opt-in: only a node started with the AI stages and an endpoint. 0.13.171: a node with an explicit stage list runs only the AI stages it lists (a --stages describe run
+            // claimed translate in the same lane right after each describe: the describe rerun must not redo or wait on translate); a node that lists process (the default) runs both
+            "describe" or "translate" => o.AiStages && (o.Stages.Contains(stage) || o.Stages.Contains("process")),
             _ => o.Stages.Contains(stage),
         };
         if (!listed) return false;
