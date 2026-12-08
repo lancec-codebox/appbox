@@ -409,8 +409,10 @@ public static class Commands
                 }
             });
         }
+        IReadOnlySet<string>? shadowOnly = a.Get("shadow-describe") is { } sdIds ? File.ReadAllLines(sdIds).Select(l => l.Trim()).Where(l => l.Length > 0 && !l.StartsWith('#')).ToHashSet(StringComparer.Ordinal) : null;
         var opts = new EngineOptions
         {
+            OnlySubjects = shadowOnly,
             Device = () => OrtOptions.Device, StepDevices = stepDevices,
             NodeId = nodeId, Name = nodeName, AiStages = aiStages && ai.Configured, Ready = new ReadyOptions(cfg.Actors?.IndexMinUploads ?? 25, cfg.Actors?.IndexMaxWaitMinutes ?? 10),
             Version = typeof(Program).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "0.1.0",
@@ -436,6 +438,14 @@ public static class Commands
                 else if (what == "process") { var pr = await QueueCommand.ImportDoneProcessAsync(iq, store, paths, false, default); Console.Error.WriteLine($"indexnode: shadow import process: {pr.Imported} imported, {pr.Partial} lack a zip, {pr.NotFull} not full (overlay only)"); }
                 else { Console.Error.WriteLine($"indexnode: --with-import {what}: process and group are known"); return 2; }
             }
+        }
+        if (shadowOnly is { } only)
+        {   // 0.13.170: the describe proof: describe entries for the listed uploads go to the shadow overlay's queue only; the run claims nothing else
+            if (Shadow == null) { Console.Error.WriteLine("indexnode: --shadow-describe needs --shadow"); return 2; }
+            await JobQueue.RequireSnapshotAsync(store, paths, default); var dq = new JobQueue(store, paths, "shadow-describe"); await dq.LoadAsync(default);
+            var at = Protocol.NowUtc();
+            await dq.AppendLinesAsync(only.Select(id => QLine.Add(id, "describe", new JobDescriptor { Stage = "describe", JobId = id, Priority = 100, AddedAt = at }, at, force: true)), default);
+            Console.Error.WriteLine($"indexnode: shadow describe: {only.Count} upload(s) queued for describe in the overlay only; claims limited to them");
         }
         var engine = new NodeEngine(store, paths, opts, handlers); engineRef = engine;
 

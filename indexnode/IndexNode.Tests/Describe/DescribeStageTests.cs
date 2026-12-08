@@ -112,6 +112,29 @@ public class DescribeStageTests
     }
 
     [Fact]
+    public async Task Gather_MissingUpload_FailsClearly_AndWritesNothingToTheStore()
+    {
+        var store = new FakeStore(); var paths = new Paths("index/");
+        var dir = Directory.CreateTempSubdirectory("gather").FullName;
+        var e = await Assert.ThrowsAsync<InvalidOperationException>(() => DescribeGather.RunAsync(store, paths, "nope1", dir, DescribeRules.Load(G("rules.json")), default));
+        Assert.Contains("no upload nope1", e.Message);
+        Assert.Empty(store.Names(""));
+    }
+
+    [Fact]
+    public void Gather_StepPrompts_CarryTheRulesFilesTagsTask()
+    {
+        var dir = Directory.CreateTempSubdirectory("gatherp").FullName;
+        File.WriteAllText(Path.Combine(dir, "manifest.json"), """{"youtube":{"title":"T1","description":"D1"}}""");
+        var r = DescribeRules.Load(G("rules.json"));
+        DescribeGather.WriteStepPrompts(dir, r);
+        Assert.Contains("T1", File.ReadAllText(Path.Combine(dir, Summary.Folder, "description.prompt.md")));
+        Assert.True(File.Exists(Path.Combine(dir, Summary.Folder, "plot.prompt.md")));
+        Assert.True(File.Exists(Path.Combine(dir, Cast.Folder, "prompt.md")));
+        Assert.Contains("# K. Tag rules", Windowed.K(dir));
+    }
+
+    [Fact]
     public void StageVersion_DescribeIsVersionedLikeActors()
     {
         Assert.Contains("describe", StepVersions.Stages);

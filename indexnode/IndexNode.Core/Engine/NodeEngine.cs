@@ -87,6 +87,8 @@ public sealed class EngineOptions
     public string? VideoCodec { get; init; }
     /// <summary>0.13.30: a shadow run records claims in-process: a subject taken once (done or failed) is never claimed again in this run, by any lane.</summary>
     public bool Shadow { get; init; }
+    /// <summary>0.13.170: shadow run only (run --shadow-describe &lt;ids&gt;): claim only these subjects.</summary>
+    public IReadOnlySet<string>? OnlySubjects { get; init; }
     /// <summary>0.13.37 run --repair-only.</summary>
     public bool RepairOnly { get; init; }
     /// <summary>0.13.32: shadow run only: control overrides (queue whatif's --set) applied to the run's view of control.json, never written.</summary>
