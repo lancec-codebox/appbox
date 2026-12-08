@@ -568,4 +568,21 @@ public class FleetTests
         Assert.Equal(1, store.Ops["list"] - snap.GetValueOrDefault("list"));   // the node records are listed once, only now
         Assert.Equal(5, cand);   // get fleet.json + get log + list nodes + put fleet.json + put log
     }
+
+    [Fact]
+    public async Task ADownloaderThatReportedAndWentQuietIsOfflineNotStarting()
+    {
+        var (store, _, f) = await MakeDl(dry: true);
+        var now = T0; f.Now = () => now;
+        await Seed(store, f, ("dl-r9-1", Row("run", T0.AddHours(-4), "r9", 99)), ("dl-r9-2", Row("run", T0.AddHours(-4), "r9", 99)), ("dl-r9-3", Row("run", T0.AddMinutes(-3), "r9b", 100)), ("dl-r9-4", Row("run", T0.AddHours(-4), "r9", 99)));
+        await Heartbeat(store, "dl-r9-1", "working", 1, T0.AddMinutes(-62));   // wrote after its start, then nothing for an hour (dl-1208u0814a-1 on 2026-12-08: the phone said "starting")
+        await Heartbeat(store, "dl-r9-2", "working", 1, T0.AddMinutes(-20));   // no heartbeat field, under 45 minutes: reporting
+        await Heartbeat(store, "dl-r9-3", "offline", 0, T0.AddHours(-9));      // a record from before this start: not heard from yet
+        await Heartbeat(store, "dl-r9-4", "offline", 0, T0.AddMinutes(-30));   // it said it stopped
+        var rows = (await f.ListAsync(default)).Rows.ToDictionary(r => r.Name);
+        Assert.Equal("offline", rows["dl-r9-1"].State); Assert.Contains("went quiet", rows["dl-r9-1"].Note); Assert.Equal(0, rows["dl-r9-1"].Jobs);
+        Assert.Equal("running", rows["dl-r9-2"].State); Assert.Null(rows["dl-r9-2"].Note);
+        Assert.Equal("starting", rows["dl-r9-3"].State); Assert.Null(rows["dl-r9-3"].Note);
+        Assert.Equal("offline", rows["dl-r9-4"].State); Assert.Contains("stopped by itself", rows["dl-r9-4"].Note);
+    }
 }

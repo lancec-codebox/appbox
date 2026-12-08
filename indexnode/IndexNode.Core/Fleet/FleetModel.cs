@@ -103,7 +103,7 @@ public sealed class FleetRow
     public string Name { get; set; } = "";
     /// <summary>processing | downloader | service</summary>
     public string Kind { get; set; } = "processing";
-    /// <summary>stopped | starting | running | draining | aborting | offline (a node the fleet does not start)</summary>
+    /// <summary>stopped | starting | running | draining | aborting | offline (a node the fleet does not start; 0.13.168: also a downloader wanted running that reported after its start and no longer does)</summary>
     public string State { get; set; } = "stopped";
     public bool Controllable { get; set; }
     public string? Version { get; set; }

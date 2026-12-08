@@ -128,6 +128,9 @@ public sealed class FleetController(IStore store, Paths paths, IFleetQueue? queu
     bool Alive(NodeInfo? n, bool expected = false) => n != null && (n.EffectiveState(Now()) != "offline"
         || (expected && n.Heartbeat == null && n.State != "offline" && DateTimeOffset.TryParse(n.LastSeen, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var seen) && Now() - seen <= NoHeartbeatFresh));
     static bool SeenSince(NodeInfo? n, string? since) => n != null && (since == null || string.CompareOrdinal(n.LastSeen, since) >= 0);
+    /// <summary>A downloader wanted running that wrote a record after its start and is no longer reporting: the note to show (null = reporting, or not yet heard from since the start).</summary>
+    string? Quiet(FleetIntent it, NodeInfo? rec) => it.Want != "run" || rec == null || it.Since == null || Alive(rec, true) || string.CompareOrdinal(rec.LastSeen, it.Since) < 0 ? null
+        : rec.State == "offline" ? "the node stopped by itself; its run may still be up" : "it reported, then went quiet; its run may still be up";
 
     /// <summary>GET /v1/fleet: every T4 app, every downloader the fleet started, and every other live node (view only).</summary>
     public async Task<(FleetSettings Settings, List<FleetRow> Rows)> ListAsync(CancellationToken ct)
@@ -152,7 +155,7 @@ public sealed class FleetController(IStore store, Paths paths, IFleetQueue? queu
             if (!seen.Add(name)) continue; recs.TryGetValue(name, out var rec);
             bool wanted = it.Want is "run" or "drain";
             rows.Add(new FleetRow { Name = name, Kind = "downloader", Controllable = true, State = DownloaderState(it, rec), Version = rec?.Version ?? it.Version, Jobs = Alive(rec, wanted) ? rec!.Running.Count : 0,
-                Running = Alive(rec, wanted) ? rec!.Running.Select(r => r.Stage).ToList() : null, LastSeen = rec?.LastSeen, Want = it.Want, Since = it.Since, Note = it.Note });
+                Running = Alive(rec, wanted) ? rec!.Running.Select(r => r.Stage).ToList() : null, LastSeen = rec?.LastSeen, Want = it.Want, Since = it.Since, Note = Quiet(it, rec) is { } qn ? (it.Note == null ? qn : it.Note + "; " + qn) : it.Note });
         }
         foreach (var (name, rec) in recs)
         {
@@ -185,7 +188,7 @@ public sealed class FleetController(IStore store, Paths paths, IFleetQueue? queu
 
     string DownloaderState(FleetIntent it, NodeInfo? rec) => it.Want switch
     {
-        "run" => Alive(rec, true) ? "running" : "starting",
+        "run" => Alive(rec, true) ? "running" : Quiet(it, rec) != null ? "offline" : "starting",   // 0.13.168: "starting" only until its first record; two downloaders showed "starting" three hours into a run (2026-12-08; they were on 0.13.164, no heartbeat, and busy: their download claims kept the network check fresh, so the 30-minute write never came)
         "drain" => Alive(rec, true) ? "draining" : "stopped",
         _ => Alive(rec) ? "aborting" : "stopped",
     };
