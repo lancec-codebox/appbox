@@ -276,6 +276,10 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
                 Windowed.PyStr(s["drop"]), ["cast.same"], s["times"]?.DeepClone() as JsonArray);
             row["other"] = Windowed.PyStr(s["keep"]); rows0.Add(row);
         }
+        // 0.13.173: a fix-up correction the guards refused is never silent: a row the repair call can settle
+        rows0.AddRange(DescribeProblems.RefusedFixRows(Load(Path.Combine(dir, "roster.fixes.json"))?["roster"] as JsonArray, Load(Path.Combine(dir, "fixes.json"))?["fixes"] as JsonArray));
+        // 0.13.173: a name "X's uncle" whose who starts "X's father"
+        rows0.AddRange(DescribeProblems.RelationRows((Load(Path.Combine(dir, "roster.fixed.json")) ?? Load(Path.Combine(dir, "roster.windowed.json")))?["characters"] as JsonArray));
         // C: the appearance-span check (code only), rows for the repair call
         if (src != null) { var sp = SpanRows(dir, Path.Combine(src, "faces.json"), cfg.SpanSettings()); rows0.AddRange(sp); res["spanRows"] = sp.Count; }
         var rows = DescribeProblems.Number(rows0); int found = rows.Count;

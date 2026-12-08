@@ -478,10 +478,12 @@ public static class Windowed
         gone ??= new();
         var log = new List<string>(); var listed = new JsonArray(); var res = (JsonArray)roster.DeepClone();
         var byId = res.OfType<JsonObject>().GroupBy(c => PyStr(c["id"])).ToDictionary(g => g.Key, g => g.First());
-        foreach (var fn in fixes ?? [])
+        // 0.13.173: every same row first, then name/alias/who against the roster as it stands after the merges (a rename to the name of the entry being merged in is not "another character's name")
+        var all = (fixes ?? []).OfType<JsonObject>().ToList();
+        var recs = all.Select(f => (JsonObject)f.DeepClone()).ToList();
+        foreach (var rec in recs) listed.Add(rec);
+        foreach (var (f, rec) in all.Zip(recs).OrderBy(p => PyStr(p.First["field"]) == "same" ? 0 : 1))
         {
-            if (fn is not JsonObject f) continue;
-            var rec = (JsonObject)f.DeepClone(); listed.Add(rec);
             string id = PyStr(f["c"]), field = PyStr(f["field"]), to = PyStr(f["to"]).Trim(), why = PyStr(f["why"]).Trim();
             string? not = null;
             if (field == "same")
@@ -504,7 +506,10 @@ public static class Windowed
             foreach (var c in res.OfType<JsonObject>().Concat(windows.SelectMany(w => (w["characters"] as JsonArray ?? []).OfType<JsonObject>())).Where(c => PyStr(c["id"]) == id))
                 switch (field)
                 {
-                    case "name": c["en"] = to; break;
+                    case "name":
+                        c["en"] = to;   // a name it already carried as an alt becomes the main one
+                        if (c["alt"] is JsonArray oa) foreach (var x in oa.Where(x => string.Equals(PyStr(x), to, StringComparison.OrdinalIgnoreCase)).ToList()) oa.Remove(x);
+                        break;
                     case "who": c["who"] = to; break;
                     default:
                         var alt = c["alt"] as JsonArray ?? (JsonArray)(c["alt"] = new JsonArray());

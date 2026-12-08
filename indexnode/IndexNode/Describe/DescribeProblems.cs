@@ -15,7 +15,7 @@ public static class DescribeProblems
 {
     public const string File = "problems.json", RepairsFile = "repairs.json";
     /// <summary>The fields a repair may set: title.en, title.zh, description, plotOutline; per cast member (c) role, who, villain and face (a face id the faces step knows).</summary>
-    public static readonly string[] Fields = ["title.en", "title.zh", "description", "plotOutline", "cast.role", "cast.who", "cast.villain", "cast.face", "cast.same"];
+    public static readonly string[] Fields = ["title.en", "title.zh", "description", "plotOutline", "cast.role", "cast.who", "cast.villain", "cast.face", "cast.same", "cast.name"];
     static readonly JsonSerializerOptions Pretty = new() { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     static readonly JsonSerializerOptions Flat = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
@@ -82,7 +82,7 @@ public static class DescribeProblems
         sb.Append($"\n# Claims ({claims.Count})\n");
         int k = 0; foreach (var c in claims) sb.Append($"{++k}. [{string.Join(", ", (c?["times"] as JsonArray ?? []).Select(x => S(x)))}] {S(c?["claim"])}\n");
         sb.Append("\n# Instructions\nAnswer EVERY numbered problem once. action \"repair\" when the roster and claims show the problem is real and you can fix it: field = one of the fields listed for that problem, "
-            + "c = the character id when the field is a cast field, to = the corrected value in full (the whole new description or plot outline; a role; \"true\"/\"false\" for villain; a face id from the list above for cast.face; for cast.same the id of the cast member c is the same person as: c is then merged into it, its names kept as aliases, why citing times). "
+            + "c = the character id when the field is a cast field, to = the corrected value in full (the whole new description or plot outline; a role; \"true\"/\"false\" for villain; a face id from the list above for cast.face; for cast.same the id of the cast member c is the same person as: c is then merged into it, its names kept as aliases, why citing times; for cast.name the character's English name, the old one kept as an alt). "
             + "action \"stands\" with why when the problem is wrong (the record can be mistaken) or cannot be fixed from this text (for example a lead with no face you can name). "
             + "Change nothing outside the listed problems; keep every other sentence of a field you rewrite. Answer with one call to record_repairs.\n");
         return sb.ToString();
@@ -120,11 +120,58 @@ public static class DescribeProblems
                 else if (field == "cast.villain" && to is not ("true" or "false")) not = "villain must be true or false";
                 else if (field == "cast.same" && (!castIds.Contains(to!) || to == c)) not = $"'{to}' is not another cast member (cast.same names the id {c} is the same person as)";
                 else if (field == "cast.same" && string.IsNullOrWhiteSpace(S(a["why"]))) not = "no why";
+                else if (field == "cast.name" && NameTaken(dir, c!, to!) is { } other) not = $"'{to}' is {other}'s name";
                 else { rec["c"] = c; rec["to"] = to; rec["from"] = Before(dir, field, c); }
             }
             if (not != null) { rec["applied"] = false; rec["dropped"] = not; } else rec["applied"] = true;
         }
         return listed;
+    }
+
+    static List<JsonObject> RosterChars(string dir) =>
+        ((Load(Path.Combine(dir, "roster.fixed.json")) ?? Load(Path.Combine(dir, "roster.windowed.json")))?["characters"] as JsonArray ?? []).OfType<JsonObject>().ToList();
+
+    /// <summary>The id of another, still existing character whose main name is name (a rename to it would merge two people), else null.</summary>
+    static string? NameTaken(string dir, string c, string name) =>
+        RosterChars(dir).Where(x => S(x["id"]) != c).Select(x => S(x["id"])).FirstOrDefault(id => string.Equals(S(RosterChars(dir).First(x => S(x["id"]) == id)["en"]), name, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>0.13.173: every fix-up correction the guards refused (roster or claim) as a row: what it wanted, its why and times, the guard's reason; allowed = the field it tried to set.</summary>
+    public static List<JsonObject> RefusedFixRows(JsonArray? roster, JsonArray? claims)
+    {
+        var rows = new List<JsonObject>();
+        foreach (var f in (roster ?? []).OfType<JsonObject>().Where(f => (bool?)f["applied"] != true && f["dropped"] != null))
+        {
+            var field = S(f["field"]) ?? "";
+            var allow = field switch { "name" => "cast.name", "who" => "cast.who", "same" => "cast.same", _ => "cast.name" };   // an alias has no repair field; its name is the nearest
+            var row = Row("check:fixup-refused", "roster", allow, $"the fix-up wanted {S(f["c"])} {field} = '{S(f["to"])}' (why: {S(f["why"])}); our guard refused it: {S(f["dropped"])}",
+                S(f["c"]), [allow], f["times"]?.DeepClone() as JsonArray);
+            if (field == "same") row["other"] = S(f["to"]);
+            rows.Add(row);
+        }
+        foreach (var f in (claims ?? []).OfType<JsonObject>().Where(f => (bool?)f["applied"] != true && f["dropped"] != null))
+            rows.Add(Row("check:fixup-refused", "story", "plotOutline", $"the fix-up wanted claim fix {f.ToJsonString()[..Math.Min(300, f.ToJsonString().Length)]}; our guard refused it: {S(f["dropped"])}",
+                null, ["plotOutline", "description"], f["times"]?.DeepClone() as JsonArray));
+        return rows;
+    }
+
+    static readonly string[] Relations = ["father", "mother", "uncle", "aunt", "brother", "sister", "son", "daughter", "husband", "wife", "grandfather", "grandmother", "cousin"];
+    static readonly System.Text.RegularExpressions.Regex RelRx = new(@"^(?:the\s+|a\s+|an\s+)?(.+?)['’]s\s+(?:elder\s+|younger\s+|older\s+|late\s+|biological\s+|real\s+)?(" + string.Join("|", Relations) + @")\b",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+    /// <summary>0.13.173, the narrow form only: name "X's &lt;relation&gt;" while who starts "X's &lt;another relation&gt;" (fixed list). Allowed field: the name.</summary>
+    public static List<JsonObject> RelationRows(JsonArray? roster)
+    {
+        var rows = new List<JsonObject>();
+        foreach (var c in (roster ?? []).OfType<JsonObject>())
+        {
+            var n = RelRx.Match(S(c["en"]) ?? ""); var w = RelRx.Match(S(c["who"]) ?? "");
+            if (!n.Success || !w.Success) continue;
+            if (!string.Equals(n.Groups[1].Value.Trim(), w.Groups[1].Value.Trim(), StringComparison.OrdinalIgnoreCase)) continue;
+            if (string.Equals(n.Groups[2].Value, w.Groups[2].Value, StringComparison.OrdinalIgnoreCase)) continue;
+            rows.Add(Row("check:relation", "roster", "cast.name", $"{S(c["id"])} is named '{S(c["en"])}' but its who begins '{w.Value}': {n.Groups[2].Value.ToLowerInvariant()} or {w.Groups[2].Value.ToLowerInvariant()}?",
+                S(c["id"]), ["cast.name"]));
+        }
+        return rows;
     }
 
     /// <summary>A field's value before the repair (the report's before/after text).</summary>
@@ -135,7 +182,7 @@ public static class DescribeProblems
         return field switch
         {
             "title.en" => S(desc?["title"]?["en"]), "title.zh" => S(desc?["title"]?["zh"]), "description" => S(desc?["description"]?["en"]), "plotOutline" => S(plot?["plotOutline"]?["en"]),
-            "cast.role" => S(m?["role"]), "cast.who" => S(m?["who"]), "cast.villain" => m?["villain"]?.ToJsonString(), "cast.same" => c,
+            "cast.role" => S(m?["role"]), "cast.who" => S(m?["who"]), "cast.villain" => m?["villain"]?.ToJsonString(), "cast.same" => c, "cast.name" => S(RosterChars(dir).FirstOrDefault(x => S(x["id"]) == c)?["en"]),
             "cast.face" => string.Join(" ", (Load(Path.Combine(dir, "faces.json"))?["faces"] as JsonArray ?? []).OfType<JsonObject>().Where(x => S(x["c"]) == c).Select(x => I(x["face"])?.ToString())),
             _ => null,
         };
@@ -157,6 +204,15 @@ public static class DescribeProblems
                 case "plotOutline": plot["plotOutline"] = new JsonObject { ["en"] = to }; break;
                 case "cast.role": Member()["role"] = to; break;
                 case "cast.who": Member()["who"] = to; break;
+                case "cast.name":
+                    if (roster?["characters"] is JsonArray rn) foreach (var x in rn.OfType<JsonObject>().Where(x => S(x["id"]) == c))
+                    {
+                        var was = S(x["en"]); x["en"] = to;
+                        var alt = x["alt"] as JsonArray ?? (JsonArray)(x["alt"] = new JsonArray());
+                        foreach (var y in alt.Where(y => string.Equals(S(y), to, StringComparison.OrdinalIgnoreCase)).ToList()) alt.Remove(y);
+                        if (!string.IsNullOrEmpty(was) && !alt.Any(y => string.Equals(S(y), was, StringComparison.OrdinalIgnoreCase))) alt.Add(was);
+                    }
+                    break;
                 case "cast.villain": Member()["villain"] = to == "true"; break;
                 case "cast.face":
                     var fid = I(JsonValue.Create(to))!.Value;
