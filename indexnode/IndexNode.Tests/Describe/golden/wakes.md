@@ -1,0 +1,8 @@
+"villainess" is only ever the lead or a main character whose story this is: the role the original story wrote to scheme and lose. She may be scheming, ruthless and ambitious; she is not cruel or malicious, does not enjoy others' suffering and does not prey on the weak. A female antagonist, rival or schemer the lead fights is the antagonist, never a villainess, and never earns the drama this label. There is no "villain" label. "cannon fodder" likewise names the role the lead occupies, never another character. "villainess" and "cannon fodder" often apply together: the vicious supporting woman the original story writes to lose is both. When the story supports both, give both, the stronger first.
+---
+- villainess: The lead wakes as the woman the original story wrote to scheme and lose (the book's or the first life's villainess) and refuses the ending written for her.
+- cannon fodder: The lead wakes as a minor character the original story uses up and throws away: she dies early, is ruined, or exists only to set off the hero and heroine.
+- supporting character: The lead wakes as a side character of the original story, neither its heroine nor its villainess, and not one written to be used up.
+- betrayed wife: In the original story or her first life she is a wife deceived and wronged by her husband (often with a rival), and she wakes as that wife.
+- abandoned wife: In the original story or her first life she is a wife cast off, divorced or left by her husband, and she wakes as that wife.
+- her own younger self: Plain rebirth: she wakes in an earlier time of her own life, with her memories, not as someone else.

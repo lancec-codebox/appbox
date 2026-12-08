@@ -27,4 +27,8 @@
     <Using Include="Xunit" />
   </ItemGroup>
 
+  <ItemGroup>
+    <None Include="Describe/golden/**" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>
