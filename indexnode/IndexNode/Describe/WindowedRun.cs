@@ -406,7 +406,7 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
             }
             Save(wf, r); wins.Add(r);
             Windowed.Merge(roster, r["characters"] as JsonArray, gone);
-            foreach (var s in Windowed.ApplySame(roster, gone, r["same"] as JsonArray, $"window {n}", wins, rows[a].T, rows[b - 1].T)) { s!["window"] = n; sameRows.Add(s); }
+            foreach (var s in Windowed.ApplySame(roster, gone, r["same"] as JsonArray, $"window {n}", wins, rows[a].T, rows[b - 1].T)) { var sc = (JsonObject)s!.DeepClone(); sc["window"] = n; sameRows.Add(sc); }
             foreach (var c in r["claims"] as JsonArray ?? []) { var cc = (JsonObject)c!.DeepClone(); cc["window"] = n; claims.Add(cc); }
             prev += Windowed.W(n, r);
         }
