@@ -151,6 +151,9 @@ public sealed class EngineOptions
     public TimeSpan IdleCheck { get; init; } = TimeSpan.FromSeconds(10);
     /// <summary>0.13.160 (fleet downloaders): exit once control has every stage of this node at drain or stop (its own nodes.&lt;node&gt;.mode included) and nothing is running, so a drained runner ends.</summary>
     public bool ExitWhenDrained { get; init; }
+    /// <summary>0.13.169 (run --restart-for-version): follow control.json nodeVersion. When it names a newer version than <see cref="Version"/>, the node takes no new claim and leaves once nothing runs
+    /// (<see cref="NodeEngine.ExitedForUpdate"/>; the run command then exits with code 75). The change reaches the node as every control change does: a "ctl" line on the queue it already reads, never a timer.</summary>
+    public bool RestartForVersion { get; init; }
     public string? StorageHost { get; init; }
     public string StorageRegion { get; init; } = "westus2";
     /// <summary>Tests replace the placement probe (IMDS and the storage connect time).</summary>
@@ -231,7 +234,7 @@ public sealed partial class NodeEngine
     {
         this.store = store; this.paths = paths; o = options; this.handlers = handlers;
         instance = string.IsNullOrEmpty(o.InstanceId) ? Guid.NewGuid().ToString("N") : o.InstanceId;   // a host that is one instance per device (the phone) passes a stable id, so its own earlier heartbeat is "me", not a peer
-        Control = new ControlWatcher(store, paths) { NodeId = o.NodeId, NodeName = o.Name }; if (o.ControlOverride != null) Control.SetOverride(o.ControlOverride);
+        Control = new ControlWatcher(store, paths) { NodeId = o.NodeId, NodeName = o.Name, OwnVersion = o.RestartForVersion ? o.Version : null }; if (o.ControlOverride != null) Control.SetOverride(o.ControlOverride);
         Control.Changed += OnControlChanged;
         o.Limits?.Apply(Control.Current);
         if (handlers.TryGetValue("download", out var dh) && dh is DownloadStage ds) ds.Codec = () => o.VideoCodec ?? Control.Current.Downloads?.VideoCodec;   // 0.13.79
@@ -422,7 +425,7 @@ public sealed partial class NodeEngine
 
         using var loopsCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         using var runCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        var loops = new[] { RegistryLoop(loopsCts.Token), IdleLoop(runCts, loopsCts.Token), DrainedLoop(runCts, loopsCts.Token) };
+        var loops = new[] { RegistryLoop(loopsCts.Token), IdleLoop(runCts, loopsCts.Token), DrainedLoop(runCts, loopsCts.Token), UpdateLoop(runCts, loopsCts.Token) };
         try
         {
             runStop = runCts; var rt = runCts.Token; o.Meter.SetLanes(Math.Max(1, o.Workers));   // 0.13.30: the per-minute cap is per lane
@@ -462,6 +465,28 @@ public sealed partial class NodeEngine
         catch (OperationCanceledException) { }
     }
     public bool ExitedDrained { get; private set; }
+    /// <summary>0.13.169: the node left because control.json nodeVersion names a newer version than it runs (--restart-for-version).</summary>
+    public bool ExitedForUpdate { get; private set; }
+    /// <summary>--restart-for-version (0.13.169): once control asks for a newer version every stage reads as drain (ControlWatcher.Effective), so nothing new is claimed; this leaves when the running jobs have ended.
+    /// It reads nothing itself: the lanes re-read control when the queue announces a change.</summary>
+    private async Task UpdateLoop(CancellationTokenSource runCts, CancellationToken token)
+    {
+        if (!o.RestartForVersion) return;
+        bool said = false;
+        try
+        {
+            while (true)
+            {
+                await Task.Delay(o.IdleCheck, token);
+                if (!Control.UpdateWanted) { said = false; continue; }
+                if (!said) { said = true; Log.Info($"control asks for version {Control.Current.NodeVersion} and this node runs {o.Version}: no new claims; leaving when the running jobs have ended (--restart-for-version)"); _ = WriteRegistryAsync(); }
+                if (!running.IsEmpty || Volatile.Read(ref busyClaims) > 0) continue;
+                Log.Info($"nothing running: exiting for version {Control.Current.NodeVersion} (exit code {ControlFile.ExitRestartForVersion})");
+                ExitedForUpdate = true; runCts.Cancel(); return;
+            }
+        }
+        catch (OperationCanceledException) { }
+    }
     /// <summary>0.13.160: true when every stage of this node is at drain or stop in control (the global, stage and per-node settings together).</summary>
     internal bool AllDrained() => o.Stages.Length > 0 && o.Stages.All(s => Control.Effective(s) >= Level.Drain);
     /// <summary>--exit-when-drained (0.13.160): the node leaves once it is drained and holds nothing. Control is re-read by the lanes (a "ctl" line on the work queue); this also forces a read every minute, so a node whose lanes are busy still sees it.</summary>

@@ -124,6 +124,7 @@ public static class Program
         indexnode classify requeue --source <id>   (sets the source's pending downloads back to unclassified)
         indexnode control run|drain|stop [--stage download|process|comments] [--message M] [--max-per-ip N|off] [gpu-hold <30m|off>]
         indexnode control gpu-hold <duration like 30m>|off
+        indexnode control node-version <version like 0.13.169>|off   (0.13.169: nodes started with run --restart-for-version on an older build finish their jobs and exit with code 75)
         indexnode control storage-limit <max-per-min|max-per-min-per-lane|warn-per-min|max-per-step|max-failures-per-min|step.<stage>> <n>|off [--node <id|name|prefix*>]   (0.13.155: running nodes and the download service apply it live, over their config's storage.*)
         indexnode control version <cast|actors> <n>|off   (0.13.32: the version a step must have finished at; raising it makes every done upload's step ready again in its repair mode, in seq order)
         indexnode run --repair-only   (0.13.37: claims only stale versioned-step repairs and actors / actors-index; never pending or missing process work)
@@ -403,7 +404,7 @@ public static class Commands
             NodeId = nodeId, Name = nodeName, AiStages = aiStages && ai.Configured, Ready = new ReadyOptions(cfg.Actors?.IndexMinUploads ?? 25, cfg.Actors?.IndexMaxWaitMinutes ?? 10),
             Version = typeof(Program).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "0.1.0",
             Steps = ProcessStage.SupportedSteps(cfg),
-            Stages = stages, Workers = workers, WorkerThreads = workerThreads, Threads = threads, Once = a.Has("once"), Gpu = gpu, ExitWhenIdle = exitIdle, ExitWhenDrained = a.Has("exit-when-drained"),
+            Stages = stages, Workers = workers, WorkerThreads = workerThreads, Threads = threads, Once = a.Has("once"), Gpu = gpu, ExitWhenIdle = exitIdle, ExitWhenDrained = a.Has("exit-when-drained"), RestartForVersion = a.Has("restart-for-version"),
             GpuFallback = gpuFlag,
             FetchNext = DownloaderNode.FetchNext(http, downloader, nodeId),
             FetchSampled = DownloaderNode.FetchSampled(http, downloader, nodeId),
@@ -453,7 +454,7 @@ public static class Commands
         cts.Cancel();
         if (statusLoop != null) await statusLoop;
         Log.Info("node stopped");
-        return 0;
+        return engine.ExitedForUpdate ? ControlFile.ExitRestartForVersion : 0;   // 0.13.169: 75 tells what started the node to fetch the newest release and start it again
     }
 
     /// <summary>Flags win over the config file. A --budget flag counts from the first run with that value; a config budget from when it was set.</summary>
@@ -1162,6 +1163,13 @@ public static class Commands
             var v = a.Positional.ElementAtOrDefault(1) ?? throw new ArgumentException("control dynamic-refresh on|off");
             var dc = await ControlWatcher.SetDynamicRefreshAsync(store, paths, v, cfg.NodeName ?? Environment.UserName, default);
             Console.WriteLine($"control: dynamicRefresh = {(dc.DynamicRefreshOn ? "on (sources with a dynamic schedule are refreshed)" : "off (no refresh is seeded for a dynamic-schedule source; explicit schedules, manual refreshes and first listings still run)")}");
+            return 0;
+        }
+        if (level == "node-version")
+        {   // 0.13.169: the version nodes started with --restart-for-version must at least run
+            var v = a.Positional.ElementAtOrDefault(1) ?? throw new ArgumentException("control node-version <version like 0.13.169>|off");
+            var nc = await ControlWatcher.SetNodeVersionAsync(store, paths, v, cfg.NodeName ?? Environment.UserName, default);
+            Console.WriteLine($"control: nodeVersion = {nc.NodeVersion ?? "off"} ({(nc.NodeVersion == null ? "no node leaves for a version" : "a node started with --restart-for-version on an older build finishes its jobs and exits with code " + ControlFile.ExitRestartForVersion)})");
             return 0;
         }
         if (level == "gpu-hold")

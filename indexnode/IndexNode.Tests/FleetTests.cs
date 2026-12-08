@@ -585,4 +585,68 @@ public class FleetTests
         Assert.Equal("starting", rows["dl-r9-3"].State); Assert.Null(rows["dl-r9-3"].Note);
         Assert.Equal("offline", rows["dl-r9-4"].State); Assert.Contains("stopped by itself", rows["dl-r9-4"].Note);
     }
+
+    // ---- 0.13.169: control.json nodeVersion and run --restart-for-version
+
+    static EngineOptions VersionNode(string version, bool follow) => new()
+    {
+        NodeId = "t4-9-a1b2c3", Name = "t4-9", Version = version, Stages = ["process"], Workers = 1, Threads = 1, RestartForVersion = follow, IdleCheck = TimeSpan.FromMilliseconds(30),
+        PollInterval = TimeSpan.FromMilliseconds(30), RenewInterval = TimeSpan.FromMilliseconds(40), RegistryInterval = TimeSpan.FromMilliseconds(100), ControlInterval = TimeSpan.FromMilliseconds(40),
+        TransientBackoff = _ => TimeSpan.Zero, Ops = new OpCounter(),
+    };
+
+    [Theory]
+    [InlineData("0.13.169", "0.13.168", true)]
+    [InlineData("0.13.169", "0.13.169", false)]
+    [InlineData("0.13.168", "0.13.169", false)]
+    [InlineData("0.14.0", "0.13.200", true)]
+    [InlineData("v0.13.170", "0.13.169-local", true)]
+    [InlineData("0.13.169-local", "0.13.169", false)]
+    [InlineData("latest", "0.13.169", false)]
+    [InlineData(null, "0.13.169", false)]
+    [InlineData("0.13.169", null, false)]
+    public void AWantedVersionIsNewerOnlyWhenBothParseAndItIsLater(string? wanted, string? own, bool newer) => Assert.Equal(newer, ControlFile.IsNewer(wanted, own));
+
+    [Fact]
+    public async Task ANodeFollowingTheVersionLeavesWhenControlNamesANewerOne()
+    {
+        var s = new FakeStore();
+        var ne = new NodeEngine(s, P, VersionNode("0.13.168", follow: true), new Dictionary<string, IStageHandler>());
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var run = ne.RunAsync(cts.Token);
+        await Task.Delay(300); Assert.False(run.IsCompleted);   // no rule yet: it stays
+        await ControlWatcher.SetNodeVersionAsync(s, P, "0.13.168", "test", default);
+        await Task.Delay(400); Assert.False(run.IsCompleted);   // its own version: it stays
+        await ControlWatcher.SetNodeVersionAsync(s, P, "0.13.169", "test", default);   // the node learns of it from the queue's "ctl" line
+        await run;
+        Assert.False(cts.IsCancellationRequested);
+        Assert.True(ne.ExitedForUpdate);
+        Assert.Equal("0.13.169", ControlFile.Parse((await s.GetAsync(P.Control, default))?.Data).NodeVersion);
+    }
+
+    [Fact]
+    public async Task ANodeNotFollowingTheVersionStays()
+    {
+        var s = new FakeStore();
+        await ControlWatcher.SetNodeVersionAsync(s, P, "0.13.169", "test", default);
+        var ne = new NodeEngine(s, P, VersionNode("0.13.168", follow: false), new Dictionary<string, IStageHandler>());
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(700));
+        try { await ne.RunAsync(cts.Token); } catch (OperationCanceledException) { }
+        Assert.True(cts.IsCancellationRequested);
+        Assert.False(ne.ExitedForUpdate);
+        Assert.Equal(Level.Run, ne.Control.Effective("process"));
+    }
+
+    [Fact]
+    public async Task ControlNodeVersionOffRemovesTheRuleAndKeepsTheRest()
+    {
+        var s = new FakeStore();
+        await ControlWatcher.SetNodeModeAsync(s, P, ["dl-x-1"], "drain", "test", default);
+        await ControlWatcher.SetNodeVersionAsync(s, P, "v0.13.169", "test", default);
+        var c = ControlFile.Parse((await s.GetAsync(P.Control, default))?.Data);
+        Assert.Equal("0.13.169", c.NodeVersion); Assert.Equal("drain", c.Nodes!["dl-x-1"].Mode);
+        await Assert.ThrowsAsync<ArgumentException>(() => ControlWatcher.SetNodeVersionAsync(s, P, "latest", "test", default));
+        c = await ControlWatcher.SetNodeVersionAsync(s, P, "off", "test", default);
+        Assert.Null(c.NodeVersion); Assert.Equal("drain", c.Nodes!["dl-x-1"].Mode);
+    }
 }

@@ -475,6 +475,19 @@ public sealed class ControlFile
     /// <summary>0.13.155 (owner, 2026-12-05: "I thought we were able to set these caps in config rather than having to restart the nodes every time"): store-op limits every running node applies live,
     /// over its own config's StorageBreaker; nodes.&lt;node&gt;.storageLimits wins per field. Absent: the node's config alone. Older nodes ignore the field, and an older binary's `control` write drops it.</summary>
     public StorageLimitsControl? StorageLimits { get; set; }
+    /// <summary>0.13.169 (owner, 2026-12-08: "put the index node version number ... in a config file that the processing nodes poll ... when that changes it will do a shutdown and reload"):
+    /// the IndexNode version a node started with --restart-for-version must at least run. Such a node on an older build takes no new claim, finishes its jobs and exits with code 75
+    /// (<see cref="ExitRestartForVersion"/>); what started it then fetches the newest release and starts it again. Absent: no rule. Every other node ignores the field, older builds too
+    /// (an older binary's `control` write drops it). Set by `indexnode control node-version &lt;v&gt;|off`.</summary>
+    public string? NodeVersion { get; set; }
+    /// <summary>0.13.169: the exit code of a node that left for a newer version (EX_TEMPFAIL: try again).</summary>
+    public const int ExitRestartForVersion = 75;
+    /// <summary>0.13.169: true when <paramref name="wanted"/> is a later version than <paramref name="own"/> (numeric parts; a "-suffix" or "+build" is ignored). False when either does not parse: a node never leaves over a value it cannot read.</summary>
+    public static bool IsNewer(string? wanted, string? own)
+    {
+        static Version? P(string? s) { s = s?.Trim().TrimStart('v'); if (string.IsNullOrEmpty(s)) return null; var cut = s.IndexOfAny(['-', '+']); if (cut >= 0) s = s[..cut]; return s.Contains('.') && Version.TryParse(s, out var v) ? v : null; }
+        return P(wanted) is { } w && P(own) is { } o && w > o;
+    }
     /// <summary>0.13.155: (the global storage limits, this node's own): the node's entry is nodes.&lt;nodeId&gt;, else nodes.&lt;name&gt;, else the longest "prefix*" key matching either.</summary>
     public (StorageLimitsControl? All, StorageLimitsControl? Node) StorageFor(string? nodeId, string? name)
     {

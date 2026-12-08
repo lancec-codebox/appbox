@@ -32,7 +32,7 @@ public sealed class ControlWatcher(IStore store, Paths paths)
             etag = r.ETag;
             var before = Current;
             Current = r.Exists ? ControlFile.Parse(r.Data) : new ControlFile();
-            Log.Info($"control: mode={Current.Mode} stages={string.Join(',', (Current.Stages ?? new()).Select(s => s.Key + "=" + s.Value))}");
+            Log.Info($"control: mode={Current.Mode} stages={string.Join(',', (Current.Stages ?? new()).Select(s => s.Key + "=" + s.Value))}{(Current.NodeVersion is { } nv ? " nodeVersion=" + nv : "")}");
             Interlocked.Increment(ref changes); Changed?.Invoke();
         }
         catch (OperationCanceledException) { throw; }
@@ -70,7 +70,23 @@ public sealed class ControlWatcher(IStore store, Paths paths)
     /// <summary>0.13.158: the node this watcher serves (its nodes.&lt;node&gt;.mode applies); null for a watcher that is no node (serve, the CLI).</summary>
     public string? NodeId { get; set; }
     public string? NodeName { get; set; }
-    public Level Effective(string stage) => Current.Effective(stage, NodeId, NodeName);
+    /// <summary>0.13.169 (run --restart-for-version): this node's own version; set, the node follows control.json nodeVersion. Null: it ignores the field.</summary>
+    public string? OwnVersion { get; set; }
+    /// <summary>0.13.169: control asks for a newer version than this node runs. Every stage then reads as drain (no new claim), and the node exits once nothing runs (NodeEngine.UpdateLoop).</summary>
+    public bool UpdateWanted => OwnVersion != null && ControlFile.IsNewer(Current.NodeVersion, OwnVersion);
+    public Level Effective(string stage) { var l = Current.Effective(stage, NodeId, NodeName); return l == Level.Run && UpdateWanted ? Level.Drain : l; }
+
+    /// <summary>0.13.169: indexnode control node-version &lt;v&gt;|off: the version nodes started with --restart-for-version must at least run (control.json nodeVersion). Everything else in the file stays.</summary>
+    public static async Task<ControlFile> SetNodeVersionAsync(IStore store, Paths paths, string value, string changedBy, CancellationToken ct)
+    {
+        var cur = ControlFile.Parse((await store.GetAsync(paths.Control, ct))?.Data);
+        if (value.Equals("off", StringComparison.OrdinalIgnoreCase)) cur.NodeVersion = null;
+        else if (ControlFile.IsNewer(value, "0.0")) cur.NodeVersion = value.Trim().TrimStart('v');
+        else throw new ArgumentException("control node-version <version like 0.13.169>|off");
+        cur.V = 1; cur.ChangedAt = Protocol.NowUtc(); cur.ChangedBy = changedBy;
+        await store.PutAsync(paths.Control, cur.ToBytes(), null, null, false, ct); await AnnounceAsync(store, paths, changedBy, ct);
+        return cur;
+    }
 
     /// <summary>0.13.158 (fleet control): sets nodes.&lt;node&gt;.mode (run | drain | stop; null or "run" removes it). Everything else in the file stays.</summary>
     public static async Task<ControlFile> SetNodeModeAsync(IStore store, Paths paths, IEnumerable<string> nodes, string? mode, string changedBy, CancellationToken ct)
