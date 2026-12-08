@@ -20,6 +20,7 @@
 
   <ItemGroup>
     <ProjectReference Include="../IndexNode/IndexNode.csproj" />
+    <ProjectReference Include="../IndexNode.FakeClaude/IndexNode.FakeClaude.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
 
   <ItemGroup>

@@ -200,6 +200,7 @@ public static class Program
                 "sample" => await SampleCommands.SampleAsync(a),
                 "check" => await SampleCommands.CheckAsync(a),
                 "region" => await RegionCommand.RunAsync(a),   // 0.13.17: read-only diagnostic of the region rule
+                "claude-serve" => await IndexNode.Claude.ClaudeServeCommand.RunAsync(a),   // 0.13.165: a local chat-completions endpoint over the Claude CLI
                 "serve" or "precheck-serve" => await ServeCommand.RunAsync(a),   // precheck-serve: the old name, a hidden alias
                 "unprocessed" => await Commands.UnprocessedAsync(a),
                 "seeds" => await Commands.SeedsAsync(a),
