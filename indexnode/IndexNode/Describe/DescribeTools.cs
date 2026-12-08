@@ -25,6 +25,9 @@ public static class DescribeTools
     static JsonObject EnZh => O(("en", S), ("zh", S));
     static JsonObject Character => O(("id", S), ("zh", S), ("en", S), ("alt", A(S)), ("aliases", A(O(("zh", S), ("kind", Enum("name", "title"))))), ("who", S), ("times", Times));
     static JsonObject Face => O(("face", T("integer")), ("c", S), ("times", Times), ("sure", Enum("high", "low")));
+    /// <summary>0.13.172 B: the faces answer also carries the face's look (no extra call): gender, age band, one short phrase; mixed when the stills show different people.</summary>
+    static JsonObject Looks => O(("gender", Enum("woman", "man", "unclear")), ("age", Enum("child", "teen", "20s", "30s", "40s", "50s", "60+")), ("phrase", S));
+    static JsonObject FaceLooks => O(("face", T("integer")), ("c", S), ("times", Times), ("sure", Enum("high", "low")), ("looks", Looks), ("mixed", T("boolean")));
     static JsonObject Claim => O(("claim", S), ("times", Times));
     static JsonObject Premise => O(("en", S), ("times", Times), ("facts", A(S)));
 
@@ -32,7 +35,7 @@ public static class DescribeTools
     public static IReadOnlyList<(string Step, string Name, string Description, Func<JsonObject> Parameters)> Steps { get; } =
     [
         ("roster", "record_roster", "The roster: premise, characters and face pairings.", () => O(("v", T("integer")), ("upload", S), ("source", S), ("premise", Premise), ("characters", A(Character)), ("faces", A(Face)))),
-        ("faces", "record_faces", "Which roster character each face is.", () => O(("faces", A(Face)))),
+        ("faces", "record_faces", "Which roster character each face is, and what the face looks like.", () => O(("faces", A(FaceLooks)))),
         ("story", "record_claims", "The story as claims with times; the first claims state the premise.", () => O(("claims", A(Claim)))),
         ("plot", "record_plot", "The plot outline.", () => O(("plotOutline", O(("en", S))))),
         ("description", "record_description", "The description, title and official name.", () => O(("description", O(("en", S))), ("title", EnZh), ("officialName", OrNull(O(("zh", Null("string")), ("en", Null("string"))))))),

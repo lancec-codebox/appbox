@@ -35,6 +35,12 @@ public sealed class DescribeRunConfig
     public bool? Critic { get; set; }
     /// <summary>D6: describe.roster = windowed (default: the windows build the roster) or whole (one roster call over the whole transcript; windows write claims against it).</summary>
     public string? Roster { get; set; }
+    /// <summary>0.13.172 C: appearance-span check thresholds (seconds near a mention, weak near, minimum seconds on screen, fit near for an unpaired face).</summary>
+    public int? SpanWindow { get; set; }
+    public double? SpanWeak { get; set; }
+    public int? SpanMinScreen { get; set; }
+    public double? SpanFit { get; set; }
+    public DescribeSpan.Settings SpanSettings() => new(SpanWindow ?? 120, SpanWeak ?? 0.25, SpanMinScreen ?? 60, SpanFit ?? 0.6);
     /// <summary>0.13.171: the repair call's endpoint, key, model and effort; each defaults to the fix-up's (so the claude-serve limit covers both).</summary>
     public string? RepairBaseUrl { get; set; }
     public string? RepairKey { get; set; }
@@ -71,6 +77,10 @@ public sealed class DescribeRunConfig
             RepairModel = Pick(F("repair-model", "REPAIR_MODEL", file?.RepairModel), F("fixup-model", "FIXUP_MODEL", file?.FixupModel), DefaultFixupModel),
             RepairEffort = Pick(F("repair-effort", "REPAIR_EFFORT", file?.RepairEffort), F("fixup-effort", "FIXUP_EFFORT", file?.FixupEffort), DefaultEffort),
             Roster = F("roster", "ROSTER", file?.Roster)?.ToLowerInvariant() is "whole" ? "whole" : "windowed",
+            SpanWindow = int.TryParse(F("span-window", "SPAN_WINDOW", file?.SpanWindow?.ToString()), out var sw) ? sw : null,
+            SpanWeak = double.TryParse(F("span-weak", "SPAN_WEAK", file?.SpanWeak?.ToString(System.Globalization.CultureInfo.InvariantCulture)), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var swk) ? swk : null,
+            SpanMinScreen = int.TryParse(F("span-min-screen", "SPAN_MIN_SCREEN", file?.SpanMinScreen?.ToString()), out var sms) ? sms : null,
+            SpanFit = double.TryParse(F("span-fit", "SPAN_FIT", file?.SpanFit?.ToString(System.Globalization.CultureInfo.InvariantCulture)), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var sf) ? sf : null,
             AllowUnfixed = F("allow-unfixed", "ALLOW_UNFIXED", file?.AllowUnfixed is { } au ? (au ? "on" : "off") : null)?.ToLowerInvariant() is "on" or "true" or "1" or "yes" or "",
         };
     }
@@ -253,15 +263,12 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
     /// (repairs.json), the checks once more, each row settled (problems.json); the counts to result.json. Returns a held result on a 429, else null. A failed repair call is not a refusal:
     /// every row stays open and the error is in problems.json.
     /// </summary>
-    internal async Task<JsonObject?> ProblemsAsync(string id, string dir, JsonObject res, CancellationToken ct)
+    internal async Task<JsonObject?> ProblemsAsync(string id, string dir, JsonObject res, CancellationToken ct, string? src = null)
     {
         var work = Path.Combine(dir, "v3check");
         var rows0 = new List<JsonObject>();
         var (p0, bad0) = WindowedEntry.Plan(dir, id, "", work, allowUnfixed: true, problems: rows0, repairs: []);
         if (p0 == null) { res["problems"] = new JsonObject { ["skipped"] = string.Join("; ", bad0) }; return null; }   // a missing input: the stage reports it
-        // D3: a same row that failed its guards (a window's or the fix-up's) is a problem row
-        foreach (var s in (Load(Path.Combine(dir, "same.json"))?["same"] as JsonArray ?? []).OfType<JsonObject>().Where(s => (bool?)s["applied"] != true))
-            rows0.Add(DescribeProblems.Row("check:same-refused", "roster", "cast.same", $"{s["source"]}: {Windowed.PyStr(s["drop"])} said to be the same person as {Windowed.PyStr(s["keep"])} ({Windowed.PyStr(s["why"])}); refused: {s["dropped"]}", Windowed.PyStr(s["drop"]), ["cast.same"], s["times"]?.DeepClone() as JsonArray));
         // D3: a same row whose guards refused it is a problem row (both ids) for the repair call, which may answer cast.same
         foreach (var s in (Load(Path.Combine(dir, "same.json"))?["same"] as JsonArray ?? []).OfType<JsonObject>().Where(s => (bool?)s["applied"] != true))
         {
@@ -269,6 +276,8 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
                 Windowed.PyStr(s["drop"]), ["cast.same"], s["times"]?.DeepClone() as JsonArray);
             row["other"] = Windowed.PyStr(s["keep"]); rows0.Add(row);
         }
+        // C: the appearance-span check (code only), rows for the repair call
+        if (src != null) { var sp = SpanRows(dir, Path.Combine(src, "faces.json"), cfg.SpanSettings()); rows0.AddRange(sp); res["spanRows"] = sp.Count; }
         var rows = DescribeProblems.Number(rows0); int found = rows.Count;
         JsonObject? call = null; var listed = new JsonArray(); List<JsonObject> settled;
         if (found == 0) settled = rows;
@@ -289,11 +298,28 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
         }
         var n = DescribeProblems.Count(settled, found);
         DescribeProblems.Save(dir, settled, n, call);
-        res["sameRepair"] = listed.Count(x => Windowed.PyStr(x?["field"]) == "cast.same" && x?["applied"]?.GetValue<bool>() == true);
         res["sameRepair"] = listed.OfType<JsonObject>().Count(x => Windowed.PyStr(x["field"]) == "cast.same" && (bool?)x["applied"] == true);
         res["problems"] = new JsonObject { ["found"] = n.Found, ["repaired"] = n.Repaired, ["standing"] = n.Standing, ["open"] = n.Open, ["repairSeconds"] = call?["seconds"]?.DeepClone(), ["repairIn"] = call?["in"]?.DeepClone(), ["repairOut"] = call?["out"]?.DeepClone() };
         if (Directory.Exists(work)) try { Directory.Delete(work, true); } catch (IOException) { }
         return null;
+    }
+
+    /// <summary>0.13.172 C: span rows from the run's cast (with the faces the faces step paired), roster and claims; the export's samples; each face's look.</summary>
+    internal static List<JsonObject> SpanRows(string dir, string samplesFile, DescribeSpan.Settings st)
+    {
+        var samples = DescribeSpan.Samples(samplesFile); if (samples.Count == 0) return [];
+        var faces = (Load(Path.Combine(dir, "faces.json"))?["faces"] as JsonArray ?? []).OfType<JsonObject>().ToList();
+        var cast = new JsonArray();
+        foreach (var c in (Load(Path.Combine(dir, "cast.json"))?["cast"] as JsonArray ?? []).OfType<JsonObject>())
+        {
+            var cc = (JsonObject)c.DeepClone(); var id = Windowed.PyStr(c["c"]);
+            cc["faces"] = new JsonArray(faces.Where(f => Windowed.PyStr(f["c"]) == id && f["face"] is JsonValue).Select(f => (JsonNode?)(int)f["face"]!).ToArray());
+            cast.Add(cc);
+        }
+        var roster = (Load(Path.Combine(dir, "roster.fixed.json")) ?? Load(Path.Combine(dir, "roster.windowed.json")))?["characters"] as JsonArray ?? [];
+        var claims = (Load(Path.Combine(dir, "claims.fixed.json")) ?? Load(Path.Combine(dir, "claims.windowed.json")))?["claims"] as JsonArray ?? [];
+        var looks = faces.Where(f => f["face"] is JsonValue && f["looks"] is JsonObject).GroupBy(f => (int)f["face"]!).ToDictionary(g => g.Key, g => (JsonObject)g.First()["looks"]!);
+        return DescribeSpan.Check(samples, cast, roster, claims, st, looks);
     }
 
     /// <summary>The D prefix's R/C blocks: the window records' roster entries, with each window's claims taken from <paramref name="claims"/> (the fixed claims when fix-up ran; else the same as W).</summary>
@@ -463,7 +489,7 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
         else dec = new JsonObject { ["decision"] = "off" };
         Save(Path.Combine(dir, "critic.json"), dec);
         // problem record and repair (0.13.171): never a refusal; a 429 on the repair holds the upload like the fix-up's
-        if (await ProblemsAsync(id, dir, res, ct) is { } held) return held;
+        if (await ProblemsAsync(id, dir, res, ct, src) is { } held) return held;
         res["wakesAs"] = (outs["tags"]?["wakesAs"] as JsonObject) is { } wa ? (wa["roles"]?.DeepClone() ?? (wa["role"] is { } r1 ? new JsonArray(r1.DeepClone()) : null)) : null; res["cast"] = (outs["cast"]?["cast"] as JsonArray)?.Count ?? 0; res["critic"] = dec["decision"]?.DeepClone(); res["high"] = dec["high"]?.DeepClone();
         return Done("written");
     }

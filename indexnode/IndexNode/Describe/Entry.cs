@@ -467,7 +467,7 @@ public static class Entry
         var wakes = tg["wakesAs"] is JsonObject wk && Roles(wk) is { Count: > 0 } wroles && !string.IsNullOrWhiteSpace((string?)wk["why"])
             ? new JsonObject { ["roles"] = new JsonArray(wroles.Select(x => (JsonNode?)x).ToArray()), ["why"] = ((string?)wk["why"])!.Trim(), ["times"] = wk["times"]?.DeepClone() ?? new JsonArray() } : null;
         var faces = JsonNode.Parse(File.ReadAllText(Path.Combine(work, "faces", "checked.json")))?["faces"] as JsonArray ?? [];
-        var entryFaces = new JsonArray(faces.OfType<JsonObject>().Where(f => (string?)f["c"] is { Length: > 0 } c && c != "?").Select(f => (JsonNode)new JsonObject { ["face"] = (int?)f["face"], ["c"] = (string?)f["c"], ["confidence"] = (string?)f["sure"] }).ToArray());
+        var entryFaces = new JsonArray(faces.OfType<JsonObject>().Where(f => (string?)f["c"] is { Length: > 0 } c && c != "?").Select(f => (JsonNode)new JsonObject { ["face"] = (int?)f["face"], ["c"] = (string?)f["c"], ["confidence"] = (string?)f["sure"], ["looks"] = f["looks"]?.DeepClone(), ["mixed"] = f["mixed"]?.DeepClone() }).ToArray());
         var verdict = new JsonObject { ["lastLineSeconds"] = gate!["lastLineSeconds"]?.DeepClone(), ["durationSeconds"] = gate["durationSeconds"]?.DeepClone(), ["notes"] = gate["notes"]?.DeepClone(),
             ["facesSeen"] = faces.OfType<JsonObject>().Sum(f => (int?)f["seen"] ?? 0), ["facesNamed"] = entryFaces.Count };
         var o = new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };

@@ -74,7 +74,7 @@ public static class DescribeProblems
             var id = S(c["c"]); var fs = faces.Where(f => S(f["c"]) == id).Select(f => $"{I(f["face"])}({S(f["sure"])})");
             var fj = string.Join(" ", fs); sb.Append($"- {id}, {S(c["role"])}, villain={((bool?)c["villain"] ?? false)}, {S(c["who"])}; faces: {(fj.Length > 0 ? fj : "none")}\n");
         }
-        sb.Append("faces the faces step knows (face id: character or ?): " + string.Join(", ", faces.Select(f => $"{I(f["face"])}: {S(f["c"]) ?? "?"}")) + "\n");
+        sb.Append("faces the faces step knows (face id: character or ?, and what the face looks like): " + string.Join(", ", faces.Select(f => $"{I(f["face"])}: {S(f["c"]) ?? "?"}" + (f["looks"] is JsonObject lk ? $" [{S(lk["gender"])} {S(lk["age"])} {S(lk["phrase"])}]".Replace("  ", " ") : "") + (f["mixed"] is JsonValue mv && mv.TryGetValue<bool>(out var mb) && mb ? " [mixed]" : ""))) + "\n");
         sb.Append("tags: " + string.Join("; ", (tags["tropes"] as JsonArray ?? []).OfType<JsonObject>().Select(t => $"{S(t["id"])} ({S(t["weight"])})")) + "\n");
         sb.Append("\n# Roster (id, name, Chinese name, who)\n");
         foreach (var c in roster.OfType<JsonObject>()) sb.Append($"{S(c["id"])} {S(c["en"])} ({S(c["zh"])}): {S(c["who"])}\n");
@@ -95,7 +95,8 @@ public static class DescribeProblems
     {
         var listed = new JsonArray(); var seen = new HashSet<int>();
         var castIds = (Load(Path.Combine(dir, "cast.json"))?["cast"] as JsonArray ?? []).OfType<JsonObject>().Select(c => S(c["c"])).OfType<string>().ToHashSet();
-        var faceIds = (Load(Path.Combine(dir, "faces.json"))?["faces"] as JsonArray ?? []).OfType<JsonObject>().Select(f => I(f["face"])).OfType<int>().ToHashSet();
+        var faces = (Load(Path.Combine(dir, "faces.json"))?["faces"] as JsonArray ?? []).OfType<JsonObject>().ToList();
+        var faceIds = faces.Select(f => I(f["face"])).OfType<int>().ToHashSet();
         foreach (var a in (answer ?? []).OfType<JsonObject>())
         {
             var rec = (JsonObject)a.DeepClone(); listed.Add(rec);
@@ -114,6 +115,7 @@ public static class DescribeProblems
                 else if (field.StartsWith("cast.") && (c == null || !castIds.Contains(c))) not = $"character '{c}' is not in the cast";
                 else if (S(row["c"]) is { } rc && c != rc) not = $"problem {n} is about {rc}, not {c}";
                 else if (field == "cast.face" && (I(JsonValue.Create(to)) is not { } fid || !faceIds.Contains(fid))) not = $"face '{to}' is not one the faces step knows";
+                else if (field == "cast.face" && faces.Any(f => I(f["face"]) == I(JsonValue.Create(to)) && S(f["c"]) is { Length: > 0 } oc && oc != "?" && oc != c && castIds.Contains(oc))) not = $"face {to} is paired with another character (one character per face; answer cast.same when they are one person)";
                 else if (field == "cast.villain" && to is not ("true" or "false")) not = "villain must be true or false";
                 else if (field == "cast.same" && (!castIds.Contains(to!) || to == c)) not = $"'{to}' is not another cast member (cast.same names the id {c} is the same person as)";
                 else if (field == "cast.same" && string.IsNullOrWhiteSpace(S(a["why"]))) not = "no why";

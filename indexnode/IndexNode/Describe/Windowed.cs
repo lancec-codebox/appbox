@@ -316,7 +316,7 @@ public static class Windowed
         return $"\n# I.{k}\n{lead}\n\n{rules}\n\nCall {tool}.\n";
     }
 
-    public const string IFacesHead = "\n# F: the face frames are the images above; each face's stills follow a line \"Face fN: k stills\". Answer ONE row per face, face = N (the face's own number, not an image number).\n# I.faces\n";
+    public const string IFacesHead = "\n# F: the face frames are the images above; each face's stills follow a line \"Face fN: k stills\". Answer ONE row per face, face = N (the face's own number, not an image number). Each row also gives looks: gender (woman, man or unclear), age (child, teen, 20s, 30s, 40s, 50s, 60+) and one short phrase (hair, dress: period or modern); mixed: true when the stills of that face show different people.\n# I.faces\n";
 
     /// <summary>0.13.171 fold fix: the face number of each image block of faces/prompt.json (file name fN_k), in order.</summary>
     public static List<int> FaceOfImages(JsonArray blocks) => blocks.Where(b => PyStr(b?["type"]) == "image").Select(b => int.Parse(Regex.Match(PyStr(b?["path"]), @"f(\d+)_").Groups[1].Value)).ToList();
@@ -393,6 +393,8 @@ public static class Windowed
             {
                 ["face"] = f, ["c"] = pick, ["votes"] = vo, ["window"] = w,
                 ["times"] = Arr(vs.SelectMany(a => Strs(a["times"])).Distinct().OrderBy(x => x, StringComparer.Ordinal).Take(4)),
+                ["looks"] = vs.Select(a => a["looks"]).FirstOrDefault(l => l is JsonObject)?.DeepClone(),
+                ["mixed"] = vs.Any(a => a["mixed"] is JsonValue mv && mv.TryGetValue<bool>(out var mb) && mb),
             });
         }
         return new JsonObject { ["faces"] = faces, ["perImage"] = fv?["faces"]?.DeepClone() };
