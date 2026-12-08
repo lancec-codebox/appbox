@@ -37,14 +37,21 @@ public sealed class AiClient(HttpClient http, AiConfig cfg) : IChat
         var text = await res.Content.ReadAsStringAsync(ct);
         Counters.Add(Traffic.AiIn, Encoding.UTF8.GetByteCount(text));
         if (res.IsSuccessStatusCode) CountTokens(text);
+        LastUsage = res.IsSuccessStatusCode ? UsageOf(text) : null;   // 0.13.166: per-call usage for describe run's calls.jsonl
         return new Reply(res.IsSuccessStatusCode, (int)res.StatusCode, text);
     }
+
+    /// <summary>0.13.166 describe run: one POST of a body the caller built (cache breakpoints, effort, one forced tool) to <paramref name="path"/> under the base URL; status and body, never throws on HTTP status.</summary>
+    public async Task<(int Status, string Body)> PostRawAsync(string path, JsonObject body, CancellationToken ct) { var r = await PostAsync(path, body, ct); return (r.Status, r.Body); }
 
     /// <summary>Output budget per call: describe replies are whole JSON documents (64 cut them off before the closing brace).</summary>
     public const int MaxOutputTokens = 32768;
 
     /// <summary>Tokens the endpoint reported over this client's life (0 when it reports none).</summary>
     public long InputTokens => Interlocked.Read(ref inTokens);
+    /// <summary>0.13.166: the usage object of this client's last reply (null when it failed or had none); describe run's fix-up logs it to calls.jsonl.</summary>
+    public JsonObject? LastUsage { get; private set; }
+    static JsonObject? UsageOf(string body) { try { return (JsonNode.Parse(body) as JsonObject)?["usage"]?.DeepClone() as JsonObject; } catch (Exception e) when (e is JsonException or ArgumentException) { return null; } }
     public long OutputTokens => Interlocked.Read(ref outTokens);
     private long inTokens, outTokens;
 
@@ -112,7 +119,8 @@ public sealed class AiClient(HttpClient http, AiConfig cfg) : IChat
     {
         var first = tokenParam.GetValueOrDefault(model) ?? (IsGpt(model) ? MaxCompletion : MaxTokens);
         body[first] = MaxOutputTokens;
-        if (Reasoning is { Length: > 0 } re && !IsGpt(model)) body["reasoning_effort"] = re;   // experiment (owner 2026-11-29: "I don't know if we're using thinking at all"): DeepSeek V4.1 on wupeter takes none | high | max; nothing is sent unless set
+        if (cfg.Effort is { Length: > 0 } ef) body["reasoning_effort"] = ef;   // 0.13.166: describe fix-up effort
+        else if (Reasoning is { Length: > 0 } re && !IsGpt(model)) body["reasoning_effort"] = re;   // experiment (owner 2026-11-29: "I don't know if we're using thinking at all"): DeepSeek V4.1 on wupeter takes none | high | max; nothing is sent unless set
         var r = await PostAsync("/chat/completions", body, ct);
         if (r.Status == 400 && r.Body.Contains(first, StringComparison.Ordinal))
         {
@@ -210,11 +218,11 @@ public sealed class AiClient(HttpClient http, AiConfig cfg) : IChat
             var body = new JsonObject
             {
                 ["model"] = model, ["messages"] = new JsonArray(new JsonObject { ["role"] = "user", ["content"] = content.DeepClone() }),
-                ["tools"] = DescribeTools.NameOf(tool) != null ? DescribeTools.Chat() : new JsonArray(new JsonObject { ["type"] = "function", ["function"] = new JsonObject { ["name"] = tool, ["description"] = ToolNote, ["parameters"] = Params() } }),
-                ["tool_choice"] = new JsonObject { ["type"] = "function", ["function"] = new JsonObject { ["name"] = DescribeTools.NameOf(tool) ?? tool } },
+                ["tools"] = DescribeTools.NameOf(tool) != null ? DescribeTools.Chat() : DescribeTools.ExtraChat(tool) ?? new JsonArray(new JsonObject { ["type"] = "function", ["function"] = new JsonObject { ["name"] = tool, ["description"] = ToolNote, ["parameters"] = Params() } }),
+                ["tool_choice"] = new JsonObject { ["type"] = "function", ["function"] = new JsonObject { ["name"] = DescribeTools.NameOf(tool) ?? DescribeTools.ExtraName(tool) ?? tool } },
             };
             var r = await PostChatAsync(model, body, ct);
-            if (!r.Ok || ErrorMessage(r.Body) != null) { if (ToolsRefused(r.Body) || IsUnsupportedApi(r.Body)) throw new ToolsUnsupportedException(Head(r.Body)); throw Fail(r); }
+            if (!r.Ok || ErrorMessage(r.Body) != null) { if (r.Status is not (429 or >= 500) && (ToolsRefused(r.Body) || IsUnsupportedApi(r.Body))) throw new ToolsUnsupportedException(Head(r.Body)); throw Fail(r); }
             var msg = JsonNode.Parse(r.Body)?["choices"]?[0]?["message"];
             if (msg?["tool_calls"]?[0]?["function"]?["arguments"]?.GetValue<string>() is { } a) return a;
             return msg?["content"]?.GetValue<string>() ?? "";

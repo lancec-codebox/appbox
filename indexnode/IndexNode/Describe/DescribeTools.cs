@@ -46,10 +46,19 @@ public static class DescribeTools
                 ("id", Null("string")), ("weight", Null("string")), ("to", AnyOf(S, EnZh, O(("period", S), ("era", Null("string"))), T("null"))), ("why", S), ("claims", A(T("integer")))))),
             ("checked", S))),
         ("window", "record_window", "This window's new or changed characters and its claims.", () => O(("premise", OrNull(Premise)), ("characters", A(Character)), ("claims", A(Claim)))),
+        ("window_faces", "record_window_faces", "This window's new or changed characters (with the face ids that are them) and its claims.", () => O(("premise", OrNull(Premise)),
+            ("characters", A(O(("id", S), ("zh", S), ("en", S), ("alt", A(S)), ("aliases", A(O(("zh", S), ("kind", Enum("name", "title"))))), ("who", S), ("times", Times), ("faces", A(S))))), ("claims", A(Claim)))),
+        ("appearance", "record_appearance", "What each face looks like, one short line per face.", () => O(("faces", A(O(("face", S), ("looks", S)))))),
         ("critic", "record_critique", "Problems found in the whole entry.", () => O(
             ("verdict", Enum("ok", "fix", "rerun", "escalate")),
             ("problems", A(O(("step", Enum("gate", "roster", "faces", "story", "plot", "description", "cast", "tags", "review")), ("field", S), ("what", S), ("times", Times), ("severity", Enum("high", "medium", "low"))))),
             ("rerun", A(S)), ("why", S))),
+    ];
+
+    /// <summary>Steps outside the shared list (adding them would change every cached prefix): the fix-up step (Opus fixes the writer's numbered claims), sent alone.</summary>
+    public static IReadOnlyList<(string Step, string Name, string Description, Func<JsonObject> Parameters)> Extra { get; } =
+    [
+        ("fixup", "record_fixes", "Changes to the numbered claims: replace or delete, each with why citing times.", () => O(("fixes", A(O(("n", T("integer")), ("action", Enum("replace", "delete")), ("claim", Null("string")), ("times", A(S)), ("why", S)))))),
     ];
 
     /// <summary>Whether <paramref name="tool"/> is one of the describe tools (by step or by tool name).</summary>
@@ -57,6 +66,12 @@ public static class DescribeTools
 
     /// <summary>The full list in the Responses API shape (type function, name, parameters, strict).</summary>
     public static JsonArray Responses() => new(Steps.Select(s => (JsonNode?)new JsonObject { ["type"] = "function", ["name"] = s.Name, ["description"] = s.Description, ["parameters"] = s.Parameters(), ["strict"] = true }).ToArray());
+
+    /// <summary>An extra step's tool name (by step or name), else null.</summary>
+    public static string? ExtraName(string tool) => Extra.FirstOrDefault(s => s.Step == tool || s.Name == tool).Name;
+
+    /// <summary>An extra step's tool alone, strict, in the Chat Completions shape; null when it is not one.</summary>
+    public static JsonArray? ExtraChat(string tool) => Extra.Where(s => s.Step == tool || s.Name == tool).Select(s => new JsonArray(new JsonObject { ["type"] = "function", ["function"] = new JsonObject { ["name"] = s.Name, ["description"] = s.Description, ["parameters"] = s.Parameters(), ["strict"] = true } })).FirstOrDefault();
 
     /// <summary>The full list in the Chat Completions shape.</summary>
     public static JsonArray Chat() => new(Steps.Select(s => (JsonNode?)new JsonObject { ["type"] = "function", ["function"] = new JsonObject { ["name"] = s.Name, ["description"] = s.Description, ["parameters"] = s.Parameters(), ["strict"] = true } }).ToArray());

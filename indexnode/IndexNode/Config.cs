@@ -80,6 +80,8 @@ public sealed class NodeConfig
 
     /// <summary>An OpenAI-compatible endpoint for the steps that need a model. The key is a secret.</summary>
     public AiConfig? Ai { get; set; }
+    /// <summary>0.13.166: `describe run` settings (writer and fix-up); flags and INDEXNODE_DESCRIBE_* override.</summary>
+    public DescribeRunConfig? DescribeRun { get; set; }
 
     /// <summary>When false the node never downloads models by itself: a step whose model files are missing is not advertised and its jobs are not claimed.</summary>
     public bool ModelsAutoDownload { get; set; } = true;
@@ -227,6 +229,8 @@ public sealed class AiConfig
     public string? Api { get; set; }
     /// <summary>Sent as x-session-id, so a gateway that groups calls into sessions (hexad) keeps a whole run in one session instead of one per conversation.</summary>
     public string? SessionId { get; set; }
+    /// <summary>0.13.166: reasoning_effort sent on chat calls (the describe fix-up); null: none.</summary>
+    public string? Effort { get; set; }
 
     public const string ApiChat = "chat", ApiResponses = "responses", ApiAuto = "auto";
     public const string DefaultModel = "wupeter/gpt-6-luna";

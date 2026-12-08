@@ -1,0 +1,425 @@
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+
+namespace IndexNode;
+
+/// <summary>
+/// 0.13.166 the adopted describe flow (briefs/describe-windowed-csharp.md): the blocks, window cuts, prompts and folds of drama-index scripts/describe_windowed.py
+/// (describe-v4-flow 17be91d, the faces-b trial: face rows on, time markers), ported as they are: every text here is byte-identical to the script's. The fix-up
+/// prompt is the trial's arm F (scripts/describe_v4/opus_cli_trial.py). Pure functions over local files; the calls are in <see cref="WindowedRun"/>.
+/// </summary>
+public static class Windowed
+{
+    static readonly Regex TL = new(@"^\[(\d+):(\d\d):(\d\d)\]\s?(.*)$", RegexOptions.Compiled);
+    static readonly Regex Clock = new(@"^\d+:\d\d:\d\d$", RegexOptions.Compiled);
+
+    public static string Hms(long t) => $"{t / 3600}:{t / 60 % 60:00}:{t % 60:00}";
+    public static int Secs(string s) { var p = s.Split(':'); return int.Parse(p[0]) * 3600 + int.Parse(p[1]) * 60 + int.Parse(p[2]); }
+    public static bool IsClock(string? s) => s != null && Clock.IsMatch(s);
+
+    /// <summary>One transcript row: its second and its text ("[h:mm:ss] zh | en" or "[h:mm:ss] (on screen: f3, f7)").</summary>
+    public sealed record Row(int T, string Text);
+
+    static double Num(JsonNode? n) => n is JsonValue v && v.TryGetValue<double>(out var d) ? d : n is JsonValue s && s.TryGetValue<string>(out var t) ? double.Parse(t, System.Globalization.CultureInfo.InvariantCulture) : 0;
+    static JsonObject Obj(string file) => JsonNode.Parse(File.ReadAllText(file)) as JsonObject ?? throw new FormatException(file + " is not a JSON object");
+
+    /// <summary>face_rows: '(on screen: f3, f7)' rows from the export's faces.json ({t, cluster} samples), a row whenever the visible set changes.</summary>
+    public static List<Row> FaceRows(string facesJson)
+    {
+        if (!File.Exists(facesJson)) return [];
+        var by = new SortedDictionary<int, SortedSet<int>>();
+        foreach (var x in (JsonNode.Parse(File.ReadAllText(facesJson)) as JsonArray) ?? [])
+        {
+            int t = (int)Num(x?["t"]), c = (int)Num(x?["cluster"]);
+            if (!by.TryGetValue(t, out var s)) by[t] = s = [];
+            s.Add(c);
+        }
+        var outRows = new List<Row>(); string? last = null;
+        foreach (var (t, set) in by)
+        {
+            var s = string.Join(", ", set.Select(c => "f" + c));
+            if (s != last) { outRows.Add(new Row(t, $"[{Hms(t)}] (on screen: {s})")); last = s; }
+        }
+        return outRows;
+    }
+
+    /// <summary>The English track: the first readable subs.en*.txt in gate.json (subs.en.txt first, OCR tracks last), else null.</summary>
+    public static string? EnglishTrack(JsonObject gate) =>
+        ((gate["tracks"] as JsonObject) ?? [])
+            .Where(kv => kv.Key.StartsWith("subs.en", StringComparison.Ordinal) && (kv.Value?["junk"] is { } j ? Num(j) : 1) < 0.5 && (kv.Value?["lines"] is { } l ? Num(l) : 0) > 0)
+            .Select(kv => kv.Key)
+            .OrderBy(f => f != "subs.en.txt").ThenBy(f => f.Contains("ocr")).ThenBy(f => f, StringComparer.Ordinal)
+            .FirstOrDefault();
+
+    /// <summary>load_lines: our Chinese plus ONE English track merged by second ("[h:mm:ss] zh | en"); a face row goes before a line of the same second.</summary>
+    public static (List<Row> Rows, string? En) LoadLines(string dir, string facesJson, bool faces = true)
+    {
+        var gate = Obj(Path.Combine(dir, Gate.File));
+        var rows = new SortedDictionary<int, string[]>();
+        void Add(string f, int col)
+        {
+            var p = Path.Combine(dir, f);
+            if (!File.Exists(p)) return;
+            foreach (var l in File.ReadLines(p, Encoding.UTF8))
+            {
+                var m = TL.Match(l);
+                if (!m.Success) continue;
+                int t = int.Parse(m.Groups[1].Value) * 3600 + int.Parse(m.Groups[2].Value) * 60 + int.Parse(m.Groups[3].Value);
+                if (!rows.TryGetValue(t, out var v)) rows[t] = v = ["-", "-"];
+                var s = m.Groups[4].Value.Trim(); v[col] = s.Length == 0 ? "-" : s;
+            }
+        }
+        Add("text.zh.txt", 0);
+        var en = EnglishTrack(gate);
+        if (en != null) Add(en, 1);
+        var lines = rows.Select(kv => (kv.Key, K: 1, Text: $"[{Hms(kv.Key)}] {kv.Value[0]}" + (en != null ? $" | {kv.Value[1]}" : ""))).ToList();
+        var fr = faces ? FaceRows(facesJson).Select(r => (Key: r.T, K: 0, r.Text)) : [];
+        var all = fr.Concat(lines).OrderBy(x => x.Key).ThenBy(x => x.K).ThenBy(x => x.Text, StringComparer.Ordinal).Select(x => new Row(x.Key, x.Text)).ToList();
+        return (all, en);
+    }
+
+    static string Prompt(string dir) => File.ReadAllText(Path.Combine(dir, Roster.PromptFileName)).Replace("\r", "");
+
+    /// <summary>H: the video (from roster.prompt.md's "About the video") and what the transcript columns are.</summary>
+    public static string H(string dir, string? en)
+    {
+        var p = Prompt(dir);
+        int a = p.IndexOf("## About the video", StringComparison.Ordinal), b = p.IndexOf("## The lines", StringComparison.Ordinal);
+        var lang = "our Chinese (burned-in subtitles read by OCR; a line starting with ~ is from speech recognition)" + (en != null ? ", then the uploader's English subtitles (" + en + "), separated by \" | \"; \"-\" where a column has nothing" : "");
+        return "# H: the video\n" + p[a..b].Trim() + $"\n- Text in the transcript sections: {lang}.\n";
+    }
+
+    public static string T(int n, int nw, IReadOnlyList<Row> rows) =>
+        $"\n# T[{n}]: transcript section {n} of {nw}, {Hms(rows[0].T)} to {Hms(rows[^1].T)}\n" + string.Join("\n", rows.Select(r => r.Text)) + "\n";
+
+    /// <summary>W: window n's results, R[n] then C[n] (Python json.dumps, sort_keys, ensure_ascii off).</summary>
+    public static string W(int n, JsonObject r)
+    {
+        var s = new StringBuilder($"\n# R[{n}]: roster entries added or changed in section {n}\n");
+        if (n == 1 && Truthy(r["premise"])) s.Append("premise: ").Append(Py(r["premise"], true)).Append('\n');
+        foreach (var c in (r["characters"] as JsonArray) ?? []) s.Append(Py(c, true)).Append('\n');
+        s.Append($"# C[{n}]: claims for section {n}\n");
+        foreach (var c in (r["claims"] as JsonArray) ?? []) s.Append('[').Append(string.Join(", ", Strs(c?["times"]))).Append("] ").Append(PyStr(c?["claim"])).Append('\n');
+        return s.ToString();
+    }
+
+    /// <summary>windows: about 30-minute sections cut at the longest gap between 0.8 and 1.1 of the length, with a 60 s overlap; the last may run to 1.3.</summary>
+    public static List<(int Start, int End)> Windows(IReadOnlyList<int> secs, int wmin = 30)
+    {
+        int wd = wmin * 60, start = 0, len = secs.Count; var res = new List<(int, int)>();
+        while (start < len)
+        {
+            int t0 = secs[start];
+            if (secs[^1] - t0 <= wd * 1.3) { res.Add((start, len)); break; }
+            int end = -1, best = int.MinValue;
+            for (int k = start + 1; k < len; k++)
+                if (t0 + 0.8 * wd <= secs[k] && secs[k] <= t0 + 1.1 * wd && secs[k] - secs[k - 1] > best) { best = secs[k] - secs[k - 1]; end = k; }
+            if (end < 0) { end = len; for (int k = start + 1; k < len; k++) if (secs[k] > t0 + wd) { end = k; break; } }
+            res.Add((start, end)); int nxt = end;
+            while (nxt > start + 1 && secs[end - 1] - secs[nxt - 1] < 60) nxt--;
+            start = Math.Max(nxt, start + 1);
+        }
+        return res;
+    }
+
+    public static string RosterRules(string dir)
+    {
+        var p = Prompt(dir);
+        int a = p.IndexOf("## What to write", StringComparison.Ordinal), b = p.IndexOf("## Your reply", StringComparison.Ordinal);
+        return p[a..b].Trim();
+    }
+
+    /// <summary>I.window: the window step's instructions (faces on: record_window_faces).</summary>
+    public static string IWindow(string dir, int n, int nw, string newFrom, string ids, bool faces = true)
+    {
+        var s = $"\n# I.window\nThe data above: H the video; R[k] and C[k] the roster entries and claims from the earlier sections; T[{n}] the lines of section {n} of {nw}. "
+            + "The lines do not say who speaks: work it out from the exchange (a name in a line is usually the person spoken TO). Before you write a claim, make sure who says and does what in the lines it rests on.\n\n"
+            + RosterRules(dir).Replace("in this order", "continuing after the ids already used") + "\n\n"
+            + "**claims**: short statements in story order for THIS section only, new events from " + newFrom + " on (about 12 to 20 per 30 minutes): who does what to whom, what someone learns, decides, hides or reveals, and why "
+            + "when the drama says why. FULL names as the roster writes them, never a surname alone. Each with `times`: 1 to 3 times copied exactly from T. Spoilers are wanted"
+            + (n == nw ? " (this is the last section: carry the story to its ending)." : ".") + "\n";
+        if (n == 1)
+            s += "**premise** and the FIRST claims: state the premise as the drama sets it up, plainly, even when the lines only hint at it: whether someone is reborn into an earlier time of their own life, "
+                + "transmigrates into another body or a book, travels in time, has a system, a countdown or a deadline, swaps identities, or makes a contract marriage, and who.\n";
+        else
+            s += $"**premise**: null (it was given in section 1). **characters**: ONLY characters new in this section (ids continue after {ids}) and roster characters this section adds something to (same id, the full entry with the addition). Do not repeat the others.\n";
+        if (faces)
+        {
+            s += "**faces**: rows like `(on screen: f3, f7)` say which faces are seen from then on (face recognition on frames about every 4 s); a face id is the same person through the whole drama"
+                + ". A row names who is VISIBLE, not who speaks: the speaker is often, not always, on screen, and the camera may show the listener. "
+                + "Use the rows to check who says and does what. In each character entry you write, `faces` lists the face ids that are this character (for example [\"f3\"]) when the lines make it clear "
+                + "(named or addressed while that face is on screen, and it holds across scenes); else []. Never give one face to two characters. A face tied in R[k] above keeps that tie: read it as that character.\n";
+            return s + "Call record_window_faces.\n";
+        }
+        return s + "Do not list faces. Call record_window.\n";
+    }
+
+    public static string IData(string tool) => tool == "record_plot" ? "\n# I.data\nCall record_plot with an empty outline.\n" : $"\n# I.data\nCall {tool} with empty lists and premise null.\n";
+
+    /// <summary>The 'new events from' time of window n.</summary>
+    public static string NewFrom(IReadOnlyList<Row> rows, List<(int Start, int End)> ws, int n) => n == 1 ? Hms(rows[ws[0].Start].T) : Hms(rows[ws[n - 2].End - 1].T + 1);
+
+    static IEnumerable<string> Strs(JsonNode? a) => (a as JsonArray ?? []).Select(x => x is JsonValue v && v.TryGetValue<string>(out var s) ? s : x?.ToJsonString() ?? "None");
+
+    static bool Truthy(JsonNode? n) => n switch
+    {
+        null => false,
+        JsonArray a => a.Count > 0,
+        JsonObject o => o.Count > 0,
+        JsonValue v when v.TryGetValue<string>(out var s) => s.Length > 0,
+        JsonValue v when v.TryGetValue<bool>(out var b) => b,
+        JsonValue v when v.TryGetValue<double>(out var d) => d != 0,
+        _ => true,
+    };
+
+    /// <summary>merge: a window's characters into the roster (same id: zh, en, who replaced when given; alt, aliases, times added; faces replaced when given).</summary>
+    public static JsonArray Merge(JsonArray roster, JsonArray? add)
+    {
+        foreach (var cn in add ?? [])
+        {
+            if (cn is not JsonObject c) continue;
+            var id = PyStr(c["id"]);
+            var o = roster.OfType<JsonObject>().FirstOrDefault(x => PyStr(x["id"]) == id);
+            if (o == null) { roster.Add(c.DeepClone()); continue; }
+            foreach (var k in new[] { "zh", "en", "who" }) if (Truthy(c[k])) o[k] = c[k]!.DeepClone();
+            o["alt"] = Arr(Strs(o["alt"]).Concat(Strs(c["alt"])).Distinct());
+            var have = (o["aliases"] as JsonArray ?? []).Select(x => PyStr(x?["zh"])).ToHashSet();
+            var aliases = new JsonArray((o["aliases"] as JsonArray ?? []).Select(x => x?.DeepClone()).ToArray());
+            foreach (var x in c["aliases"] as JsonArray ?? []) if (!have.Contains(PyStr(x?["zh"]))) aliases.Add(x?.DeepClone());
+            o["aliases"] = aliases;
+            o["times"] = Arr(Strs(o["times"]).Concat(Strs(c["times"])).Distinct().Take(4));
+            if (c.ContainsKey("faces"))
+            {
+                var f = Strs(c["faces"]).Distinct().ToList();
+                o["faces"] = f.Count > 0 ? Arr(f) : Truthy(o["faces"]) ? o["faces"]!.DeepClone() : new JsonArray();
+            }
+        }
+        return roster;
+    }
+
+    static JsonArray Arr(IEnumerable<string> xs) => new(xs.Select(x => (JsonNode?)x).ToArray());
+
+    /// <summary>step_rules: the 'What to write' part (from <paramref name="cut"/> up to '## Your reply') of an existing step prompt, or null.</summary>
+    public static string? StepRules(string file, string cut = "## What to write")
+    {
+        if (!File.Exists(file)) return null;
+        var t = File.ReadAllText(file).Replace("\r", "");
+        int i = t.IndexOf(cut, StringComparison.Ordinal);
+        if (i < 0) return null;
+        t = t[i..];
+        int j = t.IndexOf("## Your reply", StringComparison.Ordinal);
+        return (j >= 0 ? t[..j] : t).Trim();
+    }
+
+    public const string TagsAbove = "Above is ONE Chinese short drama: its characters, the facts of its story (claims with times; the first ones state the premise) and its plot outline.";
+
+    /// <summary>D_INSTR: step -> (the export's prompt file, the lead sentence).</summary>
+    public static readonly IReadOnlyDictionary<string, (string Rel, string Lead)> DInstr = new Dictionary<string, (string, string)>
+    {
+        ["plot"] = ("summary/plot.prompt.md", "Write the plot outline of the whole drama from R and C above (the roster and the claims of every section)."),
+        ["description"] = ("summary/description.prompt.md", "Write the title and the description from R and C above. The description and the title follow the opening (the claims of the first third) and do not spoil later turns. officialName: the drama's own name only exactly as the uploader gives it (zh as given, never filled from your own knowledge), else null."),
+        ["cast"] = ("cast/prompt.md", "Write the cast from R and C above: each who-line says who the character is AS FIRST SHOWN, without later reveals."),
+        ["tags"] = ("tags/prompt.md", "Tag the drama from R and C above (the claims; the first ones state the premise). In each why, name people by their FULL name as in R."),
+    };
+
+    /// <summary>K: the tags step's rules and trope list as a data block at the end of the D prefix ("" when the export has no tags prompt).</summary>
+    public static string K(string src)
+    {
+        var kr = (StepRules(Path.Combine(src, "tags/prompt.md"), "# The task") ?? "").Replace(TagsAbove, "");
+        return kr.Length > 0 ? $"\n# K. Tag rules and trope list (used by the tags step)\n{kr}\n" : "";
+    }
+
+    /// <summary>The instructions of D step k.</summary>
+    public static string ID(string src, string k, string dd, string tool)
+    {
+        var (rel, lead) = DInstr[k];
+        var rules = StepRules(Path.Combine(src, rel), k == "tags" ? "# The task" : "## What to write") ?? "";
+        if (k == "tags") rules = dd.Contains("# K. Tag rules") ? "Follow K above (the tag rules and trope list)." : rules.Replace(TagsAbove, "");
+        return $"\n# I.{k}\n{lead}\n\n{rules}\n\nCall {tool}.\n";
+    }
+
+    public const string IFacesHead = "\n# F: the face frames are the images above, in face order.\n# I.faces\n";
+
+    public static string IFaces(JsonArray blocks)
+    {
+        var ftxt = string.Join("\n", blocks.Where(b => PyStr(b?["type"]) == "text").Select(b => PyStr(b?["text"])));
+        int i = ftxt.IndexOf("## What to write", StringComparison.Ordinal);
+        return IFacesHead + (i >= 0 ? ftxt[i..] : "Say which roster character each face is.") + "\nCall record_faces.\n";
+    }
+
+    public static string ICritic(JsonObject outs) =>
+        "\n# The entry built from the data above\n" + Py(outs, true) +
+        "\n# I.critic\nYou are the CRITIC of this entry. Judge it against H, R and C (and the transcript sections they came from): swapped who-did-what, a wrong premise, a misleading title, no or wrong lead, wrong villain flags, unfitting or missing premise tags, input that is not a whole drama. "
+        + "Severity: high = a fact a viewer would see is wrong, or the input should not be described; medium = weak or incomplete; low = minor. Every problem names its step, field, what and times. rerun: the steps to run again. Call record_critique.\n";
+
+    /// <summary>critic.json: the flag only (escalate when a high problem); it never changes the entry.</summary>
+    public static JsonObject CriticDecision(JsonObject? cr)
+    {
+        if (cr == null) return new JsonObject { ["decision"] = "no answer" };
+        var high = (cr["problems"] as JsonArray ?? []).Where(p => PyStr(p?["severity"]) == "high").ToList();
+        return new JsonObject
+        {
+            ["decision"] = high.Count > 0 ? "escalate" : "pass", ["high"] = high.Count,
+            ["steps"] = Arr(high.Select(p => PyStr(p?["step"])).Distinct().OrderBy(x => x, StringComparer.Ordinal)),
+            ["verdict"] = cr["verdict"]?.DeepClone(), ["problems"] = cr["problems"]?.DeepClone(),
+        };
+    }
+
+    /// <summary>fold_faces: the faces call answers by IMAGE number (f3_0..f3_3); each answer goes to its crop's face, majority per face, a tie keeps the window's tie.</summary>
+    public static JsonObject FoldFaces(JsonObject? fv, JsonArray blocks, JsonArray roster)
+    {
+        var img = blocks.Where(b => PyStr(b?["type"]) == "image").Select(b => int.Parse(Regex.Match(PyStr(b?["path"]), @"f(\d+)_").Groups[1].Value)).ToList();
+        var win = new Dictionary<int, string>();
+        foreach (var c in roster.OfType<JsonObject>())
+            foreach (var f in Strs(c["faces"])) if (int.TryParse(f.TrimStart('f'), out var fi)) win[fi] = PyStr(c["id"]);
+        var votes = new SortedDictionary<int, List<JsonObject>>();
+        foreach (var a in (fv?["faces"] as JsonArray ?? []).OfType<JsonObject>())
+            if (a["face"] is JsonValue fvv && fvv.TryGetValue<int>(out var k) && k >= 0 && k < img.Count)
+                (votes.TryGetValue(img[k], out var l) ? l : votes[img[k]] = []).Add(a);
+        var faces = new JsonArray();
+        foreach (var (f, vs) in votes)
+        {
+            var n = new Dictionary<string, int>(); var order = new List<string>();
+            foreach (var a in vs) { var c = PyStr(a["c"]); if (!n.ContainsKey(c)) { n[c] = 0; order.Add(c); } n[c] += PyStr(a["sure"]) == "high" ? 2 : 1; }
+            int top = n.Values.Max(); var best = order.Where(c => n[c] == top).ToList();
+            var w = win.GetValueOrDefault(f);
+            var pick = w != null && (best.Contains(w) || best.Count > 1) ? w : best[0];
+            var vo = new JsonObject(); foreach (var c in order) vo[c] = n[c];
+            faces.Add(new JsonObject
+            {
+                ["face"] = f, ["c"] = pick, ["votes"] = vo, ["window"] = w,
+                ["times"] = Arr(vs.SelectMany(a => Strs(a["times"])).Distinct().OrderBy(x => x, StringComparer.Ordinal).Take(4)),
+            });
+        }
+        return new JsonObject { ["faces"] = faces, ["perImage"] = fv?["faces"]?.DeepClone() };
+    }
+
+    // ---- the fix-up step (opus_cli_trial.py arm F) ----
+
+    public const string FixRules = "The lines do not say who speaks: work it out from the exchange (a name in a line is usually the person spoken TO). Before you write a claim, make sure who says and does what in the lines it rests on. "
+        + "An on-screen row names who is VISIBLE, not who speaks: the speaker is often, not always, on screen, and the camera may show the listener. Use the rows to check who says and does what.\n";
+
+    /// <summary>The fix-up prompt: cast with face ids, the whole transcript with face rows, the numbered claims, then the instructions.</summary>
+    public static string FixupPrompt(JsonArray roster, IReadOnlyList<Row> rows, JsonArray claims)
+    {
+        var cast = string.Join("\n", roster.OfType<JsonObject>().Select(c => $"{PyStr(c["id"])} {PyStr(c["en"])} ({PyStr(c["zh"])}) faces={PyRepr(Truthy(c["faces"]) ? c["faces"] : new JsonArray())}: {PyStr(c["who"])}"));
+        var data = $"# Cast (character id, name, face ids, who)\n{cast}\n\n# Transcript ('[time] Chinese | English'; '(on screen: f3)' rows say which faces are visible from then on)\n{string.Join("\n", rows.Select(r => r.Text))}\n";
+        var lst = string.Join("\n", claims.Select((c, i) => $"{i + 1}. [{string.Join(", ", Strs(c?["times"]))}] {PyStr(c?["claim"])}"));
+        return data + $"\n# Claims written about this drama ({claims.Count})\n{lst}\n\n# Instructions\nCheck every claim above against the lines at and around its times. " + FixRules
+            + "List ONLY the claims that need a change: action \"replace\" with the corrected claim (same rules: FULL names as the cast writes them; `times` 1 to 3 times copied exactly from the transcript) "
+            + "when who did what to whom, what was said or what happened is wrong; action \"delete\" (claim null, times []) when the event did not happen. Do not change a claim only for style, "
+            + "length or missing detail. `why`: one or two sentences citing transcript times. Leave correct claims out. Answer with one call to record_fixes.\n";
+    }
+
+    public const int TimeGuardSeconds = 120;
+
+    /// <summary>
+    /// Applies record_fixes to the writer's claims. A fix naming a claim that does not exist is dropped and logged; a delete needs a non-empty why; a replacement whose times are not all
+    /// within 120 s of the original claim's times keeps the corrected text with the ORIGINAL times (timesKept); a replacement without text is not applied.
+    /// Returns the fixed claims and the fix list as applied (each fix with applied, and why not when it was not).
+    /// </summary>
+    public static (JsonArray Fixed, JsonArray Fixes, List<string> Log) ApplyFixes(JsonArray claims, JsonArray? fixes)
+    {
+        var log = new List<string>(); var listed = new JsonArray(); var byN = new Dictionary<int, JsonObject>();
+        foreach (var fn in fixes ?? [])
+        {
+            if (fn is not JsonObject f) continue;
+            var rec = (JsonObject)f.DeepClone(); listed.Add(rec);
+            int n = f["n"] is JsonValue nv && nv.TryGetValue<int>(out var ni) ? ni : -1;
+            var action = PyStr(f["action"]);
+            string? not = null;
+            if (n < 1 || n > claims.Count) not = $"no claim {n} (there are {claims.Count})";
+            else if (byN.ContainsKey(n)) not = $"a second fix for claim {n}";
+            else if (action == "delete" && string.IsNullOrWhiteSpace(f["why"] is JsonValue wv && wv.TryGetValue<string>(out var w) ? w : null)) not = "a delete without why";
+            else if (action == "replace" && string.IsNullOrWhiteSpace(f["claim"] is JsonValue cv && cv.TryGetValue<string>(out var ct) ? ct : null)) not = "a replace without a claim";
+            else if (action is not ("replace" or "delete")) not = $"unknown action '{action}'";
+            if (not != null) { rec["applied"] = false; rec["dropped"] = not; log.Add($"fix {n}: dropped: {not}"); continue; }
+            rec["applied"] = true; byN[n] = rec;
+            if (action == "replace")
+            {
+                var orig = Strs(claims[n - 1]?["times"]).Where(IsClock).Select(Secs).ToList();
+                var nt = Strs(f["times"]).ToList();
+                bool ok = nt.Count > 0 && orig.Count > 0 && nt.All(t => IsClock(t) && orig.Any(o => Math.Abs(Secs(t) - o) <= TimeGuardSeconds));
+                if (!ok) { rec["timesKept"] = true; log.Add($"fix {n}: times [{string.Join(", ", nt)}] not within {TimeGuardSeconds} s of [{string.Join(", ", Strs(claims[n - 1]?["times"]))}]: original times kept"); }
+            }
+        }
+        var res = new JsonArray();
+        for (int n = 1; n <= claims.Count; n++)
+        {
+            var c = (JsonObject)claims[n - 1]!.DeepClone();
+            if (byN.TryGetValue(n, out var f))
+            {
+                if (PyStr(f["action"]) == "delete") continue;
+                c["claim"] = PyStr(f["claim"]);
+                if (f["timesKept"] is null) c["times"] = f["times"]!.DeepClone();
+                c["fixed"] = n;
+            }
+            res.Add(c);
+        }
+        return (res, listed, log);
+    }
+
+    // ---- Python's json.dumps(ensure_ascii=False, sort_keys) and str()/repr() of the few values the prompts print ----
+
+    public static string PyStr(JsonNode? n) => n switch
+    {
+        null => "None",
+        JsonValue v when v.TryGetValue<string>(out var s) => s,
+        JsonValue v when v.TryGetValue<bool>(out var b) => b ? "True" : "False",
+        _ => n.ToJsonString(),
+    };
+
+    static string PyRepr(JsonNode? n) => n is JsonArray a ? "[" + string.Join(", ", a.Select(x => x is JsonValue v && v.TryGetValue<string>(out var s) ? (s.Contains('\'') && !s.Contains('"') ? "\"" + s + "\"" : "'" + s.Replace("\\", "\\\\").Replace("'", "\\'") + "'") : PyStr(x))) + "]" : PyStr(n);
+
+    public static string Py(JsonNode? n, bool sortKeys)
+    {
+        var sb = new StringBuilder(); Write(sb, n, sortKeys); return sb.ToString();
+    }
+
+    static void Write(StringBuilder sb, JsonNode? n, bool sort)
+    {
+        switch (n)
+        {
+            case null: sb.Append("null"); break;
+            case JsonObject o:
+                sb.Append('{'); bool first = true;
+                foreach (var (k, v) in sort ? o.OrderBy(kv => kv.Key, StringComparer.Ordinal) : o.AsEnumerable())
+                {
+                    if (!first) sb.Append(", "); first = false;
+                    Str(sb, k); sb.Append(": "); Write(sb, v, sort);
+                }
+                sb.Append('}'); break;
+            case JsonArray a:
+                sb.Append('[');
+                for (int i = 0; i < a.Count; i++) { if (i > 0) sb.Append(", "); Write(sb, a[i], sort); }
+                sb.Append(']'); break;
+            case JsonValue v:
+                if (v.TryGetValue<string>(out var s)) Str(sb, s);
+                else if (v.TryGetValue<bool>(out var b)) sb.Append(b ? "true" : "false");
+                else sb.Append(v.ToJsonString());
+                break;
+        }
+    }
+
+    static void Str(StringBuilder sb, string s)
+    {
+        sb.Append('"');
+        foreach (var ch in s)
+        {
+            switch (ch)
+            {
+                case '"': sb.Append("\\\""); break;
+                case '\\': sb.Append("\\\\"); break;
+                case '\n': sb.Append("\\n"); break;
+                case '\r': sb.Append("\\r"); break;
+                case '\t': sb.Append("\\t"); break;
+                case '\b': sb.Append("\\b"); break;
+                case '\f': sb.Append("\\f"); break;
+                default: if (ch < 0x20) sb.Append($"\\u{(int)ch:x4}"); else sb.Append(ch); break;
+            }
+        }
+        sb.Append('"');
+    }
+}

@@ -124,11 +124,27 @@ public static class SiteCommands
         finally { try { Directory.Delete(work, true); } catch { } }
     }
 
+    /// <summary>0.13.166 describe run --upload <id> --out <folder> [--export <folder> | --src <entries root>] [--from step]: the windowed flow (local files only, no store writes).</summary>
+    static async Task<int> DescribeRunAsync(Args a)
+    {
+        var id = a.Get("upload") ?? throw new ArgumentException("describe run --upload <id> --out <folder> [--export <export folder> | --src <entries root>] [--from gate|windows|fixup|d|faces|critic] [--writer-model ..] [--fixup on|off] [--fixup-base-url ..]");
+        var outDir = a.Get("out") ?? throw new ArgumentException("describe run needs --out <folder>");
+        var src = a.Get("export") ?? Path.Combine(a.Get("src") ?? Environment.GetEnvironmentVariable("INDEXNODE_DESCRIBE_SRC") ?? ".", id);
+        if (!Directory.Exists(src)) throw new ArgumentException("no export folder " + src);
+        var cfg = NodeConfig.Load(); var ai = AiConfig.Resolve(cfg.Ai, k => a.Get(k), Environment.GetEnvironmentVariable);
+        var rc = DescribeRunConfig.Resolve(cfg.DescribeRun, ai, k => a.Get(k), Environment.GetEnvironmentVariable);
+        Console.WriteLine("describe run: " + rc.Describe());
+        var res = await new WindowedRun(Commands.NewHttp(), rc).RunAsync(id, src, outDir, a.Get("from") ?? "gate", CancellationToken.None);
+        Console.WriteLine(res.ToJsonString());
+        return Windowed.PyStr(res["state"]) == "written" ? 0 : Windowed.PyStr(res["state"]) == "gated" ? 2 : 1;
+    }
+
     public static async Task<int> DescribeAsync(Args a)
     {
         if (a.Positional.FirstOrDefault() == "ending") return await DescribeEndingAsync(a);
         if (a.Positional.FirstOrDefault() is "export" or "ingest") return await EntryAsync(a);
         if (a.Positional.FirstOrDefault() == "roster") return RosterCheck(a);
+        if (a.Positional.FirstOrDefault() == "run") return await DescribeRunAsync(a);
         if (a.Positional.FirstOrDefault() == "gate")
         {
             var gd = a.Get("export") ?? throw new ArgumentException("describe gate --export <folder>   (after describe export; writes gate.json; exit 2 when the drama is skipped)");

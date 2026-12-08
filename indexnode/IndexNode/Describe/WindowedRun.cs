@@ -1,0 +1,280 @@
+using System.Diagnostics;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace IndexNode;
+
+/// <summary>
+/// 0.13.166 describe run settings (briefs/describe-windowed-csharp.md): flag > environment (INDEXNODE_DESCRIBE_*) > config file (describeRun), field by field, like the AI settings.
+/// Nothing here assumes the writer is Luna: model, base URL, effort and API shape are settings.
+/// </summary>
+public sealed class DescribeRunConfig
+{
+    public string? WriterBaseUrl { get; set; }
+    public string? WriterKey { get; set; }
+    public string? WriterModel { get; set; }
+    public string? WriterEffort { get; set; }
+    /// <summary>"responses" (default: cache breakpoints, prompt_cache_key) or "chat" (chat completions, one forced strict tool, no breakpoints).</summary>
+    public string? WriterApi { get; set; }
+    /// <summary>A second writer endpoint, tried when the first still fails after its retries (429, 5xx, network).</summary>
+    public string? WriterFallbackBaseUrl { get; set; }
+    public string? WriterFallbackKey { get; set; }
+    public bool? Fixup { get; set; }
+    public string? FixupBaseUrl { get; set; }
+    public string? FixupKey { get; set; }
+    public string? FixupModel { get; set; }
+    public string? FixupEffort { get; set; }
+
+    public const string DefaultWriterModel = "gpt-6-luna", DefaultFixupModel = "opus", DefaultEffort = "high";
+
+    public static DescribeRunConfig Resolve(DescribeRunConfig? file, AiConfig ai, Func<string, string?> flag, Func<string, string?> env)
+    {
+        static string? Pick(params string?[] v) => v.FirstOrDefault(s => !string.IsNullOrWhiteSpace(s))?.Trim();
+        string? F(string k, string e, string? f) => Pick(flag(k), env("INDEXNODE_DESCRIBE_" + e), f);
+        var fx = F("fixup", "FIXUP", file?.Fixup is { } b ? (b ? "on" : "off") : null)?.ToLowerInvariant();
+        return new DescribeRunConfig
+        {
+            WriterBaseUrl = Pick(F("writer-base-url", "WRITER_BASE_URL", file?.WriterBaseUrl), ai.BaseUrl),
+            WriterKey = Pick(F("writer-key", "WRITER_KEY", file?.WriterKey), ai.Key),
+            WriterModel = Pick(F("writer-model", "WRITER_MODEL", file?.WriterModel), DefaultWriterModel),
+            WriterEffort = Pick(F("writer-effort", "WRITER_EFFORT", file?.WriterEffort), DefaultEffort),
+            WriterApi = (Pick(F("writer-api", "WRITER_API", file?.WriterApi), "responses"))!.ToLowerInvariant(),
+            WriterFallbackBaseUrl = F("writer-fallback-base-url", "WRITER_FALLBACK_BASE_URL", file?.WriterFallbackBaseUrl),
+            WriterFallbackKey = F("writer-fallback-key", "WRITER_FALLBACK_KEY", file?.WriterFallbackKey),
+            Fixup = fx is "on" or "true" or "1" or "yes",
+            FixupBaseUrl = F("fixup-base-url", "FIXUP_BASE_URL", file?.FixupBaseUrl),
+            FixupKey = F("fixup-key", "FIXUP_KEY", file?.FixupKey),
+            FixupModel = Pick(F("fixup-model", "FIXUP_MODEL", file?.FixupModel), DefaultFixupModel),
+            FixupEffort = Pick(F("fixup-effort", "FIXUP_EFFORT", file?.FixupEffort), DefaultEffort),
+        };
+    }
+
+    /// <summary>One line without keys.</summary>
+    public string Describe() => $"writer={WriterModel} effort={WriterEffort} api={WriterApi} base-url={WriterBaseUrl ?? "(none)"} fallback={WriterFallbackBaseUrl ?? "(none)"}; fixup={(Fixup == true ? "on" : "off")} model={FixupModel} effort={FixupEffort} base-url={FixupBaseUrl ?? "(none)"}";
+}
+
+/// <summary>
+/// 0.13.166 `indexnode describe run`: drama-index scripts/describe_windowed.py run() (faces-b: face rows on) as a local command, plus the Opus fix-up step after the last window.
+/// Reads an export folder, writes only to the output folder. Steps: gate, windows, fixup, d (plot, description, cast, tags), faces, critic.
+/// </summary>
+public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<TimeSpan, CancellationToken, Task>? delay = null)
+{
+    public static readonly string[] StepOrder = ["gate", "windows", "fixup", "d", "faces", "critic"];
+    readonly Func<TimeSpan, CancellationToken, Task> sleep = delay ?? Task.Delay;
+    readonly object lk = new();
+    string callsFile = "";
+    string drama = "";
+
+    static void Save(string file, JsonNode? n) => File.WriteAllText(file, n?.ToJsonString(Roster.Pretty) ?? "null");
+    static JsonObject? Load(string file) => File.Exists(file) ? JsonNode.Parse(File.ReadAllText(file)) as JsonObject : null;
+
+    void Log(JsonObject rec) { if (callsFile.Length == 0) return; lock (lk) File.AppendAllText(callsFile, rec.ToJsonString(new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }) + "\n"); }
+
+    static long? L(JsonNode? n) => n is JsonValue v && v.TryGetValue<long>(out var x) ? x : null;
+
+    /// <summary>The Responses body of one writer call, as the script builds it: shared data with a breakpoint, images (breakpoint on the last), instructions; the full tool list, tool_choice the step's tool.</summary>
+    public JsonObject WriterBody(string step, string shared, string instr, string key, IReadOnlyList<string>? images = null)
+    {
+        var tool = DescribeTools.NameOf(step)!;
+        if (cfg.WriterApi == "chat")
+        {
+            var content = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = shared });
+            foreach (var im in images ?? []) content.Add(new JsonObject { ["type"] = "image_url", ["image_url"] = new JsonObject { ["url"] = "data:image/jpeg;base64," + Convert.ToBase64String(File.ReadAllBytes(im)) } });
+            content.Add(new JsonObject { ["type"] = "text", ["text"] = instr });
+            return new JsonObject
+            {
+                ["model"] = cfg.WriterModel, ["messages"] = new JsonArray(new JsonObject { ["role"] = "user", ["content"] = content }), ["reasoning_effort"] = cfg.WriterEffort,
+                ["max_completion_tokens"] = 100000, ["tools"] = DescribeTools.Chat(), ["tool_choice"] = new JsonObject { ["type"] = "function", ["function"] = new JsonObject { ["name"] = tool } },
+            };
+        }
+        var parts = new JsonArray(new JsonObject { ["type"] = "input_text", ["text"] = shared, ["prompt_cache_breakpoint"] = new JsonObject { ["mode"] = "explicit" } });
+        foreach (var im in images ?? []) parts.Add(new JsonObject { ["type"] = "input_image", ["image_url"] = "data:image/jpeg;base64," + Convert.ToBase64String(File.ReadAllBytes(im)) });
+        if (images is { Count: > 0 }) parts[^1]!["prompt_cache_breakpoint"] = new JsonObject { ["mode"] = "explicit" };
+        parts.Add(new JsonObject { ["type"] = "input_text", ["text"] = instr });
+        return new JsonObject
+        {
+            ["model"] = cfg.WriterModel, ["input"] = new JsonArray(new JsonObject { ["role"] = "user", ["content"] = parts }), ["prompt_cache_key"] = key,
+            ["reasoning"] = new JsonObject { ["effort"] = cfg.WriterEffort }, ["max_output_tokens"] = 100000,
+            ["tools"] = DescribeTools.Responses(), ["tool_choice"] = new JsonObject { ["type"] = "function", ["name"] = tool },
+        };
+    }
+
+    /// <summary>call(): one writer call with the script's retries (429 and 5xx: wait 20 s x attempt up to 120 s, at most 900 s in all), then the fallback endpoint; logged to calls.jsonl. The tool arguments, or null.</summary>
+    public async Task<JsonObject?> CallAsync(string kind, string step, string shared, string instr, string key, IReadOnlyList<string>? images, CancellationToken ct)
+    {
+        var body = WriterBody(step, shared, instr, key, images); var tool = DescribeTools.NameOf(step)!;
+        var sw = Stopwatch.StartNew(); string? err = null, route = null; JsonObject? d = null;
+        var routes = new List<(string Name, string? Url, string? Key)> { ("writer", cfg.WriterBaseUrl, cfg.WriterKey) };
+        if (!string.IsNullOrWhiteSpace(cfg.WriterFallbackBaseUrl)) routes.Add(("fallback", cfg.WriterFallbackBaseUrl, cfg.WriterFallbackKey ?? cfg.WriterKey));
+        foreach (var (name, url, k) in routes)
+        {
+            route = name; err = null; d = null;
+            var client = new AiClient(http, new AiConfig { BaseUrl = url, Key = k });
+            double waited = 0;
+            for (int attempt = 1; attempt < 40; attempt++)
+            {
+                try
+                {
+                    var (status, text) = await client.PostRawAsync(cfg.WriterApi == "chat" ? "/chat/completions" : "/responses", (JsonObject)body.DeepClone(), ct);
+                    if (status is >= 200 and < 300) { d = JsonNode.Parse(text) as JsonObject; break; }
+                    if ((status != 429 && status < 500) || waited > 900) { err = $"HTTP {status}: {Redact.Sas(text.Length > 300 ? text[..300] : text)}"; break; }
+                    var w = Math.Min(20 * attempt, 120); await sleep(TimeSpan.FromSeconds(w), ct); waited += w;
+                }
+                catch (Exception e) when (e is HttpRequestException or TaskCanceledException or JsonException && !ct.IsCancellationRequested)
+                {
+                    if (waited > 900) { err = e.Message.Length > 300 ? e.Message[..300] : e.Message; break; }
+                    await sleep(TimeSpan.FromSeconds(20), ct); waited += 20;
+                }
+            }
+            if (d != null) break;
+        }
+        JsonObject? args = null; string? statusS; JsonObject u = d?["usage"] as JsonObject ?? [];
+        long? inT, cached, outT, reasoning;
+        if (cfg.WriterApi == "chat")
+        {
+            var msg = d?["choices"]?[0]?["message"]; statusS = d?["choices"]?[0]?["finish_reason"]?.ToString();
+            var a = msg?["tool_calls"]?[0]?["function"]?["arguments"]?.ToString();
+            if (!string.IsNullOrEmpty(a)) try { args = JsonNode.Parse(a) as JsonObject; } catch (JsonException) { err = "arguments not JSON"; }
+            inT = L(u["prompt_tokens"]); cached = L(u["prompt_tokens_details"]?["cached_tokens"]); outT = L(u["completion_tokens"]); reasoning = L(u["completion_tokens_details"]?["reasoning_tokens"]);
+        }
+        else
+        {
+            statusS = d?["status"]?.ToString();
+            var a = string.Concat((d?["output"] as JsonArray ?? []).Where(o => o?["type"]?.ToString() == "function_call" && o["name"]?.ToString() == tool).Select(o => o!["arguments"]?.ToString() ?? ""));
+            if (a.Length > 0 && statusS == "completed") try { args = JsonNode.Parse(a) as JsonObject; } catch (JsonException) { err = "arguments not JSON"; }
+            inT = L(u["input_tokens"]); cached = L(u["input_tokens_details"]?["cached_tokens"]); outT = L(u["output_tokens"]); reasoning = L(u["output_tokens_details"]?["reasoning_tokens"]);
+        }
+        Log(new JsonObject
+        {
+            ["drama"] = drama, ["kind"] = kind, ["step"] = step, ["model"] = cfg.WriterModel, ["route"] = route, ["status"] = statusS, ["error"] = err,
+            ["in"] = inT, ["cached"] = cached, ["out"] = outT, ["reasoning"] = reasoning, ["seconds"] = Math.Round(sw.Elapsed.TotalSeconds, 1), ["sharedChars"] = shared.Length,
+            ["at"] = DateTime.Now.ToString("yyyy-MM-ddTHH:mm:ss"),
+        });
+        return args;
+    }
+
+    /// <summary>The fix-up call: one chat-completions call through AiClient, tool record_fixes forced, to the fix-up base URL. (fixes, null) or (null, why it was skipped).</summary>
+    public async Task<(JsonArray? Fixes, string? Skipped)> FixupCallAsync(string prompt, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(cfg.FixupBaseUrl)) return (null, "no fix-up base URL");
+        var client = new AiClient(http, new AiConfig { BaseUrl = cfg.FixupBaseUrl, Key = cfg.FixupKey, Api = AiConfig.ApiChat, Effort = cfg.FixupEffort });
+        var sw = Stopwatch.StartNew(); string? err = null; JsonObject? ans = null;
+        try { ans = await client.JsonAsync(cfg.FixupModel!, JsonValue.Create(prompt), "fixup", ct); }
+        catch (Exception e) when (!ct.IsCancellationRequested) { err = e.Message.Length > 300 ? e.Message[..300] : e.Message; }
+        var u = client.LastUsage ?? [];
+        Log(new JsonObject
+        {
+            ["drama"] = drama, ["kind"] = "fixup", ["step"] = "fixup", ["model"] = cfg.FixupModel, ["route"] = "fixup", ["status"] = err == null ? "completed" : "failed", ["error"] = err,
+            ["in"] = L(u["prompt_tokens"] ?? u["input_tokens"]), ["cached"] = L(u["prompt_tokens_details"]?["cached_tokens"] ?? u["cache_read_input_tokens"]), ["out"] = L(u["completion_tokens"] ?? u["output_tokens"]),
+            ["reasoning"] = L(u["completion_tokens_details"]?["reasoning_tokens"]), ["seconds"] = Math.Round(sw.Elapsed.TotalSeconds, 1), ["sharedChars"] = prompt.Length, ["at"] = DateTime.Now.ToString("yyyy-MM-ddTHH:mm:ss"),
+        });
+        if (err != null) return (null, err);
+        if (ans?["fixes"] is not JsonArray fx) return (null, "the answer has no fixes list");
+        return (fx, null);
+    }
+
+    /// <summary>The D prefix's R/C blocks: the window records' roster entries, with each window's claims taken from <paramref name="claims"/> (the fixed claims when fix-up ran; else the same as W).</summary>
+    public static string Prev(IReadOnlyList<JsonObject> windows, JsonArray claims)
+    {
+        var sb = new StringBuilder();
+        for (int n = 1; n <= windows.Count; n++)
+        {
+            var w = (JsonObject)windows[n - 1].DeepClone();
+            w["claims"] = new JsonArray(claims.OfType<JsonObject>().Where(c => (int?)c["window"] == n).Select(c => (JsonNode?)new JsonObject { ["claim"] = c["claim"]?.DeepClone(), ["times"] = c["times"]?.DeepClone() }).ToArray());
+            sb.Append(Windowed.W(n, w));
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>Runs one drama: export folder <paramref name="src"/> (read only) into <paramref name="dir"/>; from <paramref name="from"/> on (earlier steps' files are read back). The result object (also result.json).</summary>
+    public async Task<JsonObject> RunAsync(string id, string src, string dir, string from, CancellationToken ct)
+    {
+        int fromK = Array.IndexOf(StepOrder, from);
+        if (fromK < 0) throw new ArgumentException($"--from: one of {string.Join(", ", StepOrder)}");
+        Directory.CreateDirectory(dir); drama = id; callsFile = Path.Combine(dir, "calls.jsonl");
+        var res = new JsonObject { ["id"] = id, ["writer"] = cfg.WriterModel };
+        JsonObject Done(string state, string? why = null) { res["state"] = state; if (why != null) res["why"] = why; Save(Path.Combine(dir, "result.json"), res); return res; }
+        // copy the export's text files, as the script does
+        foreach (var f in Directory.GetFiles(src))
+        {
+            var n = Path.GetFileName(f);
+            if (n.EndsWith(".txt") && !n.StartsWith("roster.") || n is "manifest.json" or "roster.prompt.md" || n.StartsWith("cues.")) File.Copy(f, Path.Combine(dir, n), true);
+        }
+        if (fromK <= 0 || !File.Exists(Path.Combine(dir, Gate.File))) { var gr = Gate.Check(dir); Save(Path.Combine(dir, Gate.File), Gate.ToJson(gr)); }
+        var gate = Load(Path.Combine(dir, Gate.File))!;
+        if (gate["pass"]?.GetValue<bool>() != true) return Done("gated", string.Join("; ", (gate["reasons"] as JsonArray ?? []).Select(x => x?.ToString())));
+        var (rows, en) = Windowed.LoadLines(dir, Path.Combine(src, "faces.json"));
+        var h = Windowed.H(dir, en);
+        var ws = Windowed.Windows(rows.Select(r => r.T).ToList()); int nw = ws.Count;
+        var wins = new List<JsonObject>(); var roster = new JsonArray(); var claims = new JsonArray(); JsonNode? premise = null; var prev = "";
+        for (int n = 1; n <= nw; n++)
+        {
+            var (a, b) = ws[n - 1]; JsonObject? r;
+            var wf = Path.Combine(dir, $"w{n}.json");
+            if (fromK > 1 && Load(wf) is { } saved) r = saved;
+            else
+            {
+                var shared = h + prev + Windowed.T(n, nw, rows.GetRange(a, b - a)); var key = $"dh-{id}-w{n}";
+                await CallAsync("w.0", "window_faces", shared, "\n# I.data\nCall record_window_faces with empty lists and premise null.\n", key, null, ct);
+                r = await CallAsync("w.1", "window_faces", shared, Windowed.IWindow(dir, n, nw, Windowed.NewFrom(rows, ws, n), roster.Count > 0 ? Windowed.PyStr(roster[^1]!["id"]) : "c0"), key, null, ct);
+            }
+            if (r == null) return Done("failed", $"window {n} has no answer");
+            if (n == 1)
+            {
+                premise = r["premise"]?.DeepClone();
+                if (r["claims"] is not JsonArray c1 || c1.Count < 3) return Done("failed", "window 1: empty or near-empty claims");
+            }
+            Save(wf, r); wins.Add(r);
+            Windowed.Merge(roster, r["characters"] as JsonArray);
+            foreach (var c in r["claims"] as JsonArray ?? []) { var cc = (JsonObject)c!.DeepClone(); cc["window"] = n; claims.Add(cc); }
+            prev += Windowed.W(n, r);
+        }
+        Save(Path.Combine(dir, "roster.windowed.json"), new JsonObject { ["v"] = 1, ["upload"] = id, ["premise"] = premise, ["characters"] = roster.DeepClone() });
+        Save(Path.Combine(dir, "claims.windowed.json"), new JsonObject { ["claims"] = claims.DeepClone() });
+        res["windows"] = nw; res["claims"] = claims.Count; res["characters"] = roster.Count;
+        // fix-up: after the last window, before every step that reads the claims
+        var used = claims;
+        if (cfg.Fixup != true) res["fixup"] = "off";
+        else if (fromK > 2 && Load(Path.Combine(dir, "claims.fixed.json")) is { } cf && cf["claims"] is JsonArray fc) { used = fc; res["fixup"] = "reused"; }
+        else
+        {
+            var (fixes, skipped) = await FixupCallAsync(Windowed.FixupPrompt(roster, rows, claims), ct);
+            if (fixes == null) res["fixup"] = "skipped: " + skipped;
+            else
+            {
+                var (fx, list, log) = Windowed.ApplyFixes(claims, fixes);
+                Save(Path.Combine(dir, "fixes.json"), new JsonObject { ["fixes"] = list, ["log"] = new JsonArray(log.Select(x => (JsonNode?)x).ToArray()) });
+                Save(Path.Combine(dir, "claims.fixed.json"), new JsonObject { ["claims"] = fx.DeepClone() });
+                used = fx; res["fixup"] = "applied"; res["fixes"] = list.Count; res["fixesApplied"] = list.Count(x => x?["applied"]?.GetValue<bool>() == true); res["claimsFixed"] = fx.Count;
+            }
+        }
+        if (!ReferenceEquals(used, claims)) prev = Prev(wins, used);
+        // D group: [H, W[all], K], D.0 warms it, then plot, description, cast, tags together
+        var DD = h + prev + Windowed.K(src); var dkey = $"dh-{id}-D";
+        var outs = new JsonObject();
+        string[] dsteps = ["plot", "description", "cast", "tags"];
+        if (fromK > 3 && dsteps.All(k => File.Exists(Path.Combine(dir, k + ".json")))) foreach (var k in dsteps) outs[k] = Load(Path.Combine(dir, k + ".json"));
+        else
+        {
+            await CallAsync("D.0", "plot", DD, Windowed.IData("record_plot"), dkey, null, ct);
+            var got = await Task.WhenAll(dsteps.Select(async k => (k, v: await CallAsync("D." + k, k, DD, Windowed.ID(src, k, DD, DescribeTools.NameOf(k)!), dkey, null, ct))));
+            foreach (var (k, v) in got) { if (v == null) return Done("failed", $"{k} has no answer"); outs[k] = v; Save(Path.Combine(dir, k + ".json"), v); }
+        }
+        // faces [H, W[all], F] when the export has face frames
+        var fp = Path.Combine(src, "faces", "prompt.json");
+        if (File.Exists(fp) && fromK <= 4 || File.Exists(fp) && !File.Exists(Path.Combine(dir, "faces.json")))
+        {
+            var blocks = JsonNode.Parse(File.ReadAllText(fp)) as JsonArray ?? [];
+            var ims = blocks.Where(x => Windowed.PyStr(x?["type"]) == "image").Select(x => Path.Combine(src, "faces", Windowed.PyStr(x?["path"]))).ToList();
+            var fv = await CallAsync("faces", "faces", DD, Windowed.IFaces(blocks), $"dh-{id}-F", ims, ct);
+            if (fv != null) Save(Path.Combine(dir, "faces.json"), Windowed.FoldFaces(fv, blocks, roster));
+        }
+        // critic: a flag only
+        var cr = await CallAsync("critic", "critic", DD, Windowed.ICritic(outs), dkey, null, ct);
+        var dec = Windowed.CriticDecision(cr);
+        Save(Path.Combine(dir, "critic.json"), dec);
+        res["cast"] = (outs["cast"]?["cast"] as JsonArray)?.Count ?? 0; res["critic"] = dec["decision"]?.DeepClone(); res["high"] = dec["high"]?.DeepClone();
+        return Done("written");
+    }
+}
