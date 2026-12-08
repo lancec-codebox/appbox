@@ -48,13 +48,19 @@ public sealed class SearchExclusions
     {
         var table = MediaTables.For(store) ?? throw new InvalidOperationException("this server has no videos table attached: nothing can be marked");
         var done = new List<string>();
-        foreach (var id in uploads)
+        // the refresh's gate: a query that started before this mark cannot apply its older answer over it
+        await gate.WaitAsync(ct);
+        try
         {
-            try { await table.MergeAsync(MediaTables.Upload, id, new JsonObject { [Field] = exclude, [By] = by, [At] = Protocol.NowUtc(), [Reason] = reason ?? "" }, ct); }
-            catch (Exception e) when (e is not OperationCanceledException) { throw new PartialWriteException(done, e); }
-            if (exclude) set[id] = true; else set.TryRemove(id, out _);
-            done.Add(id);
+            foreach (var id in uploads)
+            {
+                try { await table.MergeAsync(MediaTables.Upload, id, new JsonObject { [Field] = exclude, [By] = by, [At] = Protocol.NowUtc(), [Reason] = reason ?? "" }, ct); }
+                catch (Exception e) when (e is not OperationCanceledException) { throw new PartialWriteException(done, e); }
+                if (exclude) set[id] = true; else set.TryRemove(id, out _);
+                done.Add(id);
+            }
         }
+        finally { gate.Release(); }
         return done;
     }
 

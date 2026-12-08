@@ -17,7 +17,7 @@ public delegate Task<HostResponse> HostHttp(string method, string url, IReadOnly
 /// </summary>
 public sealed class ServiceCalls(HostHttp http, Func<(string? Url, string? Token)> saved, Func<CancellationToken, Task<string?>> storeFile, Action<string> log)
 {
-    public static readonly string[] Ops = ["status", "search", "actors", "frames", "actor", "shots", "holds", "holdframes", "verdict", "exclude"];
+    public static readonly string[] Ops = ["status", "search", "actors", "frames", "actor", "shots", "holds", "holdframes", "verdict"];
     /// <summary>The file's path inside the store container; the host prefixes the container's own path.</summary>
     public const string StoreFile = "/index/service.json";
     public const int MaxImageBytes = 8 * 1024 * 1024, MaxAnswerBytes = 16 * 1024 * 1024;
@@ -84,13 +84,6 @@ public sealed class ServiceCalls(HostHttp http, Func<(string? Url, string? Token
                 string v = Str(a, "verdict") is "real" or "ai" ? Str(a, "verdict")! : throw new ArgumentException("verdict: real or ai");
                 var o = new JsonObject { ["upload"] = Id("upload"), ["verdict"] = v, ["reason"] = Str(a, "reason") is { } r ? r[..Math.Min(200, r.Length)] : null, ["by"] = Str(a, "by") is { } b ? b[..Math.Min(60, b.Length)] : null };
                 return ("POST", "/v1/ai/verdict", Encoding.UTF8.GetBytes(o.ToJsonString()), "application/json");
-            }
-            // 0.1.x (indexnode 0.13.164): Mark AI from a search result: the drama leaves search (one table merge per upload on the service); exclude false is the Undo
-            case "exclude":
-            {
-                bool ex = a["exclude"] is JsonValue ev && ev.TryGetValue<bool>(out var eb) ? eb : throw new ArgumentException("exclude: true or false");
-                var o = new JsonObject { ["upload"] = Id("upload"), ["scope"] = "drama", ["exclude"] = ex, ["reason"] = "ai", ["by"] = Str(a, "by") is { } b ? b[..Math.Min(60, b.Length)] : null };
-                return ("POST", "/v1/search/exclude", Encoding.UTF8.GetBytes(o.ToJsonString()), "application/json");
             }
             case "search":
             case "actors":

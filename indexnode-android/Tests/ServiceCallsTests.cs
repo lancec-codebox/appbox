@@ -60,13 +60,6 @@ public class ServiceCallsTests
         // only real or ai, and only for a plain id
         await Assert.ThrowsAsync<ArgumentException>(() => s.CallAsync(Arg(new { op = "verdict", upload = "2ew-ffbGang", verdict = "delete" }), default));
         await Assert.ThrowsAsync<ArgumentException>(() => s.CallAsync(Arg(new { op = "verdict", upload = "a/b", verdict = "ai" }), default));
-        // indexnode 0.13.164: Mark AI / Undo on a search result
-        f.Calls.Clear();
-        await s.CallAsync(Arg(new { op = "exclude", upload = "2ew-ffbGang", exclude = true, by = "s20-fe" }), default);
-        Assert.Equal("POST https://svc.example/v1/search/exclude", f.Calls.Select(c => c.Method + " " + c.Url).Single());
-        var ex = JsonNode.Parse(f.Calls[0].Body!)!;
-        Assert.Equal(("2ew-ffbGang", "drama", true, "ai"), ((string)ex["upload"]!, (string)ex["scope"]!, (bool)ex["exclude"]!, (string)ex["reason"]!));
-        await Assert.ThrowsAsync<ArgumentException>(() => s.CallAsync(Arg(new { op = "exclude", upload = "2ew-ffbGang" }), default));
         Assert.Equal(3, f.Calls.Count);
     }
 
