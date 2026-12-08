@@ -62,7 +62,7 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
 {
     public static readonly string[] StepOrder = ["gate", "windows", "fixup", "d", "faces", "critic"];
     /// <summary>The prompt and tool set this run sends (result.json "promptSet"); tags-5 (2026-12-08): record_tags gained wakesAs, so every cached prefix changed once.</summary>
-    public const string PromptSet = "tags-5";
+    public const string PromptSet = "tags-6";
     readonly Func<TimeSpan, CancellationToken, Task> sleep = delay ?? Task.Delay;
     readonly object lk = new();
     string callsFile = "";
@@ -157,9 +157,9 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
     }
 
     /// <summary>The fix-up call: one chat-completions call through AiClient, tool record_fixes forced, to the fix-up base URL. (fixes, null) or (null, why it was skipped).</summary>
-    public async Task<(JsonArray? Fixes, string? Skipped)> FixupCallAsync(string prompt, CancellationToken ct)
+    public async Task<(JsonArray? Fixes, string? Skipped, JsonArray? Roster)> FixupCallAsync(string prompt, CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(cfg.FixupBaseUrl)) return (null, "no fix-up base URL");
+        if (string.IsNullOrWhiteSpace(cfg.FixupBaseUrl)) return (null, "no fix-up base URL", null);
         var client = new AiClient(http, new AiConfig { BaseUrl = cfg.FixupBaseUrl, Key = cfg.FixupKey, Api = AiConfig.ApiChat, Effort = cfg.FixupEffort });
         var sw = Stopwatch.StartNew(); string? err = null; JsonObject? ans = null;
         try { ans = await client.JsonAsync(cfg.FixupModel!, JsonValue.Create(prompt), "fixup", ct); }
@@ -171,9 +171,9 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
             ["in"] = L(u["prompt_tokens"] ?? u["input_tokens"]), ["cached"] = L(u["prompt_tokens_details"]?["cached_tokens"] ?? u["cache_read_input_tokens"]), ["out"] = L(u["completion_tokens"] ?? u["output_tokens"]),
             ["reasoning"] = L(u["completion_tokens_details"]?["reasoning_tokens"]), ["seconds"] = Math.Round(sw.Elapsed.TotalSeconds, 1), ["sharedChars"] = prompt.Length, ["at"] = DateTime.Now.ToString("yyyy-MM-ddTHH:mm:ss"),
         });
-        if (err != null) return (null, err);
-        if (ans?["fixes"] is not JsonArray fx) return (null, "the answer has no fixes list");
-        return (fx, null);
+        if (err != null) return (null, err, null);
+        if (ans?["fixes"] is not JsonArray fx) return (null, "the answer has no fixes list", null);
+        return (fx, null, ans["roster"] as JsonArray);
     }
 
     /// <summary>The D prefix's R/C blocks: the window records' roster entries, with each window's claims taken from <paramref name="claims"/> (the fixed claims when fix-up ran; else the same as W).</summary>
@@ -238,20 +238,29 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
         // fix-up: after the last window, before every step that reads the claims
         var used = claims;
         if (cfg.Fixup != true) res["fixup"] = "off";
-        else if (fromK > 2 && Load(Path.Combine(dir, "claims.fixed.json")) is { } cf && cf["claims"] is JsonArray fc) { used = fc; res["fixup"] = "reused"; }
+        else if (fromK > 2 && Load(Path.Combine(dir, "claims.fixed.json")) is { } cf && cf["claims"] is JsonArray fc)
+        {
+            used = fc; res["fixup"] = "reused";
+            if (Load(Path.Combine(dir, "roster.fixes.json"))?["roster"] is JsonArray rl) roster = Windowed.ApplyRosterFixes(roster, wins, rl).Roster;   // the same corrections again, on the window records too
+        }
         else
         {
-            var (fixes, skipped) = await FixupCallAsync(Windowed.FixupPrompt(roster, rows, claims), ct);
+            var (fixes, skipped, rfix) = await FixupCallAsync(Windowed.FixupPrompt(roster, rows, claims), ct);
             if (fixes == null) res["fixup"] = "skipped: " + skipped;
             else
             {
                 var (fx, list, log) = Windowed.ApplyFixes(claims, fixes);
                 Save(Path.Combine(dir, "fixes.json"), new JsonObject { ["fixes"] = list, ["log"] = new JsonArray(log.Select(x => (JsonNode?)x).ToArray()) });
                 Save(Path.Combine(dir, "claims.fixed.json"), new JsonObject { ["claims"] = fx.DeepClone() });
+                // roster corrections: to the roster and the window records, so plot, description, cast, tags, faces and critic read the corrected cast
+                var (rf, rlist, rlog) = Windowed.ApplyRosterFixes(roster, wins, rfix);
+                roster = rf; Save(Path.Combine(dir, "roster.fixed.json"), new JsonObject { ["v"] = 1, ["upload"] = id, ["premise"] = premise?.DeepClone(), ["characters"] = rf.DeepClone() });
+                Save(Path.Combine(dir, "roster.fixes.json"), new JsonObject { ["roster"] = rlist, ["log"] = new JsonArray(rlog.Select(x => (JsonNode?)x).ToArray()) });
+                res["rosterFixes"] = rlist.Count; res["rosterFixesApplied"] = rlist.Count(x => x?["applied"]?.GetValue<bool>() == true);
                 used = fx; res["fixup"] = "applied"; res["fixes"] = list.Count; res["fixesApplied"] = list.Count(x => x?["applied"]?.GetValue<bool>() == true); res["claimsFixed"] = fx.Count;
             }
         }
-        if (!ReferenceEquals(used, claims)) prev = Prev(wins, used);
+        if (!ReferenceEquals(used, claims) || res["rosterFixesApplied"] is JsonValue rv && rv.GetValue<int>() > 0) prev = Prev(wins, used);   // the W blocks carry the corrected roster entries too
         // D group: [H, W[all], K], D.0 warms it, then plot, description, cast, tags together
         var DD = h + prev + Windowed.K(src); var dkey = $"dh-{id}-D";
         var outs = new JsonObject();
@@ -276,7 +285,7 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
         var cr = await CallAsync("critic", "critic", DD, Windowed.ICritic(outs), dkey, null, ct);
         var dec = Windowed.CriticDecision(cr);
         Save(Path.Combine(dir, "critic.json"), dec);
-        res["wakesAs"] = (outs["tags"]?["wakesAs"] as JsonObject)?["role"]?.DeepClone(); res["cast"] = (outs["cast"]?["cast"] as JsonArray)?.Count ?? 0; res["critic"] = dec["decision"]?.DeepClone(); res["high"] = dec["high"]?.DeepClone();
+        res["wakesAs"] = (outs["tags"]?["wakesAs"] as JsonObject) is { } wa ? (wa["roles"]?.DeepClone() ?? (wa["role"] is { } r1 ? new JsonArray(r1.DeepClone()) : null)) : null; res["cast"] = (outs["cast"]?["cast"] as JsonArray)?.Count ?? 0; res["critic"] = dec["decision"]?.DeepClone(); res["high"] = dec["high"]?.DeepClone();
         return Done("written");
     }
 }

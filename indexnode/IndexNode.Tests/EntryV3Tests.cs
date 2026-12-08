@@ -51,9 +51,17 @@ public class EntryV3Tests
         var (p, bad) = Entry.FromStepsV3(Folder(wakes: """{"role":"Villainess","why":"Lin Xia wakes as the villainess of the novel","times":["0:00:10"]}"""), "up1", "2026-12-08T00:00:00Z", Work());
         Assert.Empty(bad);
         var w = JsonNode.Parse((string)p!.Upload.Row["entryWakesAs"]!)!;
-        Assert.Equal("villainess", (string)w["role"]!);
+        Assert.Equal(["villainess"], w["roles"]!.AsArray().Select(x => (string)x!));   // an old single "role" is read as a list of one
         Assert.Equal("Lin Xia wakes as the villainess of the novel", (string)w["why"]!);
         Assert.Equal("0:00:10", (string)w["times"]![0]!);
+    }
+
+    [Fact]
+    public void Wakes_as_keeps_two_roles_stronger_first_and_no_more()
+    {
+        var (p, bad) = Entry.FromStepsV3(Folder(wakes: """{"roles":["Villainess","cannon fodder","supporting character"],"why":"Lin Xia wakes as the scheming supporting woman the novel kills off","times":["0:00:10"]}"""), "up1", "2026-12-08T00:00:00Z", Work());
+        Assert.Empty(bad);
+        Assert.Equal(["villainess", "cannon fodder"], JsonNode.Parse((string)p!.Upload.Row["entryWakesAs"]!)!["roles"]!.AsArray().Select(x => (string)x!));
     }
 
     [Fact]

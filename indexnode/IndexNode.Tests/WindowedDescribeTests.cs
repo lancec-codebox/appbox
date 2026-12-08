@@ -111,7 +111,7 @@ public class WindowedDescribeTests
             return (200, new JsonObject { ["choices"] = new JsonArray(new JsonObject { ["message"] = new JsonObject { ["role"] = "assistant", ["tool_calls"] = new JsonArray(new JsonObject { ["type"] = "function", ["function"] = new JsonObject { ["name"] = "record_fixes", ["arguments"] = args } }) } }), ["usage"] = new JsonObject { ["prompt_tokens"] = 1000, ["completion_tokens"] = 50 } }.ToJsonString());
         });
         var run = new WindowedRun(new HttpClient(fake), Cfg());
-        var (fixes, skipped) = await run.FixupCallAsync("prompt", CancellationToken.None);
+        var (fixes, skipped, _) = await run.FixupCallAsync("prompt", CancellationToken.None);
         Assert.Null(skipped);
         var (fx, _, _) = Windowed.ApplyFixes(Claims(), fixes);
         Assert.Equal("C slaps B.", (string?)fx[1]!["claim"]);
@@ -123,7 +123,7 @@ public class WindowedDescribeTests
     {
         var fake = new Fake((_, _) => (429, """{"error":{"code":"usage_limit","message":"weekly limit reached"}}"""));
         var run = new WindowedRun(new HttpClient(fake), Cfg());
-        var (fixes, skipped) = await run.FixupCallAsync("prompt", CancellationToken.None);
+        var (fixes, skipped, _) = await run.FixupCallAsync("prompt", CancellationToken.None);
         Assert.Null(fixes);
         Assert.Contains("429", skipped);
     }
@@ -150,5 +150,33 @@ public class WindowedDescribeTests
         Assert.Equal(DescribeTools.Steps.Count, b["tools"]!.AsArray().Count);
         var rec = JsonNode.Parse(File.ReadAllLines(Path.Combine(d, "calls.jsonl")).Single())!;
         Assert.Equal(want, (string?)rec["model"]); Assert.Equal(8, (int)rec["cached"]!);
+    }
+    static JsonArray RosterOf() => (JsonArray)JsonNode.Parse("""[{"id":"c1","zh":"林夏","en":"Lin Xia","alt":[],"who":"a bride","faces":["f0"]},{"id":"c2","zh":"周川","en":"Zhou Chuan","alt":["Mr Zhou"],"who":"the groom","faces":["f1"]}]""")!;
+
+    [Fact]
+    public void Roster_corrections_change_name_alias_and_who_in_the_roster_and_the_windows()
+    {
+        var win = (JsonObject)JsonNode.Parse("""{"characters":[{"id":"c2","zh":"周川","en":"Zhou Chuan","alt":[],"who":"the groom","faces":["f1"]}]}""")!;
+        var fixes = (JsonArray)JsonNode.Parse("""[{"c":"c2","field":"name","to":"Zhou Yuan","why":"0:03:10 he is called Zhou Yuan","times":["0:03:10"]},{"c":"c1","field":"alias","to":"Xiaoxia","why":"0:01:00 her mother calls her Xiaoxia","times":["0:01:00"]},{"c":"c1","field":"who","to":"a reborn bride","why":"0:00:10 she wakes on her wedding day","times":["0:00:10"]}]""")!;
+        var (r, listed, log) = Windowed.ApplyRosterFixes(RosterOf(), [win], fixes);
+        Assert.Empty(log);
+        Assert.Equal("Zhou Yuan", (string)r[1]!["en"]!);
+        Assert.Equal("Zhou Yuan", (string)win["characters"]![0]!["en"]!);
+        Assert.Contains("Xiaoxia", r[0]!["alt"]!.AsArray().Select(x => (string)x!));
+        Assert.Equal("a reborn bride", (string)r[0]!["who"]!);
+        Assert.Equal("Zhou Chuan", (string)listed[0]!["was"]!);
+        Assert.Equal(2, r.Count);
+        Assert.Equal("f0", (string)r[0]!["faces"]![0]!);   // face pairings untouched
+    }
+
+    [Fact]
+    public void Roster_corrections_never_delete_merge_or_touch_faces()
+    {
+        var fixes = (JsonArray)JsonNode.Parse("""[{"c":"c9","field":"name","to":"X","why":"w","times":[]},{"c":"c1","field":"faces","to":"f1","why":"w","times":[]},{"c":"c1","field":"who","to":"","why":"w","times":[]},{"c":"c1","field":"name","to":"Zhou Chuan","why":"w","times":[]},{"c":"c1","field":"who","to":"a nurse","why":"","times":[]},{"c":"c1","field":"who","to":"a nurse","why":"w","times":["an hour in"]}]""")!;
+        var before = RosterOf().ToJsonString();
+        var (r, listed, log) = Windowed.ApplyRosterFixes(RosterOf(), [], fixes);
+        Assert.Equal(before, r.ToJsonString());
+        Assert.Equal(6, log.Count);
+        Assert.All(listed, x => Assert.False((bool)x!["applied"]!));
     }
 }

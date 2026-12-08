@@ -41,7 +41,7 @@ public static class DescribeTools
             ("period", OrNull(O(("period", S), ("era", Null("string")), ("why", S)))),
             ("tropes", A(O(("id", S), ("weight", Enum("central", "present")), ("times", Times), ("why", S)))),
             ("other", A(O(("en", S), ("zh", S), ("times", Times)))),
-            ("wakesAs", OrNull(O(("role", S), ("why", S), ("times", Times)))))),   // tags-5 (owner 2026-12-08): the role the lead wakes up as; labels are data (drama-index wakes.yaml)
+            ("wakesAs", OrNull(O(("roles", A(S)), ("why", S), ("times", Times)))))),   // tags-5 (owner 2026-12-08): the role the lead wakes up as; labels are data (drama-index wakes.yaml)
         ("review", "record_review", "Corrections to the entry, each citing claims.", () => O(
             ("corrections", A(O(("what", Enum("title", "description", "cast", "face", "tag", "period", "wakes")), ("c", Null("string")), ("face", Null("integer")), ("field", Null("string")), ("op", Null("string")),
                 ("id", Null("string")), ("weight", Null("string")), ("to", AnyOf(S, EnZh, O(("period", S), ("era", Null("string"))), T("null"))), ("why", S), ("claims", A(T("integer")))))),
@@ -59,7 +59,8 @@ public static class DescribeTools
     /// <summary>Steps outside the shared list (adding them would change every cached prefix): the fix-up step (Opus fixes the writer's numbered claims), sent alone.</summary>
     public static IReadOnlyList<(string Step, string Name, string Description, Func<JsonObject> Parameters)> Extra { get; } =
     [
-        ("fixup", "record_fixes", "Changes to the numbered claims: replace or delete, each with why citing times.", () => O(("fixes", A(O(("n", T("integer")), ("action", Enum("replace", "delete")), ("claim", Null("string")), ("times", A(S)), ("why", S)))))),
+        ("fixup", "record_fixes", "Changes to the numbered claims: replace or delete, each with why citing times.", () => O(("fixes", A(O(("n", T("integer")), ("action", Enum("replace", "delete")), ("claim", Null("string")), ("times", A(S)), ("why", S)))),
+            ("roster", A(O(("c", S), ("field", Enum("name", "alias", "who")), ("to", S), ("why", S), ("times", A(S))))))),   // roster corrections (owner 2026-12-08); empty when none
     ];
 
     /// <summary>Whether <paramref name="tool"/> is one of the describe tools (by step or by tool name).</summary>

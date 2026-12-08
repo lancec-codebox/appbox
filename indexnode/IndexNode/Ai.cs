@@ -222,6 +222,10 @@ public sealed class AiClient(HttpClient http, AiConfig cfg) : IChat
                 ["tool_choice"] = new JsonObject { ["type"] = "function", ["function"] = new JsonObject { ["name"] = DescribeTools.NameOf(tool) ?? DescribeTools.ExtraName(tool) ?? tool } },
             };
             var r = await PostChatAsync(model, body, ct);
+            if (!r.Ok && r.Status is not (429 or >= 500) && r.Body.Contains("tool_choice", StringComparison.Ordinal) && r.Body.Contains("not supported", StringComparison.Ordinal) && body["tools"] is JsonArray { Count: 1 })
+            {   // a thinking model (Opus with effort) refuses a forced tool: the one strict tool offered with tool_choice auto
+                body["tool_choice"] = "auto"; r = await PostChatAsync(model, body, ct);
+            }
             if (!r.Ok || ErrorMessage(r.Body) != null) { if (r.Status is not (429 or >= 500) && (ToolsRefused(r.Body) || IsUnsupportedApi(r.Body))) throw new ToolsUnsupportedException(Head(r.Body)); throw Fail(r); }
             var msg = JsonNode.Parse(r.Body)?["choices"]?[0]?["message"];
             if (msg?["tool_calls"]?[0]?["function"]?["arguments"]?.GetValue<string>() is { } a) return a;

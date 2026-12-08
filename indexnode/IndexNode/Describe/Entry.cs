@@ -412,9 +412,10 @@ public static class Entry
         }
         var other = new JsonArray(((JsonArray?)tg["other"] ?? []).OfType<JsonObject>().Where(o => !string.IsNullOrWhiteSpace((string?)o["en"])).Select(o => (JsonNode)new JsonObject { ["en"] = (string?)o["en"], ["zh"] = (string?)o["zh"] ?? "" }).ToArray());
         var period = tg["period"] as JsonObject ?? after["period"] as JsonObject;
-        // "wakes as" (tags-5): {role, why, times} or none; the review may correct it like a tag (after.tags.wakesAs)
-        var wakes = tg["wakesAs"] is JsonObject wk && ((string?)wk["role"])?.Trim().ToLowerInvariant() is { Length: > 0 } wrole && !string.IsNullOrWhiteSpace((string?)wk["why"])
-            ? new JsonObject { ["role"] = wrole, ["why"] = ((string?)wk["why"])!.Trim(), ["times"] = wk["times"]?.DeepClone() ?? new JsonArray() } : null;
+        // "wakes as" (tags-5/6): {roles (one or two, the stronger first), why, times} or none; an old answer with one "role" is still read; the review may correct it like a tag
+        static List<string> Roles(JsonObject w) => (w["roles"] is JsonArray ra ? ra.Select(x => (string?)x) : [(string?)w["role"]]).Select(x => x?.Trim().ToLowerInvariant()).OfType<string>().Where(x => x.Length > 0).Distinct().Take(2).ToList();
+        var wakes = tg["wakesAs"] is JsonObject wk && Roles(wk) is { Count: > 0 } wroles && !string.IsNullOrWhiteSpace((string?)wk["why"])
+            ? new JsonObject { ["roles"] = new JsonArray(wroles.Select(x => (JsonNode?)x).ToArray()), ["why"] = ((string?)wk["why"])!.Trim(), ["times"] = wk["times"]?.DeepClone() ?? new JsonArray() } : null;
         var faces = JsonNode.Parse(File.ReadAllText(Path.Combine(work, "faces", "checked.json")))?["faces"] as JsonArray ?? [];
         var entryFaces = new JsonArray(faces.OfType<JsonObject>().Where(f => (string?)f["c"] is { Length: > 0 } c && c != "?").Select(f => (JsonNode)new JsonObject { ["face"] = (int?)f["face"], ["c"] = (string?)f["c"], ["confidence"] = (string?)f["sure"] }).ToArray());
         var verdict = new JsonObject { ["lastLineSeconds"] = gate!["lastLineSeconds"]?.DeepClone(), ["durationSeconds"] = gate["durationSeconds"]?.DeepClone(), ["notes"] = gate["notes"]?.DeepClone(),
@@ -425,7 +426,7 @@ public static class Entry
         row["entryFaces"] = entryFaces.ToJsonString(o); row["entryVerdict"] = verdict.ToJsonString(o);
         row["entryCritic"] = new JsonObject { ["decision"] = (string?)critic!["decision"], ["high"] = critic["high"]?.DeepClone(), ["medium"] = critic["medium"]?.DeepClone() }.ToJsonString(o);
         row["entryVersion"] = 3; row["entrySource"] = (string?)row["entrySource"] + ", review, tags, critic";
-        p2.Notes.Add($"v3: {tags.Count} tag(s) ({tags.Count(t => (string?)t!["level"] == "central")} central), {other.Count} other, period {(string?)period?["period"] ?? "none"}, wakes as {(string?)wakes?["role"] ?? "none"}, {entryFaces.Count} named face(s); {((JsonArray?)review["corrections"] ?? []).Count} review correction(s) applied");
+        p2.Notes.Add($"v3: {tags.Count} tag(s) ({tags.Count(t => (string?)t!["level"] == "central")} central), {other.Count} other, period {(string?)period?["period"] ?? "none"}, wakes as {(wakes == null ? "none" : string.Join(" + ", ((JsonArray)wakes["roles"]!).Select(x => (string?)x)))}, {entryFaces.Count} named face(s); {((JsonArray?)review["corrections"] ?? []).Count} review correction(s) applied");
         var portraits = JsonNode.Parse((string)row["entryCast"]!)!.AsArray().OfType<JsonObject>().SelectMany(c => ((JsonArray?)c["faces"] ?? []).Select(x => (int?)x)).OfType<int>().Distinct().Select(f => $"cast/portrait_{f}.jpg").ToList();
         var key = dramaKey ?? upload;
         var drama = new JsonObject { ["describedUpload"] = upload, ["exemplar"] = upload, ["describedAt"] = nowUtc };

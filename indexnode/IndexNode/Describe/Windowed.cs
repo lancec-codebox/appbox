@@ -310,7 +310,9 @@ public static class Windowed
         return data + $"\n# Claims written about this drama ({claims.Count})\n{lst}\n\n# Instructions\nCheck every claim above against the lines at and around its times. " + FixRules
             + "List ONLY the claims that need a change: action \"replace\" with the corrected claim (same rules: FULL names as the cast writes them; `times` 1 to 3 times copied exactly from the transcript) "
             + "when who did what to whom, what was said or what happened is wrong; action \"delete\" (claim null, times []) when the event did not happen. Do not change a claim only for style, "
-            + "length or missing detail. `why`: one or two sentences citing transcript times. Leave correct claims out. Answer with one call to record_fixes.\n";
+            + "length or missing detail. `why`: one or two sentences citing transcript times. Leave correct claims out. "
+            + "Then `roster`: corrections to the Cast above that the lines show, each {c: the character id, field: \"name\" (the English name), \"alias\" (one more name or title to add) or \"who\" (who the character is), to: the new value, why citing transcript times, times}; "
+            + "never remove a character and never change face ids; empty when the cast is right. Answer with one call to record_fixes.\n";
     }
 
     public const int TimeGuardSeconds = 120;
@@ -357,6 +359,44 @@ public static class Windowed
                 c["fixed"] = n;
             }
             res.Add(c);
+        }
+        return (res, listed, log);
+    }
+
+    /// <summary>
+    /// Applies the fix-up's roster corrections (owner 2026-12-08) to the roster and to every window record's entry for that character. Guard: a correction may only set the English name,
+    /// add one alias, or set who; it never removes a character, an alias or a face pairing. One naming an unknown character id, another field, an empty value, an empty why or a time
+    /// that is not a clock is dropped and logged; a name equal to another character's name is dropped (it would merge two people).
+    /// </summary>
+    public static (JsonArray Roster, JsonArray Listed, List<string> Log) ApplyRosterFixes(JsonArray roster, IReadOnlyList<JsonObject> windows, JsonArray? fixes)
+    {
+        var log = new List<string>(); var listed = new JsonArray(); var res = (JsonArray)roster.DeepClone();
+        var byId = res.OfType<JsonObject>().GroupBy(c => PyStr(c["id"])).ToDictionary(g => g.Key, g => g.First());
+        foreach (var fn in fixes ?? [])
+        {
+            if (fn is not JsonObject f) continue;
+            var rec = (JsonObject)f.DeepClone(); listed.Add(rec);
+            string id = PyStr(f["c"]), field = PyStr(f["field"]), to = PyStr(f["to"]).Trim(), why = PyStr(f["why"]).Trim();
+            string? not = null;
+            if (!byId.TryGetValue(id, out var ch)) not = $"no character {id}";
+            else if (field is not ("name" or "alias" or "who")) not = $"field '{field}' (only name, alias, who)";
+            else if (to.Length == 0 || to is "null" or "None") not = "an empty value (a correction never deletes)";
+            else if (why.Length == 0) not = "no why";
+            else if (Strs(f["times"]).Any(t => !IsClock(t))) not = "a time that is not a clock";
+            else if (field == "name" && byId.Any(kv => kv.Key != id && string.Equals(PyStr(kv.Value["en"]), to, StringComparison.OrdinalIgnoreCase))) not = $"'{to}' is another character's name";
+            if (not != null) { rec["applied"] = false; rec["dropped"] = not; log.Add($"roster {id} {field}: dropped: {not}"); continue; }
+            rec["was"] = field switch { "name" => ch!["en"]?.DeepClone(), "who" => ch!["who"]?.DeepClone(), _ => null };
+            rec["applied"] = true;
+            foreach (var c in res.OfType<JsonObject>().Concat(windows.SelectMany(w => (w["characters"] as JsonArray ?? []).OfType<JsonObject>())).Where(c => PyStr(c["id"]) == id))
+                switch (field)
+                {
+                    case "name": c["en"] = to; break;
+                    case "who": c["who"] = to; break;
+                    default:
+                        var alt = c["alt"] as JsonArray ?? (JsonArray)(c["alt"] = new JsonArray());
+                        if (!alt.Any(x => string.Equals(PyStr(x), to, StringComparison.OrdinalIgnoreCase))) alt.Add(to);
+                        break;
+                }
         }
         return (res, listed, log);
     }
