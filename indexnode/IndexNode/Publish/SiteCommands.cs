@@ -129,6 +129,16 @@ public static class SiteCommands
         if (a.Positional.FirstOrDefault() == "ending") return await DescribeEndingAsync(a);
         if (a.Positional.FirstOrDefault() is "export" or "ingest") return await EntryAsync(a);
         if (a.Positional.FirstOrDefault() == "roster") return RosterCheck(a);
+        if (a.Positional.FirstOrDefault() == "gate")
+        {
+            var gd = a.Get("export") ?? throw new ArgumentException("describe gate --export <folder>   (after describe export; writes gate.json; exit 2 when the drama is skipped)");
+            var gr = Gate.Check(gd);
+            File.WriteAllText(Path.Combine(gd, Gate.File), Gate.ToJson(gr).ToJsonString(Roster.Pretty));
+            foreach (var x in gr.Notes) Console.WriteLine("note: " + x);
+            foreach (var x in gr.Reasons) Console.WriteLine("SKIP: " + x);
+            Console.WriteLine(gr.Pass ? "describe gate: pass" : $"describe gate: skipped ({gr.Reasons.Count} reason(s))");
+            return gr.Pass ? 0 : 2;
+        }
         if (a.Positional.FirstOrDefault() == "chunks") return ChunksBuild(a);
         if (a.Positional.FirstOrDefault() == "chunk-check") return ChunkCheck(a);
         if (a.Positional.FirstOrDefault() == "faces")

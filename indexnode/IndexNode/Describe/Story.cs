@@ -22,6 +22,7 @@ public static class Story
         var cues = Chunks.AllCues(dir);
         var enFile = Directory.GetFiles(dir, "cues.subs.en*.json").OrderBy(f => f, StringComparer.Ordinal).FirstOrDefault();
         // the uploader's English track is u when it is the first track (Chunks orders English first)
+        if (enFile != null && Gate.JunkTrack(enFile)) enFile = null;   // an English track that is mostly junk (watermark OCR) is passed over for the Chinese text (gate)
         char letter = enFile != null ? 'u' : cues.Any(c => c.Id[0] == 'o') ? 'o' : 'a';
         var lang = letter == 'u' ? "the uploader's English subtitles" : letter == 'o' ? "the Chinese subtitles on screen" : "Chinese speech recognition, which can mishear names";
         return (cues.Where(c => c.Id[0] == letter).OrderBy(c => c.Start).Select(c => (c.Start, c.Text)).ToList(), lang);
