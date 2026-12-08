@@ -217,7 +217,10 @@ public class QueueEngineTests
         var dq = new JobQueue(s, P, "t"); await dq.LoadAsync(default);
         await dq.AppendLinesAsync([QLine.Add("v1", "group", new JobDescriptor { Stage = "group", JobId = "v1" }, T(1), null, null, "done"), QLine.Add("v1", "actors", new JobDescriptor { Stage = "actors", JobId = "v1" }, T(1), null, null, "done")], default);
         await Run(Engine(s, Opts(["describe"], ai: true), step: _ => { ran++; return Task.CompletedTask; }));
-        Assert.Equal(2, ran); Assert.Equal("done", Q(s).Entry("v1", "describe")!.State); Assert.Equal("done", Q(s).Entry("v1", "translate")!.State);   // describe's done adds translate, same claim
+        // 0.13.171: a node that lists only describe does not run translate (describe's done still queues it, pending for a node that runs it)
+        Assert.Equal(1, ran); Assert.Equal("done", Q(s).Entry("v1", "describe")!.State); Assert.Equal("pending", Q(s).Entry("v1", "translate")!.State);
+        await Run(Engine(s, Opts(["process"], ai: true), step: _ => { ran++; return Task.CompletedTask; }));
+        Assert.Equal(2, ran); Assert.Equal("done", Q(s).Entry("v1", "translate")!.State);   // a process node (the default) runs it
     }
 
     // ------------------------------------------------------------------ lanes, limits, control

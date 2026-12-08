@@ -144,4 +144,43 @@ public class DescribeProblemsTests
         var c2 = DescribeRunConfig.Resolve(null, new AiConfig(), k => k switch { "fixup-base-url" => "http://fx/v1", "repair-model" => "sonnet", _ => null }, _ => null);
         Assert.Equal("sonnet", c2.RepairModel);
     }
+    [Fact]
+    public void An_applied_repair_keeps_the_fields_value_before()
+    {
+        var d = Run(); var rows = Rows(d);
+        int fl = (int)rows.First(r => (string?)r["source"] == "check:fl-named")["n"]!, lf = (int)rows.First(r => (string?)r["source"] == "check:lead-face")["n"]!;
+        var listed = DescribeProblems.Apply(d, rows, JsonNode.Parse($$"""[{"n":{{fl}},"action":"repair","field":"description","to":"Lin Xia wakes up on her wedding day.","why":"x"},{"n":{{lf}},"action":"repair","field":"cast.face","c":"c2","to":"1","why":"x"}]""")!.AsArray());
+        Assert.True((bool)listed[0]!["applied"]!);
+        Assert.Equal("A bride wakes up on her wedding day.", (string?)listed[0]!["from"]);
+        Assert.Equal("", (string?)listed[1]!["from"]);
+        var settled = DescribeProblems.Settle(rows, Rows(d, listed), listed);
+        Assert.Equal("A bride wakes up on her wedding day.", (string?)settled.First(r => (int)r["n"]! == fl)["repair"]!["from"]);
+    }
+
+    static JsonArray FaceBlocks(int faces) => new(Enumerable.Range(0, faces).SelectMany(f => Enumerable.Range(0, 4).Select(k => (JsonNode?)new JsonObject { ["type"] = "image", ["path"] = $"f{f}_{k}.jpg" })).ToArray());
+
+    [Fact]
+    public void Faces_fold_by_face_id_thirteen_rows_pair_thirteen_faces()
+    {
+        var blocks = FaceBlocks(13); var roster = new JsonArray();
+        var fv = new JsonObject { ["faces"] = new JsonArray(Enumerable.Range(0, 13).Select(f => (JsonNode?)new JsonObject { ["face"] = f, ["c"] = $"c{f + 1}", ["sure"] = "high", ["times"] = new JsonArray() }).ToArray()) };
+        Assert.Null(Windowed.FacesInvalid(fv, blocks));
+        var fold = Windowed.FoldFaces(fv, blocks, roster)["faces"]!.AsArray();
+        Assert.Equal(13, fold.Count);
+        Assert.Equal("c4", (string?)fold.First(x => (int)x!["face"]! == 3)!["c"]);
+        Assert.Equal("c13", (string?)fold.First(x => (int)x!["face"]! == 12)!["c"]);
+        var labels = Windowed.FaceLabels(blocks);
+        Assert.Equal("Face f3: 4 stills", labels[12]); Assert.Null(labels[13]);
+    }
+
+    [Fact]
+    public void An_invalid_face_answer_is_named_not_folded()
+    {
+        var blocks = FaceBlocks(3);
+        JsonObject A(params int[] ids) => new() { ["faces"] = new JsonArray(ids.Select(f => (JsonNode?)new JsonObject { ["face"] = f, ["c"] = "c1", ["sure"] = "high" }).ToArray()) };
+        Assert.Contains("not shown", Windowed.FacesInvalid(A(0, 7), blocks));
+        Assert.Contains("twice", Windowed.FacesInvalid(A(1, 1), blocks));
+        Assert.Contains("rows for 3 faces", Windowed.FacesInvalid(A(0, 1, 2, 2), blocks));
+        Assert.DoesNotContain(Windowed.FoldFaces(A(0, 7), blocks, new JsonArray())["faces"]!.AsArray(), x => (int)x!["face"]! == 7);
+    }
 }

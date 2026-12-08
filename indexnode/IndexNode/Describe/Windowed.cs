@@ -240,7 +240,33 @@ public static class Windowed
         return $"\n# I.{k}\n{lead}\n\n{rules}\n\nCall {tool}.\n";
     }
 
-    public const string IFacesHead = "\n# F: the face frames are the images above, in face order.\n# I.faces\n";
+    public const string IFacesHead = "\n# F: the face frames are the images above; each face's stills follow a line \"Face fN: k stills\". Answer ONE row per face, face = N (the face's own number, not an image number).\n# I.faces\n";
+
+    /// <summary>0.13.171 fold fix: the face number of each image block of faces/prompt.json (file name fN_k), in order.</summary>
+    public static List<int> FaceOfImages(JsonArray blocks) => blocks.Where(b => PyStr(b?["type"]) == "image").Select(b => int.Parse(Regex.Match(PyStr(b?["path"]), @"f(\d+)_").Groups[1].Value)).ToList();
+
+    /// <summary>Per image a label, set on the first still of each face ("Face f3: 4 stills"), else null.</summary>
+    public static List<string?> FaceLabels(JsonArray blocks)
+    {
+        var img = FaceOfImages(blocks); var res = new List<string?>();
+        for (int i = 0; i < img.Count; i++) res.Add(i == 0 || img[i - 1] != img[i] ? $"Face f{img[i]}: {img.Skip(i).TakeWhile(x => x == img[i]).Count()} stills" : null);
+        return res;
+    }
+
+    /// <summary>Why a faces answer is invalid (an id not shown, a repeated id, more rows than faces), else null.</summary>
+    public static string? FacesInvalid(JsonObject? fv, JsonArray blocks)
+    {
+        if (fv == null) return null;
+        var shown = FaceOfImages(blocks).ToHashSet(); var rows = (fv["faces"] as JsonArray ?? []).OfType<JsonObject>().ToList(); var seen = new HashSet<int>();
+        if (rows.Count > shown.Count) return $"{rows.Count} rows for {shown.Count} faces";
+        foreach (var a in rows)
+        {
+            if (a["face"] is not JsonValue v || !v.TryGetValue<int>(out var k)) return "a row without a face number";
+            if (!shown.Contains(k)) return $"face {k} was not shown";
+            if (!seen.Add(k)) return $"face {k} answered twice";
+        }
+        return null;
+    }
 
     public static string IFaces(JsonArray blocks)
     {
@@ -267,17 +293,17 @@ public static class Windowed
         };
     }
 
-    /// <summary>fold_faces: the faces call answers by IMAGE number (f3_0..f3_3); each answer goes to its crop's face, majority per face, a tie keeps the window's tie.</summary>
+    /// <summary>fold_faces (0.13.171): the faces call answers by FACE id, one row per face; rows for ids not shown are ignored (no positional mapping). A tie keeps the window's pairing.</summary>
     public static JsonObject FoldFaces(JsonObject? fv, JsonArray blocks, JsonArray roster)
     {
-        var img = blocks.Where(b => PyStr(b?["type"]) == "image").Select(b => int.Parse(Regex.Match(PyStr(b?["path"]), @"f(\d+)_").Groups[1].Value)).ToList();
+        var shown = FaceOfImages(blocks).ToHashSet();
         var win = new Dictionary<int, string>();
         foreach (var c in roster.OfType<JsonObject>())
             foreach (var f in Strs(c["faces"])) if (int.TryParse(f.TrimStart('f'), out var fi)) win[fi] = PyStr(c["id"]);
         var votes = new SortedDictionary<int, List<JsonObject>>();
         foreach (var a in (fv?["faces"] as JsonArray ?? []).OfType<JsonObject>())
-            if (a["face"] is JsonValue fvv && fvv.TryGetValue<int>(out var k) && k >= 0 && k < img.Count)
-                (votes.TryGetValue(img[k], out var l) ? l : votes[img[k]] = []).Add(a);
+            if (a["face"] is JsonValue fvv && fvv.TryGetValue<int>(out var k) && shown.Contains(k))
+                (votes.TryGetValue(k, out var l) ? l : votes[k] = []).Add(a);
         var faces = new JsonArray();
         foreach (var (f, vs) in votes)
         {

@@ -107,13 +107,15 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
  => n is JsonValue v && v.TryGetValue<long>(out var x) ? x : null;
 
     /// <summary>The Responses body of one writer call, as the script builds it: shared data with a breakpoint, images (breakpoint on the last), instructions; the full tool list, tool_choice the step's tool.</summary>
-    public JsonObject WriterBody(string step, string shared, string instr, string key, IReadOnlyList<string>? images = null)
+    public JsonObject WriterBody(string step, string shared, string instr, string key, IReadOnlyList<string>? images = null, IReadOnlyList<string?>? labels = null)
     {
+        // 0.13.171 fold fix: a label (e.g. "Face f3: 4 stills") is sent as a text part before its image, so each face's stills are introduced by the face's own id
+        string? Lab(int i) => labels != null && i < labels.Count ? labels[i] : null;
         var tool = DescribeTools.NameOf(step)!;
         if (cfg.WriterApi == "chat")
         {
             var content = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = shared });
-            foreach (var im in images ?? []) content.Add(new JsonObject { ["type"] = "image_url", ["image_url"] = new JsonObject { ["url"] = "data:image/jpeg;base64," + Convert.ToBase64String(File.ReadAllBytes(im)) } });
+            for (int i = 0; i < (images?.Count ?? 0); i++) { if (Lab(i) is { } lb) content.Add(new JsonObject { ["type"] = "text", ["text"] = lb }); var im = images![i]; content.Add(new JsonObject { ["type"] = "image_url", ["image_url"] = new JsonObject { ["url"] = "data:image/jpeg;base64," + Convert.ToBase64String(File.ReadAllBytes(im)) } }); }
             content.Add(new JsonObject { ["type"] = "text", ["text"] = instr });
             return new JsonObject
             {
@@ -122,7 +124,11 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
             };
         }
         var parts = new JsonArray(new JsonObject { ["type"] = "input_text", ["text"] = shared, ["prompt_cache_breakpoint"] = new JsonObject { ["mode"] = "explicit" } });
-        foreach (var im in images ?? []) parts.Add(new JsonObject { ["type"] = "input_image", ["image_url"] = "data:image/jpeg;base64," + Convert.ToBase64String(File.ReadAllBytes(im)) });
+        for (int i = 0; i < (images?.Count ?? 0); i++)
+        {
+            if (Lab(i) is { } lb) parts.Add(new JsonObject { ["type"] = "input_text", ["text"] = lb });
+            parts.Add(new JsonObject { ["type"] = "input_image", ["image_url"] = "data:image/jpeg;base64," + Convert.ToBase64String(File.ReadAllBytes(images![i])) });
+        }
         if (images is { Count: > 0 }) parts[^1]!["prompt_cache_breakpoint"] = new JsonObject { ["mode"] = "explicit" };
         parts.Add(new JsonObject { ["type"] = "input_text", ["text"] = instr });
         return new JsonObject
@@ -134,9 +140,9 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
     }
 
     /// <summary>call(): one writer call with the script's retries (429 and 5xx: wait 20 s x attempt up to 120 s, at most 900 s in all), then the fallback endpoint; logged to calls.jsonl. The tool arguments, or null.</summary>
-    public async Task<JsonObject?> CallAsync(string kind, string step, string shared, string instr, string key, IReadOnlyList<string>? images, CancellationToken ct)
+    public async Task<JsonObject?> CallAsync(string kind, string step, string shared, string instr, string key, IReadOnlyList<string>? images, CancellationToken ct, IReadOnlyList<string?>? labels = null)
     {
-        var body = WriterBody(step, shared, instr, key, images); var tool = DescribeTools.NameOf(step)!;
+        var body = WriterBody(step, shared, instr, key, images, labels); var tool = DescribeTools.NameOf(step)!;
         var sw = Stopwatch.StartNew(); string? err = null, route = null; JsonObject? d = null;
         var routes = new List<(string Name, string? Url, string? Key)> { ("writer", cfg.WriterBaseUrl, cfg.WriterKey) };
         if (!string.IsNullOrWhiteSpace(cfg.WriterFallbackBaseUrl)) routes.Add(("fallback", cfg.WriterFallbackBaseUrl, cfg.WriterFallbackKey ?? cfg.WriterKey));
@@ -389,8 +395,17 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
         {
             var blocks = JsonNode.Parse(File.ReadAllText(fp)) as JsonArray ?? [];
             var ims = blocks.Where(x => Windowed.PyStr(x?["type"]) == "image").Select(x => Path.Combine(src, "faces", Windowed.PyStr(x?["path"]))).ToList();
-            var fv = await CallAsync("faces", "faces", DD, Windowed.IFaces(blocks), $"dh-{id}-F", ims, ct);
-            if (fv != null) Save(Path.Combine(dir, "faces.json"), Windowed.FoldFaces(fv, blocks, roster));
+            // 0.13.171 fold fix: stills introduced by face id, one row per face; an invalid answer (unknown or repeated id, too many rows) is asked again once with the error
+            var labels = Windowed.FaceLabels(blocks); var ifc = Windowed.IFaces(blocks);
+            var fv = await CallAsync("faces", "faces", DD, ifc, $"dh-{id}-F", ims, ct, labels);
+            var bad = Windowed.FacesInvalid(fv, blocks);
+            if (fv != null && bad != null)
+            {
+                errorLine($"{id}: faces answer invalid ({bad}); asking again");
+                var fv2 = await CallAsync("faces.retry", "faces", DD, ifc + $"\nYour previous answer was invalid: {bad}. Answer again: one row per face listed, face = that face's number.\n", $"dh-{id}-F", ims, ct, labels);
+                if (fv2 != null) { fv = fv2; bad = Windowed.FacesInvalid(fv, blocks); }
+            }
+            if (fv != null) { var fold = Windowed.FoldFaces(fv, blocks, roster); if (bad != null) fold["invalid"] = bad; Save(Path.Combine(dir, "faces.json"), fold); }
         }
         // critic: a setting, off by default (0.13.171); when on its problems only add rows to the problem record
         JsonObject dec;

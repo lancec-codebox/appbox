@@ -115,11 +115,25 @@ public static class DescribeProblems
                 else if (S(row["c"]) is { } rc && c != rc) not = $"problem {n} is about {rc}, not {c}";
                 else if (field == "cast.face" && (I(JsonValue.Create(to)) is not { } fid || !faceIds.Contains(fid))) not = $"face '{to}' is not one the faces step knows";
                 else if (field == "cast.villain" && to is not ("true" or "false")) not = "villain must be true or false";
-                else { rec["c"] = c; rec["to"] = to; }
+                else { rec["c"] = c; rec["to"] = to; rec["from"] = Before(dir, field, c); }
             }
             if (not != null) { rec["applied"] = false; rec["dropped"] = not; } else rec["applied"] = true;
         }
         return listed;
+    }
+
+    /// <summary>A field's value before the repair (the report's before/after text).</summary>
+    public static string? Before(string dir, string field, string? c)
+    {
+        var desc = Load(Path.Combine(dir, "description.json")); var plot = Load(Path.Combine(dir, "plot.json"));
+        var m = (Load(Path.Combine(dir, "cast.json"))?["cast"] as JsonArray ?? []).OfType<JsonObject>().FirstOrDefault(x => S(x["c"]) == c);
+        return field switch
+        {
+            "title.en" => S(desc?["title"]?["en"]), "title.zh" => S(desc?["title"]?["zh"]), "description" => S(desc?["description"]?["en"]), "plotOutline" => S(plot?["plotOutline"]?["en"]),
+            "cast.role" => S(m?["role"]), "cast.who" => S(m?["who"]), "cast.villain" => m?["villain"]?.ToJsonString(),
+            "cast.face" => string.Join(" ", (Load(Path.Combine(dir, "faces.json"))?["faces"] as JsonArray ?? []).OfType<JsonObject>().Where(x => S(x["c"]) == c).Select(x => I(x["face"])?.ToString())),
+            _ => null,
+        };
     }
 
     /// <summary>The applied repairs laid over copies of the step outputs (description, plot, cast, faces); unapplied ones are skipped.</summary>
@@ -160,7 +174,7 @@ public static class DescribeProblems
             bool applied = (bool?)ans?["applied"] == true; bool stands = S(ans?["action"]) == "stands";
             bool still = S(b["source"]) == "critic" ? !applied : afterKeys.Contains(Key(b));
             b["status"] = !still ? "repaired" : stands ? "stands" : "open";
-            if (ans != null) b["repair"] = new JsonObject { ["action"] = S(ans["action"]), ["field"] = S(ans["field"]), ["to"] = ans["to"]?.DeepClone(), ["why"] = S(ans["why"]), ["applied"] = applied, ["dropped"] = S(ans["dropped"]) };
+            if (ans != null) b["repair"] = new JsonObject { ["action"] = S(ans["action"]), ["field"] = S(ans["field"]), ["from"] = ans["from"]?.DeepClone(), ["to"] = ans["to"]?.DeepClone(), ["why"] = S(ans["why"]), ["applied"] = applied, ["dropped"] = S(ans["dropped"]) };
             res.Add(b);
         }
         foreach (var a in after.Where(a => !beforeKeys.Contains(Key(a)))) { var x = (JsonObject)a.DeepClone(); x["status"] = "open"; x["afterRepair"] = true; res.Add(x); }
