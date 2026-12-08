@@ -204,7 +204,7 @@ public sealed class QueueState
                         var basis = pe.Final ? NodeEngine.StandardSteps.ToList() : (pe.StepsDone ?? []).ToList(); foreach (var rs in l.Redo) basis.Remove(rs); pe.StepsDone = basis;
                         if (pe.Final) { pe.State = "pending"; pe.Attempts = 0; pe.LastError = null; pe.Permanent = null; pe.FinishedAt = null; pe.Due = l.At ?? pe.Due; }
                     }   // 0.13.32: a step below the required version runs again (its repair mode); the other steps stay done
-                    foreach (var cs in l.Stages ?? []) if (StageDeps.IsDerived(cs) && (!sub.Entries.TryGetValue(cs, out var ce0) || ((cs == ActorsIndexJobs.Stage || cs == "actors") && ce0.Final))) sub.Entries[cs] = StageDeps.Materialize(sub, cs, l.At ?? "");
+                    foreach (var cs in l.Stages ?? []) if (StageDeps.IsDerived(cs) && (!sub.Entries.TryGetValue(cs, out var ce0) || ((cs == ActorsIndexJobs.Stage || cs == "actors" || cs == "describe") && ce0.Final))) sub.Entries[cs] = StageDeps.Materialize(sub, cs, l.At ?? "");
                     break;
                 }
             case "done":

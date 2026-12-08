@@ -9,7 +9,7 @@ namespace IndexNode;
 public static class StepVersions
 {
     /// <summary>Versioned process steps (re-opened through the process entry) and versioned stages (their own entry).</summary>
-    public static readonly string[] Steps = ["cast"], Stages = ["actors"];
+    public static readonly string[] Steps = ["cast"], Stages = ["actors", "describe"];
     public static readonly string[] All = [.. Steps, .. Stages];
     static readonly ConcurrentDictionary<string, int> code = new(StringComparer.Ordinal);
     public static int Code(string stepOrStage) => code.GetValueOrDefault(stepOrStage, 1);
@@ -20,4 +20,7 @@ public static class StepVersions
     /// <summary>0.13.65: actors v3 = every unit compared with every actor of the index (v2 dropped the candidates of every unit after an upload's first once the index passed 32 MB).
     /// Raising the required version to 3 in control re-runs the step for every upload in its repair mode (its own units and r50 files are reused; only the links are made again).</summary>
     public const int ActorsLinked = 3;
+    /// <summary>0.13.170: describe v2 = the windowed flow (writer, Opus fix-up, tags with "wakes as") writing the v3 entry. Raising the required describe version to 2 in control
+    /// (indexnode control version describe 2) makes every upload whose describe finished below it ready again (repair mode: the stage runs the windowed flow from the store's inputs).</summary>
+    public const int DescribeWindowed = 2;
 }

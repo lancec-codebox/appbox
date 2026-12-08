@@ -11,6 +11,12 @@ namespace IndexNode;
 /// pipeline yet; `indexnode ai test` is its only user. In auto mode a model that answers "unsupported_api_for_model" on chat is retried once on
 /// Responses, and the choice is remembered per model for the life of the client.
 /// </summary>
+/// <summary>0.13.170: the endpoint answered 429 (a usage limit); <see cref="RetryAfter"/> is its Retry-After as a wait from the answer, null when it sent none.</summary>
+public sealed class AiRateLimitException(string message, TimeSpan? retryAfter) : InvalidOperationException(message)
+{
+    public TimeSpan? RetryAfter { get; } = retryAfter;
+}
+
 public sealed class AiClient(HttpClient http, AiConfig cfg) : IChat
 {
     /// <summary>A 64x64 PNG: a red disc on white, which `ai test` asks the vision model to name the colour of.</summary>
@@ -25,7 +31,15 @@ public sealed class AiClient(HttpClient http, AiConfig cfg) : IChat
 
     private Uri Endpoint(string path) => new(cfg.BaseUrl!.TrimEnd('/') + path);
 
-    private sealed record Reply(bool Ok, int Status, string Body);
+    private sealed record Reply(bool Ok, int Status, string Body, TimeSpan? RetryAfter = null);
+
+    /// <summary>0.13.170: the Retry-After of a reply (seconds or an HTTP date), as a wait from now; null when absent.</summary>
+    public static TimeSpan? RetryAfterOf(RetryConditionHeaderValue? h, DateTimeOffset now)
+    {
+        if (h?.Delta is { } d) return d < TimeSpan.Zero ? TimeSpan.Zero : d;
+        if (h?.Date is { } at) { var w = at - now; return w < TimeSpan.Zero ? TimeSpan.Zero : w; }
+        return null;
+    }
 
     private async Task<Reply> PostAsync(string path, JsonObject body, CancellationToken ct)
     {
@@ -38,7 +52,7 @@ public sealed class AiClient(HttpClient http, AiConfig cfg) : IChat
         Counters.Add(Traffic.AiIn, Encoding.UTF8.GetByteCount(text));
         if (res.IsSuccessStatusCode) CountTokens(text);
         LastUsage = res.IsSuccessStatusCode ? UsageOf(text) : null;   // 0.13.166: per-call usage for describe run's calls.jsonl
-        return new Reply(res.IsSuccessStatusCode, (int)res.StatusCode, text);
+        return new Reply(res.IsSuccessStatusCode, (int)res.StatusCode, text, RetryAfterOf(res.Headers.RetryAfter, DateTimeOffset.UtcNow));
     }
 
     /// <summary>0.13.166 describe run: one POST of a body the caller built (cache breakpoints, effort, one forced tool) to <paramref name="path"/> under the base URL; status and body, never throws on HTTP status.</summary>
@@ -77,8 +91,9 @@ public sealed class AiClient(HttpClient http, AiConfig cfg) : IChat
         catch (Exception e) when (e is JsonException or ArgumentException) { return null; } // ArgumentException: a repeated key in the body ("An item with the same key has already been added")
     }
 
-    private static InvalidOperationException Fail(Reply r) =>
-        new($"{r.Status} from the AI endpoint: {Redact.Sas(r.Body.Length > 300 ? r.Body[..300] : r.Body)}");
+    private static InvalidOperationException Fail(Reply r) => r.Status == 429
+        ? new AiRateLimitException($"429 from the AI endpoint: {Redact.Sas(r.Body.Length > 300 ? r.Body[..300] : r.Body)}", r.RetryAfter)
+        : new InvalidOperationException($"{r.Status} from the AI endpoint: {Redact.Sas(r.Body.Length > 300 ? r.Body[..300] : r.Body)}");
 
     /// <summary>True for the gateway's "model X is not accessible via the /chat/completions endpoint" (code unsupported_api_for_model).</summary>
     public static bool IsUnsupportedApi(string body)

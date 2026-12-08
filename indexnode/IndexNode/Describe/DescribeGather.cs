@@ -1,0 +1,51 @@
+using System.Text.Json.Nodes;
+
+namespace IndexNode;
+
+/// <summary>
+/// 0.13.170: the describe stage's gather, shared by the queue stage and `describe run --job &lt;id&gt;`: reads the upload's inputs from the store and writes the export folder the windowed flow
+/// reads (roster export with images, face frames, the step prompts' rule parts, the tags prompt from the rules file). Writes only <c>dir</c> (the lane's work folder); never writes the store.
+/// The faces prompt needs a roster, so it is built after the windows from the windowed (or fixed) roster: <see cref="FacesPrompt"/>.
+/// </summary>
+public static class DescribeGather
+{
+    public const int Scenes = 4, FrameLong = 384, SheetWidth = 330;
+
+    public sealed record Result(string Dir, bool Frames, string? FramesNote);
+
+    public static async Task<Result> RunAsync(IStore raw, Paths paths, string id, string dir, DescribeRules rules, CancellationToken ct)
+    {
+        Directory.CreateDirectory(dir);
+        var zip = StageZipStore.Wrap(raw);
+        async Task<JsonObject?> VideoOf(string u) => await raw.GetAsync(paths.Video(u, "video.json"), ct) is { } b ? JsonNode.Parse(b.Data) as JsonObject : null;
+        var video = await VideoOf(id) ?? throw new InvalidOperationException($"no upload {id} (no videos/{id}/video.json)");
+        await Entry.ExportAsync(new StoreJob(zip, paths, id), video, dir, ct, async u => (string?)(await VideoOf(u))?["youtube"]?["title"], withImages: true, step: "roster");
+        bool frames = false; string? note = null;
+        if (File.Exists(Path.Combine(dir, "faces.json")))
+            try { frames = await FaceFrames.ExportAsync(zip, paths, id, dir, Scenes, FrameLong, ct) > 0; }
+            catch (Exception e) when (e is InvalidOperationException or FileNotFoundException) { note = "face frames: " + e.Message; }   // then the crops sheets stand in (as describe faces without frames)
+        WriteStepPrompts(dir, rules);
+        return new Result(dir, frames, note);
+    }
+
+    /// <summary>The step prompt files the flow reads only the rule part of ("## What to write" up to "## Your reply"; tags: from "# The task"), from the node's prompt files and the rules file.</summary>
+    public static void WriteStepPrompts(string dir, DescribeRules rules)
+    {
+        var yt = (JsonNode.Parse(File.ReadAllText(Path.Combine(dir, "manifest.json"))) as JsonObject)?["youtube"];
+        var youtube = $"\n  title: {(string?)yt?["title"]}\n  description: {((string?)yt?["description"] ?? "(none)").Replace("\n", "\n  ")}";
+        var s = PromptFile.Load("summary"); var c = PromptFile.Load("cast");
+        Directory.CreateDirectory(Path.Combine(dir, Summary.Folder)); Directory.CreateDirectory(Path.Combine(dir, Cast.Folder));
+        File.WriteAllText(Path.Combine(dir, Summary.Folder, "plot.prompt.md"), s.Fill("plotRules", ("soft", Summary.SoftWords.ToString())).TrimEnd() + "\n\n" + s.Text("plotAnswer").TrimEnd() + "\n");
+        File.WriteAllText(Path.Combine(dir, Summary.Folder, "description.prompt.md"), s.Fill("descRules", ("youtube", youtube)).TrimEnd() + "\n\n" + s.Text("descAnswer").TrimEnd() + "\n");
+        File.WriteAllText(Path.Combine(dir, Cast.Folder, "prompt.md"), c.Text("rules").TrimEnd() + "\n\n" + c.Text("answer").TrimEnd() + "\n");
+        rules.WriteTagsPrompt(dir, "");
+    }
+
+    /// <summary>The faces prompt (faces/prompt.json) from the run's roster: written as the export's roster.checked.json first, which the faces prompt reads. False when the export has no faces.</summary>
+    public static bool FacesPrompt(string dir, JsonObject roster)
+    {
+        if (!File.Exists(Path.Combine(dir, "faces.json"))) return false;
+        File.WriteAllText(Path.Combine(dir, Roster.CheckedFile), roster.ToJsonString(Roster.Pretty));
+        return Chunks.FacesPrompt(dir, Scenes, 6, SheetWidth).Count > 0;
+    }
+}

@@ -25,7 +25,14 @@ public sealed class DescribeRunConfig
     public string? FixupKey { get; set; }
     public string? FixupModel { get; set; }
     public string? FixupEffort { get; set; }
+    /// <summary>0.13.170: a local rules file (describe_rules.py build); when unset the stage reads index/data/describe/rules.json once at start.</summary>
+    public string? RulesFile { get; set; }
+    /// <summary>0.13.170: uploads that may wait for a fix-up (writer done, fix-up held by a usage limit) before the stage stops claiming; default 20.</summary>
+    public int? FixupBacklog { get; set; }
+    /// <summary>0.13.170: write the entry even when the fix-up did not run (default false: not written, counted "not fixed up").</summary>
+    public bool? AllowUnfixed { get; set; }
 
+    public const int DefaultFixupBacklog = 20;
     public const string DefaultWriterModel = "gpt-6-luna", DefaultFixupModel = "opus", DefaultEffort = "high";
 
     public static DescribeRunConfig Resolve(DescribeRunConfig? file, AiConfig ai, Func<string, string?> flag, Func<string, string?> env)
@@ -47,11 +54,14 @@ public sealed class DescribeRunConfig
             FixupKey = F("fixup-key", "FIXUP_KEY", file?.FixupKey),
             FixupModel = Pick(F("fixup-model", "FIXUP_MODEL", file?.FixupModel), DefaultFixupModel),
             FixupEffort = Pick(F("fixup-effort", "FIXUP_EFFORT", file?.FixupEffort), DefaultEffort),
+            RulesFile = Pick(flag("rules"), env("INDEXNODE_DESCRIBE_RULES"), file?.RulesFile),
+            FixupBacklog = int.TryParse(F("fixup-backlog", "FIXUP_BACKLOG", file?.FixupBacklog?.ToString()), out var bl) && bl > 0 ? bl : DefaultFixupBacklog,
+            AllowUnfixed = F("allow-unfixed", "ALLOW_UNFIXED", file?.AllowUnfixed is { } au ? (au ? "on" : "off") : null)?.ToLowerInvariant() is "on" or "true" or "1" or "yes" or "",
         };
     }
 
     /// <summary>One line without keys.</summary>
-    public string Describe() => $"writer={WriterModel} effort={WriterEffort} api={WriterApi} base-url={WriterBaseUrl ?? "(none)"} fallback={WriterFallbackBaseUrl ?? "(none)"}; fixup={(Fixup == true ? "on" : "off")} model={FixupModel} effort={FixupEffort} base-url={FixupBaseUrl ?? "(none)"}";
+    public string Describe() => $"writer={WriterModel} effort={WriterEffort} api={WriterApi} base-url={WriterBaseUrl ?? "(none)"} fallback={WriterFallbackBaseUrl ?? "(none)"}; fixup={(Fixup == true ? "on" : "off")} model={FixupModel} effort={FixupEffort} base-url={FixupBaseUrl ?? "(none)"}; rules={RulesFile ?? "(store)"} backlog={FixupBacklog} allow-unfixed={(AllowUnfixed == true ? "on" : "off")}";
 }
 
 /// <summary>
@@ -165,13 +175,23 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
         return args;
     }
 
+    /// <summary>0.13.170: how long fix-ups wait after a 429 that carries no Retry-After.</summary>
+    public static readonly TimeSpan DefaultHold = TimeSpan.FromMinutes(15);
+    /// <summary>0.13.170: set by the last fix-up call when the endpoint answered 429 (a usage limit): how long to hold fix-ups; else null.</summary>
+    public TimeSpan? LimitHold { get; private set; }
+    /// <summary>0.13.170: the source is a gather folder (<see cref="DescribeGather"/>): build faces/prompt.json from this run's roster before the faces call.</summary>
+    public bool GatheredSource { get; init; }
+    /// <summary>0.13.170: the rules file's hash, written to result.json ("rules").</summary>
+    public string? RulesHash { get; init; }
+
     /// <summary>The fix-up call: one chat-completions call through AiClient, tool record_fixes forced, to the fix-up base URL. (fixes, null) or (null, why it was skipped).</summary>
     public async Task<(JsonArray? Fixes, string? Skipped, JsonArray? Roster)> FixupCallAsync(string prompt, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(cfg.FixupBaseUrl)) return (null, "no fix-up base URL", null);
         var client = new AiClient(http, new AiConfig { BaseUrl = cfg.FixupBaseUrl, Key = cfg.FixupKey, Api = AiConfig.ApiChat, Effort = cfg.FixupEffort });
-        var sw = Stopwatch.StartNew(); string? err = null; JsonObject? ans = null;
+        var sw = Stopwatch.StartNew(); string? err = null; JsonObject? ans = null; LimitHold = null;
         try { ans = await client.JsonAsync(cfg.FixupModel!, JsonValue.Create(prompt), "fixup", ct); }
+        catch (AiRateLimitException e) when (!ct.IsCancellationRequested) { err = "usage limit: " + (e.Message.Length > 280 ? e.Message[..280] : e.Message); LimitHold = e.RetryAfter is { } ra && ra > TimeSpan.Zero ? ra : DefaultHold; }
         catch (Exception e) when (!ct.IsCancellationRequested) { err = e.Message.Length > 300 ? e.Message[..300] : e.Message; }
         var u = client.LastUsage ?? [];
         Log(new JsonObject
@@ -205,6 +225,7 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
         if (fromK < 0) throw new ArgumentException($"--from: one of {string.Join(", ", StepOrder)}");
         Directory.CreateDirectory(dir); drama = id; callsFile = Path.Combine(dir, "calls.jsonl");
         var res = new JsonObject { ["id"] = id, ["writer"] = cfg.WriterModel, ["promptSet"] = PromptSet };
+        if (RulesHash != null) res["rules"] = RulesHash;
         JsonObject Done(string state, string? why = null) { res["state"] = state; if (why != null) res["why"] = why; Save(Path.Combine(dir, "result.json"), res); return res; }
         // copy the export's text files, as the script does
         foreach (var f in Directory.GetFiles(src))
@@ -255,6 +276,11 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
         else
         {
             var (fixes, skipped, rfix) = await FixupCallAsync(Windowed.FixupPrompt(roster, rows, claims), ct);
+            if (fixes == null && LimitHold is { } hold)
+            {   // 0.13.170 usage limit (brief 4): not failed, not retried here; the writer's files stay on disk and the fix-up starts again from them (--from fixup)
+                res["fixup"] = "held"; res["fixedUp"] = false; res["holdSeconds"] = (int)Math.Ceiling(hold.TotalSeconds); res["retryAt"] = DateTime.UtcNow.Add(hold).ToString("yyyy-MM-ddTHH:mm:ssZ");
+                return Done("held", skipped);
+            }
             if (fixes == null)
             {   // not silent (owner 2026-12-08): the entry is marked not fixed up, with the model, the endpoint and why, and the command prints an ERROR line
                 res["fixup"] = "skipped: " + skipped; res["fixedUp"] = false;
@@ -288,6 +314,7 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
         }
         // faces [H, W[all], F] when the export has face frames
         var fp = Path.Combine(src, "faces", "prompt.json");
+        if (GatheredSource && (fromK <= 4 || !File.Exists(fp))) DescribeGather.FacesPrompt(src, new JsonObject { ["premise"] = premise?.DeepClone(), ["characters"] = roster.DeepClone() });
         if (File.Exists(fp) && fromK <= 4 || File.Exists(fp) && !File.Exists(Path.Combine(dir, "faces.json")))
         {
             var blocks = JsonNode.Parse(File.ReadAllText(fp)) as JsonArray ?? [];

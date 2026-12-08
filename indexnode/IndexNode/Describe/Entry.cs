@@ -463,4 +463,12 @@ public static class Entry
         await table.MergeAsync("upload", p.Upload, p.Row, ct); n++;
         return n;
     }
+
+    /// <summary>0.13.170: writes a v3 plan: the upload plan (blobs, upload row), then one merge of the drama row. The portraits are already under videos/&lt;upload&gt;/ (no copy). Returns the requests made.</summary>
+    public static async Task<int> WriteV3Async(IStore store, Paths paths, IMediaTable table, PlanV3 p, CancellationToken ct)
+    {
+        int n = await WriteAsync(store, paths, table, p.Upload, ct);
+        await table.MergeAsync("drama", p.DramaKey, p.DramaRow, ct); n++;
+        return n;
+    }
 }

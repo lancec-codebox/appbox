@@ -357,6 +357,17 @@ public static class Commands
             StepVersions.SetCode("cast", StepVersions.CastRepaired); StepVersions.SetCode("actors", StepVersions.ActorsLinked);
         }   // no probe: no handler, so the node never claims actors
         foreach (var st in Protocol.StepStages) handlers[st] = handlers["process"]; // a step job is a process job with one step
+        if (aiStages && (stages.Contains("describe") || a.Get("stages") is null))
+        {   // 0.13.170: the describe queue stage runs the windowed flow (DescribeStage); rules: the local file, else ONE store read here at start; none: the node does not start
+            var drc = DescribeRunConfig.Resolve(cfg.DescribeRun, AiConfig.Resolve(cfg.Ai, k => a.Get(k), Environment.GetEnvironmentVariable), k => a.Get(k), Environment.GetEnvironmentVariable);
+            DescribeRules drules;
+            try { drules = await DescribeStage.LoadRulesAsync(drc, store, paths, default); }
+            catch (Exception e) when (e is InvalidOperationException or InvalidDataException or System.Text.Json.JsonException or IOException) { Console.Error.WriteLine("indexnode: describe stage: " + e.Message); return 2; }
+            var dstage = new DescribeStage(http, drc, drules, Path.Combine(a.Get("work") ?? Path.GetTempPath(), "indexnode-describe"));
+            handlers["describe"] = dstage; DescribeStage.Current = dstage;
+            StepVersions.SetCode("describe", StepVersions.DescribeWindowed);
+            Log.Info($"describe stage: windowed flow; {drc.Describe()}; rules {drules.Hash} ({(drc.RulesFile != null ? "local file" : "store")})");
+        }
         GpuGate.Unload = () =>
         {   // 0.13.96: after each GPU step its GPU models are disposed (that frees the working memory the arenas hold) and loaded again at once, in the background
             var again = OrtOptions.UnloadCudaReloadable(); again.AddRange(Transcribe.UnloadCudaReloadable());

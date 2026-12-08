@@ -453,8 +453,10 @@ public sealed partial class NodeEngine
                         var sj = JobDescriptor.NewStep(stage, id); sj.Priority = entry.Priority;
                         ctx = NewContext(lane, w, stage, sj, store, [], token);
                         await handlers[stage].RunAsync(ctx);
-                        var lines = new List<QLine> { new() { T = "done", Stage = stage } };
-                        if (stage == "describe") lines.Add(QLine.Add(id, "translate", NewFollow("translate", id, entry.Priority), queue.NowUtc()));
+                        var dl = new QLine { T = "done", Stage = stage, StepVer = Array.IndexOf(StepVersions.Stages, stage) >= 0 ? StepVersions.Code(stage) : null };
+                        if (ctx.NextDue is { } dnd) { dl.State = "pending"; dl.Due = dnd; dl.StepVer = null; }   // 0.13.170: describe's fix-up held by a usage limit: pending again at the reset time (the writer's files are kept in the lane's work folder)
+                        var lines = new List<QLine> { dl };
+                        if (stage == "describe" && ctx.NextDue == null) lines.Add(QLine.Add(id, "translate", NewFollow("translate", id, entry.Priority), queue.NowUtc()));
                         await h.AppendAsync(lines, !WillContinue(id, stage, lines), CancellationToken.None);
                         await MarkDoneAsync(w, stage);
                         return (Outcome.Done, null, ClaimEnded(id), ctx);

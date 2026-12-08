@@ -129,12 +129,27 @@ public static class SiteCommands
     {
         var id = a.Get("upload") ?? throw new ArgumentException("describe run --upload <id> --out <folder> [--export <export folder> | --src <entries root>] [--from gate|windows|fixup|d|faces|critic] [--writer-model ..] [--fixup on|off] [--fixup-base-url ..]");
         var outDir = a.Get("out") ?? throw new ArgumentException("describe run needs --out <folder>");
-        var src = a.Get("export") ?? Path.Combine(a.Get("src") ?? Environment.GetEnvironmentVariable("INDEXNODE_DESCRIBE_SRC") ?? ".", id);
-        if (!Directory.Exists(src)) throw new ArgumentException("no export folder " + src);
         var cfg = NodeConfig.Load(); var ai = AiConfig.Resolve(cfg.Ai, k => a.Get(k), Environment.GetEnvironmentVariable);
         var rc = DescribeRunConfig.Resolve(cfg.DescribeRun, ai, k => a.Get(k), Environment.GetEnvironmentVariable);
         Console.WriteLine("describe run: " + rc.Describe());
-        var res = await new WindowedRun(Commands.NewHttp(), rc).RunAsync(id, src, outDir, a.Get("from") ?? "gate", CancellationToken.None);
+        string src; bool gathered = false; string? rulesHash = null;
+        if (a.Get("job") is { } job)
+        {   // 0.13.170: the stage's gather from the store (read only), into <out>/src, then the same flow
+            if (job != id) throw new ArgumentException("describe run: --job and --upload name different uploads");
+            if (string.IsNullOrEmpty(cfg.Sas)) throw new InvalidOperationException("no SAS: run 'indexnode config set-sas <url>' or set INDEXNODE_SAS_URL");
+            var raw = new OpCountingStore(new RestStore(Commands.NewHttp(), cfg.Sas), true);   // read only: a write throws
+            var paths = new Paths(a.Get("prefix") ?? "index/");
+            var rules = await DescribeStage.LoadRulesAsync(rc, raw, paths, CancellationToken.None); rulesHash = rules.Hash;
+            src = Path.Combine(outDir, "src");
+            if (a.Get("from") is null or "gate") { var g = await DescribeGather.RunAsync(raw, paths, id, src, rules, CancellationToken.None); Console.WriteLine($"describe run: gathered {src} (frames {(g.Frames ? "yes" : "no")}{(g.FramesNote is { } fn ? "; " + fn : "")}; rules {rules.Hash})"); }
+            gathered = true; outDir = Path.Combine(outDir, "run");
+        }
+        else
+        {
+            src = a.Get("export") ?? Path.Combine(a.Get("src") ?? Environment.GetEnvironmentVariable("INDEXNODE_DESCRIBE_SRC") ?? ".", id);
+            if (!Directory.Exists(src)) throw new ArgumentException("no export folder " + src);
+        }
+        var res = await new WindowedRun(Commands.NewHttp(), rc) { GatheredSource = gathered, RulesHash = rulesHash }.RunAsync(id, src, outDir, a.Get("from") ?? "gate", CancellationToken.None);
         Console.WriteLine(res.ToJsonString());
         return Windowed.PyStr(res["state"]) == "written" ? 0 : Windowed.PyStr(res["state"]) == "gated" ? 2 : 1;
     }

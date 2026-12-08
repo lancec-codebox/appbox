@@ -24,7 +24,7 @@ public static class StageDeps
     public static readonly IReadOnlyDictionary<string, string[]> Needs = new Dictionary<string, string[]>(StringComparer.Ordinal) { ["actors"] = ["group", "cast"] };   // 0.13.32: (stage or step, minimum version) below
     /// <summary>0.13.32: stage -> (stage or step of the same subject, the version it must have finished at). actors needs its group step (any version) and the process subject's cast step at v2 (the repaired cast state).</summary>
     public static readonly IReadOnlyDictionary<string, (string Dep, int Min)[]> VersionedNeeds = new Dictionary<string, (string, int)[]>(StringComparer.Ordinal) { ["actors"] = [("group", 1), ("cast", StepVersions.CastRepaired)] };
-    public static readonly string[] Derived = ["process", "actors", ActorsIndexJobs.Stage];
+    public static readonly string[] Derived = ["process", "actors", ActorsIndexJobs.Stage, "describe"];
 
     public static bool IsDerived(string stage) => Array.IndexOf(Derived, stage) >= 0;
 
@@ -98,6 +98,14 @@ public static class StageDeps
             if (s.Id == ActorsIndexJobs.Subject || !NeedsDone(s, "actors")) return null;
             if (s.Entries.TryGetValue("actors", out var ae0) && !(ae0.State == "done" && (ae0.Ver ?? 1) < ro.Required("actors") && ro.Code("actors") >= ro.Required("actors"))) return null;   // 0.13.32: an existing entry is the ordinary path, unless it finished before the repaired state (v1) and its cast is repaired now: it runs again, on the repaired units
             return Make("actors", s.Id, s.Entries.GetValueOrDefault("group")?.Priority ?? 0, "");
+        }
+        if (stage == "describe")
+        {   // 0.13.170: only a FINISHED describe below the version control requires (and this code can make) is ready again, in its repair mode; a new upload's describe is added when its process job ends, as before
+            if (s.Entries.GetValueOrDefault("describe") is not { State: "done" } de) return null;
+            int rq = ro.Required("describe");
+            if (rq <= 1 || (de.Ver ?? 1) >= rq || ro.Code("describe") < rq) return null;
+            if (AiWait(s, de, ro) != null || s.Entries.Values.Any(e => e.Hold == "ai")) return null;
+            return Make("describe", s.Id, de.Priority, "");
         }
         if (stage == ActorsIndexJobs.Stage && s.Id == ActorsIndexJobs.Subject)
         {
