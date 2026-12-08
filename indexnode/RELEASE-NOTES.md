@@ -1,3 +1,6 @@
+## 0.13.163
+- Fleet downloader list cleans itself in every mode, dry included: a stopped `dl-` row leaves fleet.json 10 minutes after it stopped (one log line per run), a dry-dispatched row becomes stopped after 2 minutes ("dry: nothing was started"), and a row whose GitHub run is not found within 10 minutes becomes stopped ("no GitHub run was found"). Fleet settings `dlRemoveMinutes`, `dlDryStopMinutes`, `dlNoRunMinutes`; T4 rows are never removed.
+
 ## 0.13.162
 - Fleet downloaders: the fleet passes `check_url` to every downloader run, from the new fleet setting `checkUrl` (default `https://ddindex-check-westus2.greenriver-79c5437e.westus2.azurecontainerapps.io`, https only; phone: Fleet settings, Check server URL). Before, runs fell back to the workflow default, the old sandbox address that no longer answers. `deploy/fleet-downloaders.yml` defaults to the same URL (copy it to ref12labs/webbox `.github/workflows/fleet-downloaders.yml`).
 

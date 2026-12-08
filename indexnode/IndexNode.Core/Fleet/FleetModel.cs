@@ -37,6 +37,12 @@ public sealed class FleetSettings
     /// <summary>0.13.162: the check server's public URL, passed to downloader runs as check_url (the workflow default is only a fallback).</summary>
     public string CheckUrl { get; set; } = DefaultCheckUrl;
     public const string DefaultCheckUrl = "https://ddindex-check-westus2.greenriver-79c5437e.westus2.azurecontainerapps.io";
+    /// <summary>0.13.163: minutes after its Since that a stopped dl- row leaves fleet.json.</summary>
+    public int DlRemoveMinutes { get; set; } = 10;
+    /// <summary>0.13.163: minutes after which a dry-dispatched dl- row becomes stopped ("dry: nothing was started").</summary>
+    public int DlDryStopMinutes { get; set; } = 2;
+    /// <summary>0.13.163: minutes a non-dry dl- row waits for its GitHub run to be found before it is stopped.</summary>
+    public int DlNoRunMinutes { get; set; } = 10;
     /// <summary>Dry mode: actions are logged and the intent kept, and no Azure or GitHub call is made. On until the owner turns it off.</summary>
     public bool Dry { get; set; } = true;
     public string? Subscription { get; set; }

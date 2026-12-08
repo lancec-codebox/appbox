@@ -240,12 +240,12 @@ public class FleetTests
     sealed class FakeGitHub(bool configured = true) : IFleetGitHub
     {
         public readonly List<string> Calls = new(); public readonly List<IReadOnlyDictionary<string, string>> Inputs = new();
-        public bool Forbid; public long NextId = 9000; public string Status = "in_progress"; public bool ReturnId = true;
+        public long? FindId = 4242; public bool Forbid; public long NextId = 9000; public string Status = "in_progress"; public bool ReturnId = true;
         public bool Configured => configured;
         void Call(string c) { if (Forbid) throw new InvalidOperationException("dry mode made an outside call: " + c); Calls.Add(c); }
         public Task<FleetDispatch> DispatchAsync(FleetWorkflow wf, IReadOnlyDictionary<string, string> inputs, CancellationToken ct)
         { Call("dispatch " + inputs["run"]); Inputs.Add(inputs); long id = NextId++; return Task.FromResult(new FleetDispatch(ReturnId ? id : null, "dispatched")); }
-        public Task<long?> FindRunAsync(FleetWorkflow wf, string runName, CancellationToken ct) { Call("find " + runName); return Task.FromResult<long?>(4242); }
+        public Task<long?> FindRunAsync(FleetWorkflow wf, string runName, CancellationToken ct) { Call("find " + runName); return Task.FromResult(FindId); }
         public Task<string> RunStatusAsync(string repo, long runId, CancellationToken ct) { Call("status " + runId); return Task.FromResult(Status); }
         public Task<string> CancelAsync(string repo, long runId, CancellationToken ct) { Call("cancel " + runId); return Task.FromResult("ok"); }
     }
@@ -373,5 +373,93 @@ public class FleetTests
         var none = new LimitState("n1", new NodeLimits(), "", null) { ListAllowance = 0 };
         Assert.False(none.TryAcquire("refresh"));
         Assert.True(new LimitState("n1", new NodeLimits(), "", null).TryAcquire("refresh"));   // no allowance set: unlimited, as before
+    }
+
+    // ---------------------------------------------------------------- 0.13.163: downloader rows tidy themselves
+
+    static readonly DateTimeOffset T0 = new(2026, 12, 7, 8, 0, 0, TimeSpan.Zero);
+
+    static async Task Seed(FakeStore s, FleetController f, params (string Name, FleetIntent It)[] rows)
+    {
+        var file = await f.ReadAsync(default);
+        foreach (var (n, it) in rows) file.Nodes[n] = it;
+        await s.PutAsync(f.FleetPath, file.ToBytes(), null, null, false, default);
+    }
+
+    static FleetIntent Row(string want, DateTimeOffset since, string? run = null, long? id = null, string? note = null) =>
+        new() { Want = want, Since = Protocol.Utc(since), Run = run, RunId = id, Note = note };
+
+    [Fact]
+    public async Task StoppedDownloaderRowsLeaveAfterTenMinutesEvenInDryModeWithOneLogLine()
+    {
+        var (store, gh, f) = await MakeDl(dry: true); gh.Forbid = true;
+        var now = T0; f.Now = () => now;
+        await Seed(store, f, ("dl-r1-1", Row("stopped", T0.AddMinutes(-9), "r1")), ("dl-r1-2", Row("stopped", T0.AddMinutes(-11), "r1")), ("dl-r1-3", Row("stopped", T0.AddMinutes(-30), "r1")),
+            ("t4-1", Row("stopped", T0.AddDays(-3))));
+        Assert.Equal(0, await f.TickAsync(default));
+        var left = (await f.ReadAsync(default)).Nodes.Keys.OrderBy(x => x).ToList();
+        Assert.Equal(["dl-r1-1", "t4-1"], left);   // 9 minutes stays, a T4 row is never removed
+        var lines = (await f.ReadLogAsync(1, 100, default)).Where(e => e.Result != null && e.Result.Contains("stopped rows removed")).ToList();
+        Assert.Single(lines); Assert.Equal("dl-r1: 2 stopped rows removed", lines[0].Result);
+        now = T0.AddMinutes(2); await f.TickAsync(default);
+        Assert.Equal(["t4-1"], (await f.ReadAsync(default)).Nodes.Keys.ToList());
+        Assert.Empty(gh.Calls);
+    }
+
+    [Fact]
+    public async Task RunningAndDrainingRowsAreNeverRemoved()
+    {
+        var (store, gh, f) = await MakeDl(dry: true);
+        f.Now = () => T0;
+        await Seed(store, f, ("dl-r2-1", Row("run", T0.AddDays(-2), "r2", 77)), ("dl-r2-2", Row("drain", T0.AddDays(-2), "r2", 77)), ("dl-r2-3", Row("run", T0.AddDays(-2), "r2", null, "something else")));
+        await f.TickAsync(default);
+        Assert.Equal(3, (await f.ReadAsync(default)).Nodes.Count);
+    }
+
+    [Fact]
+    public async Task ADryDispatchedRowBecomesStoppedAfterTwoMinutesThenLeaves()
+    {
+        var (_, gh, f) = await MakeDl(dry: true); gh.Forbid = true;
+        var now = T0; f.Now = () => now;
+        await f.StartDownloadersAsync(2, "test", default);
+        now = T0.AddMinutes(1).AddSeconds(59); await f.TickAsync(default);
+        Assert.All((await f.ReadAsync(default)).Nodes.Values, x => Assert.Equal("run", x.Want));
+        now = T0.AddMinutes(2); await f.TickAsync(default);
+        var rows = (await f.ReadAsync(default)).Nodes.Values.ToList();
+        Assert.Equal(2, rows.Count); Assert.All(rows, x => { Assert.Equal("stopped", x.Want); Assert.Equal("dry: nothing was started", x.Note); });
+        now = T0.AddMinutes(12); await f.TickAsync(default);
+        Assert.Empty((await f.ReadAsync(default)).Nodes);
+        Assert.Empty(gh.Calls);
+    }
+
+    [Fact]
+    public async Task ARowWhoseGitHubRunIsNeverFoundIsStoppedAfterTenMinutes()
+    {
+        var (_, gh, f) = await MakeDl(); gh.ReturnId = false; gh.FindId = null;
+        var now = T0; f.Now = () => now;
+        await f.StartDownloadersAsync(1, "test", default);
+        Assert.All((await f.ReadAsync(default)).Nodes.Values, x => Assert.Null(x.RunId));
+        foreach (var m in new[] { 3, 5, 7, 9 }) { now = T0.AddMinutes(m); await f.TickAsync(default); }
+        Assert.All((await f.ReadAsync(default)).Nodes.Values, x => Assert.Equal("run", x.Want));
+        now = T0.AddMinutes(11); await f.TickAsync(default);
+        var rows = (await f.ReadAsync(default)).Nodes.Values.ToList();
+        Assert.Single(rows); Assert.All(rows, x => { Assert.Equal("stopped", x.Want); Assert.Equal("no GitHub run was found", x.Note); });
+        now = T0.AddMinutes(22); await f.TickAsync(default);
+        Assert.Empty((await f.ReadAsync(default)).Nodes);
+    }
+
+    [Fact]
+    public async Task FleetJsonIsWrittenOnlyWhenATickChangedSomething()
+    {
+        var (store, _, f) = await MakeDl(dry: true);
+        f.Now = () => T0;
+        await Seed(store, f, ("dl-r3-1", Row("stopped", T0.AddMinutes(-5), "r3")), ("t4-1", Row("run", T0.AddHours(-1))));
+        int before = store.PutCount(f.FleetPath);
+        await f.TickAsync(default); await f.TickAsync(default);
+        Assert.Equal(before, store.PutCount(f.FleetPath));   // nothing changed: no write
+        f.Now = () => T0.AddMinutes(6); await f.TickAsync(default);
+        Assert.Equal(before + 1, store.PutCount(f.FleetPath));   // the row left: one write
+        await f.TickAsync(default);
+        Assert.Equal(before + 1, store.PutCount(f.FleetPath));
     }
 }

@@ -351,8 +351,6 @@ public sealed class FleetController(IStore store, Paths paths, IFleetQueue? queu
                 if (ok) for (int k = 1; k <= n; k++) { var it = SetIntent(f, $"dl-{run}-{k}", "run", by, s.Version); it.Run = run; it.RunId = id; it.Note = s.Dry ? "dry: no run was dispatched" : null; }
                 results.Add(new ActionResult("dl-" + run, ok, msg));
             }
-            // a stopped downloader row of a finished run is history: older than a day, it leaves the list
-            foreach (var (name, it) in f.Nodes.Where(kv => kv.Key.StartsWith("dl-", StringComparison.Ordinal) && kv.Value.Want == "stopped" && kv.Value.Since is { } ss && Now() - DateTimeOffset.Parse(ss, System.Globalization.CultureInfo.InvariantCulture) > TimeSpan.FromDays(1)).ToList()) f.Nodes.Remove(name);
             await WriteAsync(f, by, ct);
             return results;
         }
@@ -391,6 +389,32 @@ public sealed class FleetController(IStore store, Paths paths, IFleetQueue? queu
 
     // ---------------------------------------------------------------- the tick
 
+    static DateTimeOffset? SinceOf(FleetIntent it) => it.Since != null && DateTimeOffset.TryParse(it.Since, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var d) ? d : null;
+    public const string DryNote = "dry: no run was dispatched";
+
+    /// <summary>0.13.163: downloader rows tidy themselves in every mode (dry too). Pass 1 (before the GitHub step): a dry dispatch (no run id, the dry note) becomes stopped after DlDryStopMinutes; a stopped dl- row leaves after DlRemoveMinutes (one log line per run). Pass 2 (after it): a non-dry row whose GitHub run is still not found after DlNoRunMinutes becomes stopped. T4 rows are never touched. Returns the rows changed; the caller writes only when that is above 0.</summary>
+    async Task<int> DownloaderCleanupAsync(FleetFile f, bool afterGitHub, CancellationToken ct)
+    {
+        var s = f.Settings; var now = Now(); int changed = 0;
+        foreach (var (name, it) in f.Nodes.Where(kv => kv.Key.StartsWith("dl-", StringComparison.Ordinal)).ToList())
+        {
+            if (it.Want != "run" || it.RunId != null || SinceOf(it) is not { } since) continue;
+            if (it.Note == DryNote && !afterGitHub && now - since >= TimeSpan.FromMinutes(s.DlDryStopMinutes))
+            { it.Want = "stopped"; it.Since = Protocol.Utc(now); it.By = "fleet"; it.Note = "dry: nothing was started"; changed++; }
+            else if (afterGitHub && !s.Dry && it.Note != DryNote && it.Run != null && now - since >= TimeSpan.FromMinutes(s.DlNoRunMinutes))
+            { it.Want = "stopped"; it.Since = Protocol.Utc(now); it.By = "fleet"; it.Note = "no GitHub run was found"; changed++; }
+        }
+        if (afterGitHub) return changed;
+        var gone = f.Nodes.Where(kv => kv.Key.StartsWith("dl-", StringComparison.Ordinal) && kv.Value.Want == "stopped" && SinceOf(kv.Value) is { } sn && now - sn >= TimeSpan.FromMinutes(s.DlRemoveMinutes)).ToList();
+        foreach (var g in gone.GroupBy(kv => kv.Value.Run != null ? "dl-" + kv.Value.Run : kv.Key))
+        {
+            foreach (var kv in g) f.Nodes.Remove(kv.Key);
+            await LogAsync(new FleetLogEntry { By = "fleet", Node = g.Key, Action = "cleanup", Dry = s.Dry, Result = $"{g.Key}: {g.Count()} stopped rows removed" }, ct);
+            changed += g.Count();
+        }
+        return changed;
+    }
+
     /// <summary>Every 30 s on the check server: a draining T4 that has seen the drain and holds nothing has its queue emptied (it stops after the cooldown); one that is gone (offline) is turned off too.</summary>
     public async Task<int> TickAsync(CancellationToken ct)
     {
@@ -398,10 +422,12 @@ public sealed class FleetController(IStore store, Paths paths, IFleetQueue? queu
         try
         {
             var f = await ReadAsync(ct); var draining = f.Nodes.Where(kv => kv.Value.Want == "drain").ToList();
+            int cleaned = await DownloaderCleanupAsync(f, false, ct);
             bool dlWork = !f.Settings.Dry && github is { Configured: true } && f.Nodes.Values.Any(x => x.Run != null && x.Want is "run" or "drain") && Now() >= nextRunCheck;
-            if (draining.Count == 0 && !dlWork) return 0;
+            if (draining.Count == 0 && !dlWork) { if (cleaned > 0) await WriteAsync(f, "fleet", ct); return 0; }
             var recs = await RecordsAsync(ct); int done = 0;
             int dlChanged = dlWork ? await DownloaderTickAsync(f, recs, ct) : 0;
+            cleaned += await DownloaderCleanupAsync(f, true, ct);
             foreach (var (node, it) in draining)
             {
                 recs.TryGetValue(node, out var rec);
@@ -419,7 +445,7 @@ public sealed class FleetController(IStore store, Paths paths, IFleetQueue? queu
                 }
                 catch (FleetCallException e) { it.Note = "drain: " + e.Message; }
             }
-            if (done + dlChanged > 0) await WriteAsync(f, "fleet", ct);
+            if (done + dlChanged + cleaned > 0) await WriteAsync(f, "fleet", ct);
             return done;
         }
         finally { gate.Release(); }
