@@ -1,0 +1,58 @@
+using System.Text.Json.Nodes;
+using Xunit;
+
+namespace IndexNode.Tests;
+
+/// <summary>Ingest v3 (2026-12-08, describe-fixes item 6): the review's corrections applied first, then the v2 checks, then tags, period, faces, verdict and critic; refused unless every step finished.</summary>
+public class EntryV3Tests
+{
+    static string Folder(bool gatePass = true, string critic = "pass", bool review = true)
+    {
+        var d = Directory.CreateTempSubdirectory("entryv3").FullName;
+        void W(string rel, string json) { var f = Path.Combine(d, rel); Directory.CreateDirectory(Path.GetDirectoryName(f)!); File.WriteAllText(f, json); }
+        W("gate.json", gatePass ? """{"v":1,"pass":true,"reasons":[],"notes":["subs.en-ocr.txt: 99 % junk lines"],"durationSeconds":3600,"lastLineSeconds":3590}""" : """{"v":1,"pass":false,"reasons":["clip: 14 s, under 10 minutes"]}""");
+        W(Roster.CheckedFile, """{"v":1,"characters":[{"id":"c1","zh":"林夏","en":"Lin Xia","alt":[]},{"id":"c2","zh":"周川","en":"Zhou Chuan","alt":[]}]}""");
+        W("faces/checked.json", """{"v":1,"faces":[{"face":0,"c":"c1","sure":"high","seen":200},{"face":1,"c":"c2","sure":"high","seen":120},{"face":2,"c":"?","sure":"low","seen":9}]}""");
+        W("story/checked.json", """{"v":1,"claims":[{"claim":"Lin Xia is reborn on her wedding day.","times":["0:00:10"]}]}""");
+        W("summary/checked.json", """{"v":1,"title":{"en":"Old Title","zh":"旧"},"officialName":null,"description":{"en":"Lin Xia wakes up on her wedding day."},"plotOutline":{"en":"Lin Xia is reborn."}}""");
+        W("cast/checked.json", """{"v":1,"cast":[{"c":"c1","role":"female lead","villain":false,"who":"a bride","faces":[0]},{"c":"c2","role":"male lead","villain":false,"who":"the groom","faces":[1]}]}""");
+        W("tags/reply.txt", """{"period":{"period":"modern","era":null,"why":"phones"},"tropes":[{"id":"rebirth","weight":"central","times":["0:00:10"],"why":"Lin Xia is reborn on her wedding day"},{"id":"romance","weight":"present","times":["0:30:00"],"why":"no"}],"other":[{"en":"Wedding redo","zh":"重来婚礼","times":["0:00:10"]}]}""");
+        if (review) W("review/corrections.json", """{"corrections":[{"what":"title","field":"title.en","was":"Old Title","now":"Reborn on My Wedding Day"}],"after":{"summary":{"title":{"en":"Reborn on My Wedding Day","zh":"重生婚礼"}}}}""");
+        W("critic/decision.json", $$"""{"v":1,"decision":"{{critic}}","high":{{(critic == "pass" ? 0 : 1)}},"medium":0,"steps":[{{(critic == "pass" ? "" : "\"story\"")}}]}""");
+        return d;
+    }
+
+    static string Work() => Path.Combine(Directory.CreateTempSubdirectory("entryv3work").FullName, "w");
+
+    [Fact]
+    public void The_review_correction_is_applied_and_the_v3_properties_are_written()
+    {
+        var d = Folder(); var before = File.ReadAllText(Path.Combine(d, "summary", "checked.json"));
+        var (p, bad) = Entry.FromStepsV3(d, "up1", "2026-12-08T00:00:00Z", Work());
+        Assert.Empty(bad); Assert.NotNull(p);
+        var row = p!.Upload.Row;
+        Assert.Equal("Reborn on My Wedding Day", (string)row["entryTitle"]!);
+        Assert.Equal(3, (int)row["entryVersion"]!);
+        var tags = JsonNode.Parse((string)row["entryTags"]!)!.AsArray();
+        Assert.Single(tags);   // "romance" has a why of one word: dropped
+        Assert.Equal(("rebirth", "central"), ((string)tags[0]!["tag"]!, (string)tags[0]!["level"]!));
+        Assert.Equal("Wedding redo", (string)JsonNode.Parse((string)row["entryTagsOther"]!)![0]!["en"]!);
+        Assert.Equal("modern", (string)JsonNode.Parse((string)row["entryPeriod"]!)!["period"]!);
+        Assert.Equal(2, JsonNode.Parse((string)row["entryFaces"]!)!.AsArray().Count);   // the "?" face is left out
+        Assert.Equal("pass", (string)JsonNode.Parse((string)row["entryCritic"]!)!["decision"]!);
+        Assert.Equal("up1", (string)p.DramaRow["describedUpload"]!);
+        Assert.Equal(["cast/portrait_0.jpg", "cast/portrait_1.jpg"], p.Portraits);
+        Assert.Equal(before, File.ReadAllText(Path.Combine(d, "summary", "checked.json")));   // the entry folder is never changed
+    }
+
+    [Theory]
+    [InlineData(false, "pass", true, "gated: clip")]
+    [InlineData(true, "escalate", true, "critic: escalate")]
+    [InlineData(true, "pass", false, "review/corrections.json is missing")]
+    public void A_drama_that_did_not_finish_every_step_is_refused(bool gatePass, string critic, bool review, string reason)
+    {
+        var (p, bad) = Entry.FromStepsV3(Folder(gatePass, critic, review), "up1", "2026-12-08T00:00:00Z", Work());
+        Assert.Null(p);
+        Assert.Contains(bad, b => b.StartsWith(reason));
+    }
+}

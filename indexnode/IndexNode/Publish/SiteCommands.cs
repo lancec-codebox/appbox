@@ -318,9 +318,26 @@ public static class SiteCommands
         return 0;
     }
 
+    /// <summary>ingest v3 (2026-12-08): the review's corrections applied, tags, period, faces, verdict, critic; the drama row. Dry run only in this build: no write path, no store access.</summary>
+    static int IngestV3(Args a, string id, string exportDir)
+    {
+        if (a.Has("write")) { Console.WriteLine("describe ingest --v3: --write is not available yet (dry run only until the owner says so)"); return 2; }
+        var work = Path.Combine(Path.GetTempPath(), "indexnode-ingest-v3", id);
+        var (p3, why3) = Entry.FromStepsV3(exportDir, id, Protocol.NowUtc(), work, a.Get("drama"));
+        if (p3 == null) { Console.WriteLine($"describe ingest: {id}: not written (v3):"); foreach (var w in why3) Console.WriteLine("  - " + w); return 1; }
+        Console.WriteLine($"describe ingest: {id}: v3 dry run: the upload row gets {p3.Upload.Row.Count} entry properties:");
+        foreach (var (k, v) in p3.Upload.Row) { var t = v?.ToString() ?? ""; Console.WriteLine($"  {k,-17} {(t.Length > 110 ? t[..110] + $"... ({t.Length} characters)" : t)}"); }
+        foreach (var (name, bytes) in p3.Upload.Blobs) Console.WriteLine($"  blob videos/{id}/{name} ({bytes.Length:N0} bytes)");
+        Console.WriteLine($"  drama row {p3.DramaKey}: {p3.DramaRow.ToJsonString()}");
+        Console.WriteLine($"  portraits (already in videos/{id}/): {string.Join(", ", p3.Portraits)}");
+        foreach (var n in p3.Upload.Notes) Console.WriteLine("  note: " + n);
+        Console.WriteLine("dry run: nothing written"); return 0;
+    }
+
     static async Task<int> EntryAsync(Args a)
     {
         var sub = a.Positional[0]; var id = a.Get("job") ?? throw new ArgumentException($"describe {sub} --job <upload id> ...");
+        if (sub == "ingest" && a.Has("v3") && a.Get("export") is { } v3dir) return IngestV3(a, id, v3dir);
         var cfg = NodeConfig.Load(); var ct = CancellationToken.None;
         if (string.IsNullOrEmpty(cfg.Sas)) throw new InvalidOperationException("no SAS: run 'indexnode config set-sas <url>' or set INDEXNODE_SAS_URL");
         var ehttp = Commands.NewHttp(); var raw = new RestStore(ehttp, cfg.Sas); var paths = new Paths(a.Get("prefix") ?? "index/");

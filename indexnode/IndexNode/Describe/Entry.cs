@@ -354,6 +354,81 @@ public static class Entry
         return (new Plan(upload, row, blobs, notes), bad);
     }
 
+    /// <summary>The upload row properties ingest v3 adds to v2's (designs/describe-store-and-stage.md in drama-index).</summary>
+    public static readonly string[] UploadFieldsV3 = ["entryTags", "entryTagsOther", "entryPeriod", "entryFaces", "entryVerdict", "entryCritic"];
+
+    /// <summary>Ingest v3 (2026-12-08, describe-fixes item 6): the drama row to merge (partition <c>drama</c>, RowKey = the drama's first upload) and the portraits to copy, beside the upload plan.</summary>
+    public sealed record PlanV3(Plan Upload, string DramaKey, JsonObject DramaRow, List<string> Portraits);
+
+    /// <summary>
+    /// Ingest v3 from an entry folder: <c>review/corrections.json</c> "after" is applied first (title, description, plot, cast, face pairings, period, tags), then the v2 entry is built
+    /// (<see cref="FromSteps"/>, same checks), then the v3 properties: <c>entryTags</c> [{tag, level central|minor, why}], <c>entryTagsOther</c> [{en, zh}], <c>entryPeriod</c>,
+    /// <c>entryFaces</c> [{face, c, confidence}], <c>entryVerdict</c> (frames, height, Chinese text, from the gate and the faces step), <c>entryCritic</c> (the critic's decision), entryVersion 3.
+    /// Refused unless every step finished: a drama the gate stopped, a critic marked for escalation or with no answer, or a missing step output is not ingested.
+    /// The folder is never changed: the corrections are applied to a copy in <paramref name="work"/>.
+    /// </summary>
+    public static (PlanV3? Plan, List<string> Bad) FromStepsV3(string dir, string upload, string nowUtc, string work, string? dramaKey = null)
+    {
+        var bad = new List<string>();
+        JsonObject? Opt(string rel) { var f = Path.Combine(dir, rel); try { return File.Exists(f) ? JsonNode.Parse(File.ReadAllText(f)) as JsonObject : null; } catch (JsonException) { bad.Add($"{rel} is not JSON"); return null; } }
+        var gate = Opt("gate.json");
+        if (gate == null) bad.Add("gate.json is missing (run describe gate)");
+        else if ((bool?)gate["pass"] != true) bad.Add("gated: " + string.Join("; ", ((JsonArray?)gate["reasons"] ?? []).Select(x => (string?)x)));
+        var critic = Opt(Path.Combine("critic", "decision.json"));
+        if (critic == null) bad.Add("critic/decision.json is missing (run the critic step)");
+        else if ((string?)critic["decision"] != "pass") bad.Add($"critic: {(string?)critic["decision"]} ({critic["high"]} high; steps {string.Join(", ", ((JsonArray?)critic["steps"] ?? []).Select(x => (string?)x))})");
+        var review = Opt(Path.Combine("review", "corrections.json"));
+        if (review == null) bad.Add("review/corrections.json is missing (run the review step)");
+        var tagsAns = Opt(Path.Combine("tags", "reply.txt"));
+        if (bad.Count > 0) return (null, bad);
+        // the copy with the corrections applied: the v2 checks then read the corrected outputs
+        if (Directory.Exists(work)) Directory.Delete(work, true);
+        Directory.CreateDirectory(work);
+        foreach (var rel in new[] { Roster.CheckedFile, Path.Combine("faces", "checked.json"), Path.Combine(Story.Folder, "checked.json"), Path.Combine(Summary.Folder, "checked.json"), Path.Combine(Cast.Folder, "checked.json") })
+        {
+            var f = Path.Combine(dir, rel); if (!File.Exists(f)) continue;
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(work, rel))!); File.Copy(f, Path.Combine(work, rel));
+        }
+        var after = review!["after"] as JsonObject ?? new JsonObject();
+        void Put(string rel, JsonNode node) { var f = Path.Combine(work, rel); Directory.CreateDirectory(Path.GetDirectoryName(f)!); File.WriteAllText(f, node.ToJsonString(Pretty)); }
+        if (after["summary"] is JsonObject su)
+        {
+            var old = File.Exists(Path.Combine(work, Summary.Folder, "checked.json")) ? JsonNode.Parse(File.ReadAllText(Path.Combine(work, Summary.Folder, "checked.json"))) as JsonObject : null;
+            var merged = old ?? new JsonObject(); foreach (var (k, v) in su) merged[k] = v?.DeepClone();
+            Put(Path.Combine(Summary.Folder, "checked.json"), merged);
+        }
+        if (after["cast"] is JsonNode ca) Put(Path.Combine(Cast.Folder, "checked.json"), ca is JsonArray arr ? new JsonObject { ["v"] = 1, ["cast"] = arr.DeepClone() } : ca.DeepClone());
+        if (after["faces"] is JsonNode fa) Put(Path.Combine("faces", "checked.json"), fa is JsonArray far ? new JsonObject { ["v"] = 1, ["faces"] = far.DeepClone() } : fa.DeepClone());
+        var (p2, bad2) = FromSteps(work, upload, nowUtc);
+        if (p2 == null) return (null, bad2);
+        // tags: the review's after.tags, else the tags step's answer; only ids with a why
+        var tg = after["tags"] as JsonObject ?? tagsAns;
+        if (tg == null) return (null, ["tags: no answer (tags/reply.txt) and no review tags"]);
+        var tags = new JsonArray();
+        foreach (var t in ((JsonArray?)tg["tropes"] ?? []).OfType<JsonObject>())
+        {
+            var why = (string?)t["why"]; if ((string?)t["id"] is not { Length: > 0 } id || string.IsNullOrWhiteSpace(why) || why.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length < 4) continue;
+            tags.Add(new JsonObject { ["tag"] = id, ["level"] = (string?)t["weight"] == "central" ? "central" : "minor", ["why"] = why });
+        }
+        var other = new JsonArray(((JsonArray?)tg["other"] ?? []).OfType<JsonObject>().Where(o => !string.IsNullOrWhiteSpace((string?)o["en"])).Select(o => (JsonNode)new JsonObject { ["en"] = (string?)o["en"], ["zh"] = (string?)o["zh"] ?? "" }).ToArray());
+        var period = tg["period"] as JsonObject ?? after["period"] as JsonObject;
+        var faces = JsonNode.Parse(File.ReadAllText(Path.Combine(work, "faces", "checked.json")))?["faces"] as JsonArray ?? [];
+        var entryFaces = new JsonArray(faces.OfType<JsonObject>().Where(f => (string?)f["c"] is { Length: > 0 } c && c != "?").Select(f => (JsonNode)new JsonObject { ["face"] = (int?)f["face"], ["c"] = (string?)f["c"], ["confidence"] = (string?)f["sure"] }).ToArray());
+        var verdict = new JsonObject { ["lastLineSeconds"] = gate!["lastLineSeconds"]?.DeepClone(), ["durationSeconds"] = gate["durationSeconds"]?.DeepClone(), ["notes"] = gate["notes"]?.DeepClone(),
+            ["facesSeen"] = faces.OfType<JsonObject>().Sum(f => (int?)f["seen"] ?? 0), ["facesNamed"] = entryFaces.Count };
+        var o = new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+        var row = p2.Row;
+        row["entryTags"] = tags.ToJsonString(o); row["entryTagsOther"] = other.ToJsonString(o); row["entryPeriod"] = period?.ToJsonString(o) ?? "";
+        row["entryFaces"] = entryFaces.ToJsonString(o); row["entryVerdict"] = verdict.ToJsonString(o);
+        row["entryCritic"] = new JsonObject { ["decision"] = (string?)critic!["decision"], ["high"] = critic["high"]?.DeepClone(), ["medium"] = critic["medium"]?.DeepClone() }.ToJsonString(o);
+        row["entryVersion"] = 3; row["entrySource"] = (string?)row["entrySource"] + ", review, tags, critic";
+        p2.Notes.Add($"v3: {tags.Count} tag(s) ({tags.Count(t => (string?)t!["level"] == "central")} central), {other.Count} other, period {(string?)period?["period"] ?? "none"}, {entryFaces.Count} named face(s); {((JsonArray?)review["corrections"] ?? []).Count} review correction(s) applied");
+        var portraits = JsonNode.Parse((string)row["entryCast"]!)!.AsArray().OfType<JsonObject>().SelectMany(c => ((JsonArray?)c["faces"] ?? []).Select(x => (int?)x)).OfType<int>().Distinct().Select(f => $"cast/portrait_{f}.jpg").ToList();
+        var key = dramaKey ?? upload;
+        var drama = new JsonObject { ["describedUpload"] = upload, ["exemplar"] = upload, ["describedAt"] = nowUtc };
+        return (new PlanV3(p2, key, drama, portraits), []);
+    }
+
     /// <summary>
     /// The face of each cast member from its speaking times (<see cref="SpeakerFaces.Assign"/>): a cast member with no cluster from the answer gets the matched one, with the evidence as <c>face</c>
     /// {confidence, lines, share, base, second} and its portrait (the cast step's own pick, by code: the best unmasked face of the cluster) as <c>portrait</c>. Returns one line per cast member.
