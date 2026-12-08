@@ -77,7 +77,10 @@ public sealed class SearchData
     public static int ScanRerank { get; private set; } = 10000;
     public static void Configure(string? mode, int? rerank) { if (mode != null && Environment.GetEnvironmentVariable("INDEXNODE_SCAN_MODE") == null) ScanFast = !string.Equals(mode, "exact", StringComparison.OrdinalIgnoreCase); if (rerank is > 0) ScanRerank = rerank.Value; }
 
-    public int[] Scan(float[] q, int topC, int threads, int excludeUpload, bool fast, int rerank) => fast ? ScanFastImpl(q, topC, threads, excludeUpload, rerank) : ScanExact(q, topC, threads, excludeUpload);
+    public int[] Scan(float[] q, int topC, int threads, int excludeUpload, bool fast, int rerank, bool[]? drop = null) => fast ? ScanBatch([q], topC, threads, excludeUpload, rerank, drop)[0] : ScanExact(q, topC, threads, excludeUpload, drop);
+
+    /// <summary>0.13.164: the mask of uploads (by index) a scan passes over, so their rows take no place in it; null when <paramref name="skip"/> is null or skips none.</summary>
+    public bool[]? DropMask(Func<string, bool>? skip) { if (skip == null) return null; var m = new bool[Uploads.Count]; bool any = false; for (int i = 0; i < m.Length; i++) any |= m[i] = skip(Uploads[i].Id); return any ? m : null; }
 
     public int[] ScanFastImpl(float[] q, int topC, int threads, int excludeUpload, int rerank) => ScanBatch([q], topC, threads, excludeUpload, rerank)[0];
 
@@ -90,14 +93,15 @@ public sealed class SearchData
 
     const int Block = 2048;   // codes per block (128 KB: stays in L2 while every query of the batch scores it)
 
-    public unsafe int[][] ScanBatch(IReadOnlyList<float[]> qs, int topC, int threads, int excludeUpload, int rerank)
+    public unsafe int[][] ScanBatch(IReadOnlyList<float[]> qs, int topC, int threads, int excludeUpload, int rerank, bool[]? drop = null)
     {
         int n = Count, Q = qs.Count; topC = Math.Min(topC, n); var result = new int[Q][];
         if (topC <= 0 || Q == 0) { for (int i = 0; i < Q; i++) result[i] = []; return result; }
-        int skip = 0; if (excludeUpload >= 0) for (int i = 0; i < n; i++) if (RefUpload[i] == excludeUpload) skip++;   // the excluded upload's own rows never count towards the R kept
+        bool Out(int row) => RefUpload[row] == excludeUpload || drop != null && drop[RefUpload[row]];
+        int skip = 0; if (excludeUpload >= 0 || drop != null) for (int i = 0; i < n; i++) if (Out(i)) skip++;   // 0.13.164: dropped uploads' rows, like the excluded one's, never count towards the R kept   // the excluded upload's own rows never count towards the R kept
         int R = (int)Math.Min(n - skip, Math.Max((long)rerank, 20L * topC)) + skip; if (R > n) R = n;
         var cand = new int[Q][];
-        if (R >= n) { var all = Enumerable.Range(0, n).ToArray(); for (int i = 0; i < Q; i++) cand[i] = all; }
+        if (R >= n) { var all = Enumerable.Range(0, n).Where(i => drop == null || !drop[RefUpload[i]]).ToArray(); for (int i = 0; i < Q; i++) cand[i] = all; }
         else
         {
             var qw = new ulong[Q * 8]; var qc = new byte[CodeBytes]; var zero = new float[CentersFile.Dim];
@@ -123,7 +127,7 @@ public sealed class SearchData
                             {
                                 int d = BitOperations.PopCount(c[0] ^ q0) + BitOperations.PopCount(c[1] ^ q1) + BitOperations.PopCount(c[2] ^ q2) + BitOperations.PopCount(c[3] ^ q3)
                                       + BitOperations.PopCount(c[4] ^ q4) + BitOperations.PopCount(c[5] ^ q5) + BitOperations.PopCount(c[6] ^ q6) + BitOperations.PopCount(c[7] ^ q7);
-                                if (d <= t) { dd[k0] = (ushort)d; ii[k0++] = rowBase + k; }
+                                if (d <= t && (drop == null || !drop[RefUpload[rowBase + k]])) { dd[k0] = (ushort)d; ii[k0++] = rowBase + k; }
                             }
                             cn[i] = k0;
                             if (k0 > 3 * R)   // tighten: the distance at which R candidates are reached, keep those at or below it (ties stay: the final order is (distance, row))
@@ -141,7 +145,7 @@ public sealed class SearchData
             for (int i = 0; i < Q; i++)
             {
                 int qi = i; var rows = new List<(int D, int I)>();
-                foreach (var l in local) { var (d, ix, cnn) = l[qi]; for (int k = 0; k < cnn; k++) if (excludeUpload < 0 || RefUpload[ix[k]] != excludeUpload) rows.Add((d[k], ix[k])); }
+                foreach (var l in local) { var (d, ix, cnn) = l[qi]; for (int k = 0; k < cnn; k++) if (!Out(ix[k])) rows.Add((d[k], ix[k])); }
                 cand[i] = rows.OrderBy(x => x.D).ThenBy(x => x.I).Take(R - skip).Select(x => x.I).ToArray();
             }
         }
@@ -162,7 +166,7 @@ public sealed class SearchData
     }
 
     /// <summary>The 0.13.6 scan, kept as scan.mode exact: every code scored with the LUT, the top C kept in a heap.</summary>
-    public int[] ScanExact(float[] q, int topC, int threads, int excludeUpload = -1)
+    public int[] ScanExact(float[] q, int topC, int threads, int excludeUpload = -1, bool[]? drop = null)
     {
         var lut = Lut(q); int n = Count; topC = Math.Min(topC, n);
         if (topC <= 0) return [];
@@ -173,7 +177,7 @@ public sealed class SearchData
             var heap = new PriorityQueue<int, float>();   // min-heap on score: the worst kept row is on top
             for (int i = lo; i < hi; i++)
             {
-                if (RefUpload[i] == excludeUpload) continue;   // --exclude-self: the queried upload's own centers
+                if (RefUpload[i] == excludeUpload || drop != null && drop[RefUpload[i]]) continue;   // --exclude-self: the queried upload's own centers (0.13.164: and the dropped uploads')
                 float s = ScoreCode(lut, Bits.AsSpan(i * CodeBytes, CodeBytes));
                 if (heap.Count < topC) heap.Enqueue(i, s);
                 else if (heap.TryPeek(out _, out var worst) && s > worst) { heap.Dequeue(); heap.Enqueue(i, s); }
@@ -470,14 +474,15 @@ public static class CenterSearch
     /// (then by how many of the best centers are theirs) and only the first this-many are opened and scored exactly. Before, every one of them was opened: 172 to 182 frames files for one screenshot,
     /// each a whole GET when it is not on local disk. 0: all of them. MEASURED 2026-11-25 on the two real phone screenshots we have: the right upload was found first with everything opened, but it stood
     /// 12th of 199 and 195th of 200 in this ranking, so a small number loses real matches. It is a parameter for experiments, off by default; the bit scan of the centers is not a ranking to cut by.</param>
-    public static async Task<(List<Hit> Hits, QueryTimings Timings)> QueryAsync(IStore raw, Paths paths, SearchData idx, float[] query, int topCenters, int top, int threads, CancellationToken ct, int maxUploads = 0, bool ranged = false)
+    public static async Task<(List<Hit> Hits, QueryTimings Timings)> QueryAsync(IStore raw, Paths paths, SearchData idx, float[] query, int topCenters, int top, int threads, CancellationToken ct, int maxUploads = 0, bool ranged = false, Func<string, bool>? skip = null)
     {
         var q = (float[])query.Clone(); Vec.Normalize(q);
         var sw = Stopwatch.StartNew();
-        var rows = idx.Scan(MinusMean(q, idx.Mean), topCenters, threads);
+        var rows = idx.Scan(MinusMean(q, idx.Mean), topCenters, threads, -1, SearchData.ScanFast, SearchData.ScanRerank, idx.DropMask(skip));   // 0.13.164: a removed upload's centers are passed over in the scan: no place in it
         double scanMs = sw.Elapsed.TotalMilliseconds; sw.Restart();
         // the scan returns the centers best first: an upload stands where its best center stands
-        var ranked = rows.Select((r, i) => (Row: r, Rank: i)).GroupBy(x => idx.RefUpload[x.Row]).Select(g => (Key: g.Key, Best: g.Min(x => x.Rank), Rows: g.Select(x => x.Row).ToList()))
+        // 0.13.164: an upload the owner marked AI (skip) leaves here, before the cut: it uses up no result place and no file is opened for it
+        var ranked = rows.Select((r, i) => (Row: r, Rank: i)).Where(x => skip == null || !skip(idx.Uploads[idx.RefUpload[x.Row]].Id)).GroupBy(x => idx.RefUpload[x.Row]).Select(g => (Key: g.Key, Best: g.Min(x => x.Rank), Rows: g.Select(x => x.Row).ToList()))
             .OrderBy(g => g.Best).ThenByDescending(g => g.Rows.Count).ThenBy(g => g.Key).ToList();
         int candidates = ranked.Count;
         var vote = new Dictionary<int, (int Pos, int Centers)>(); for (int i = 0; i < ranked.Count; i++) vote[ranked[i].Key] = (i + 1, ranked[i].Rows.Count);

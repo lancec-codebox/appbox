@@ -273,9 +273,9 @@ public sealed unsafe class FrameCodesView
     }
 
     /// <summary>The <paramref name="k"/> frames nearest the query code (popcount distance), best first (ties: upload order, then row). Each of <paramref name="threads"/> parts keeps its candidates under a threshold that tightens as it goes.</summary>
-    public List<Near> Nearest(ulong[] q, int k, int threads)
+    public List<Near> Nearest(ulong[] q, int k, int threads, Func<string, bool>? skip = null)
     {
-        threads = Math.Max(1, threads); var live = Enumerable.Range(0, Uploads.Length).Where(i => Uploads[i] != null).ToArray();
+        threads = Math.Max(1, threads); var live = Enumerable.Range(0, Uploads.Length).Where(i => Uploads[i] != null && (skip == null || !skip(Index.Uploads[i].Id))).ToArray();   // 0.13.164: a removed upload's frames are not scanned: no shortlist place
         if (k <= 0 || live.Length == 0) return [];
         var parts = new List<Near>[threads];
         Parallel.For(0, threads, new ParallelOptions { MaxDegreeOfParallelism = threads }, p =>
@@ -579,14 +579,14 @@ public sealed class FrameCodesCache(string root)
 /// <summary>0.13.69: the screenshot query on frame codes: scan every frame's code, the best <paramref name="k"/> read exactly (merged ranges of the frames files), cosine.</summary>
 public static class FrameCodeSearch
 {
-    public static async Task<(List<Hit> Hits, QueryTimings Timings)> QueryAsync(IStore raw, Paths paths, FrameCodesView view, float[] query, int k, int top, int threads, CancellationToken ct, bool ranged = true, int scanThreads = 1)
+    public static async Task<(List<Hit> Hits, QueryTimings Timings)> QueryAsync(IStore raw, Paths paths, FrameCodesView view, float[] query, int k, int top, int threads, CancellationToken ct, bool ranged = true, int scanThreads = 1, Func<string, bool>? skip = null)
     {
         var idx = view.Index; var q = (float[])query.Clone(); Vec.Normalize(q);
         var sw = Stopwatch.StartNew();
-        var near = view.Nearest(FrameCodes.Code(q, idx.Mean), k, scanThreads);
+        var near = view.Nearest(FrameCodes.Code(q, idx.Mean), k, scanThreads, skip);
         double scanMs = sw.Elapsed.TotalMilliseconds; sw.Restart();
         // an upload stands where its nearest frame stands
-        var byUpload = near.GroupBy(h => h.Upload).Select((g, i) => (Upload: g.Key, Rows: g.Select(h => h.Row).ToList(), Rank: i + 1)).ToList();
+        var byUpload = near.Where(h => skip == null || !skip(idx.Uploads[h.Upload].Id)).GroupBy(h => h.Upload)   /* 0.13.164: an upload marked AI leaves before the cut */.Select((g, i) => (Upload: g.Key, Rows: g.Select(h => h.Row).ToList(), Rank: i + 1)).ToList();
         long bytes = 0; int requests = 0; var scored = new List<Hit>[byUpload.Count];
         await Parallel.ForEachAsync(Enumerable.Range(0, byUpload.Count), new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Math.Min(32, threads * 4)), CancellationToken = ct }, async (g, t) =>
         {

@@ -11,7 +11,7 @@ namespace IndexNode;
 /// <summary>
 /// 0.13.159 (owner 2026-12-06: the Cloudflare search copy in R2 is kept current by pulling only what is new, on demand, through the check server; no storage SAS at Cloudflare). Three GET routes of
 /// `indexnode serve`, all behind the SERVE token only (never the search token), all read-only:
-///   GET /v1/export/search/state                          the loaded version: version, meanVersion, logs [{seg,length}], live [{id,seg,offsets,frames,sha,etag,file}], catalog [{id,drama,title,channel,...}] (gzip when accepted)
+///   GET /v1/export/search/state                          the loaded version: version, meanVersion, logs [{seg,length}], live [{id,seg,offsets,frames,sha,etag,file}], catalog [{id,drama,title,channel,...}], removed [ids] (0.13.164: excluded from search, sorted) (gzip when accepted)
 ///   GET /v1/export/search/codes?seg=N&amp;from=OFF&amp;max=B    raw bytes of codes log segment N from OFF, whole parts only, at most B (default 32 MiB, cap 64 MiB), never past the version's length;
 ///                                                        X-Log-Length (the version's length of the segment), X-Next-Offset; 400 when OFF is not a part start. Served from the local copy of the log.
 ///   GET /v1/export/search/vectors/{id}                   the upload's frames file, exactly as stored, through the frames reader / cache; one Range (206); 404 for an id not in the version
@@ -20,6 +20,8 @@ namespace IndexNode;
 public sealed class SearchExport(Func<CancellationToken, Task<SearchData?>> loaded, FrameCodesCache codes, IStore store, Paths paths)
 {
     public const int DefaultMax = 32 << 20, CapMax = 64 << 20;
+    /// <summary>0.13.164: the uploads excluded from search: the state's "removed" (ids, sorted). Null: none.</summary>
+    public SearchExclusions? Excluded { get; init; }
     long requests, bytes;
     public JsonObject Counters() => new() { ["requests"] = Interlocked.Read(ref requests), ["bytes"] = Interlocked.Read(ref bytes) };
 
@@ -90,6 +92,7 @@ public sealed class SearchExport(Func<CancellationToken, Task<SearchData?>> load
             ["version"] = idx.Version, ["meanVersion"] = idx.MeanVersion, ["builtAt"] = idx.BuiltAt?.ToString("o", CultureInfo.InvariantCulture), ["codesMissing"] = idx.CodesMissing,
             ["logs"] = new JsonArray(sg.OrderBy(k => k.Key).Select(k => (JsonNode?)new JsonObject { ["seg"] = k.Key, ["length"] = k.Value.Length, ["parts"] = k.Value.Starts.Length }).ToArray()),
             ["live"] = live, ["catalog"] = cat,
+            ["removed"] = new JsonArray((Excluded?.All() ?? []).Select(x => (JsonNode?)JsonValue.Create(x)).ToArray()),   // 0.13.164: the contract with the Cloudflare copy: ids only, sorted
         };
     }
 

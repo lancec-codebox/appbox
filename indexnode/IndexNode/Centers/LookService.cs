@@ -31,6 +31,8 @@ public sealed class LookServer(IStore store, Paths paths, Tools tools, HttpClien
     public bool People { get; set; }
     /// <summary>0.13.150 (`serve --capture-searches`): every actor search's picture and answer are kept (see <see cref="SearchCapture"/>). Null: nothing is kept.</summary>
     public SearchCapture? Capture { get; set; }
+    /// <summary>0.13.164: the uploads excluded from search (see <see cref="SearchExclusions"/>): left out of the two actor answers. The serve shares one with the search route.</summary>
+    public SearchExclusions Excluded { get; set; } = new();
     PeopleIndex? people; DateTimeOffset peopleChecked; IFaceEmbedder? emb50;
     /// <summary>Every unit's centre as floats, one row per unit, and the unit each row is: a face is compared with all of them exactly (about 25,000 rows of 512 today: a few milliseconds), so nothing depends on a shortlist.</summary>
     float[] centres = []; (int Upload, int Unit)[] centreOf = [];
@@ -180,6 +182,7 @@ public sealed class LookServer(IStore store, Paths paths, Tools tools, HttpClien
     async Task<JsonObject> PeopleSearchAsync(Rgb im, List<(FaceDet Det, float[] Vec, Rgb Aligned)> faces, int top, double faceMs, System.Diagnostics.Stopwatch sw, string? upload, CancellationToken ct)
     {
         var px = await PeopleAsync(ct); var v50 = await R50Async(faces.Select(f => f.Aligned).ToList(), ct); double r50Ms = sw.Elapsed.TotalMilliseconds - faceMs;
+        bool Gone(string u) => Excluded.Contains(u);   // 0.13.164
         UnitDoc? own = null;
         if (!string.IsNullOrEmpty(upload)) { CheckId(upload); if (await store.GetAsync(ActorsData.UnitFile(paths, upload), ct) is { } ub) own = UnitDoc.FromBytes(ub.Data, ActorsData.UnitFile(paths, upload)); }
         var outFaces = new JsonArray();
@@ -187,11 +190,11 @@ public sealed class LookServer(IStore store, Paths paths, Tools tools, HttpClien
         {
             var (d, v, al) = faces[i];
             // one line per identity: its closest person; how many dramas and uploads it is in comes from the whole index
-            var best = px.Scan(v50[i], MinCosine, 400, Math.Max(1, threads)).GroupBy(h => px.Uploads[h.Upload].People[h.Person].Who).Select(g => g.First()).Take(top).ToList();
+            var best = px.Scan(v50[i], MinCosine, 400, Math.Max(1, threads)).Where(h => !Gone(px.Uploads[h.Upload].Id)).GroupBy(h => px.Uploads[h.Upload].People[h.Person].Who).Select(g => g.First()).Take(top).ToList();
             var list = new JsonArray();
             foreach (var (u, k, cos) in best)
             {
-                var p = px.Uploads[u].People[k]; var where = Appearances(px, p.Who);
+                var p = px.Uploads[u].People[k]; var where = Appearances(px, p.Who).Where(x => !Gone(x.Upload)).ToList();
                 list.Add(new JsonObject { ["actor"] = PeopleIndex.Label(p.Who), ["name"] = px.Reg.ById.TryGetValue(p.Who, out var idn) && idn.Name.Length > 0 ? idn.Name : null, ["cosine"] = Math.Round(cos, 4), ["dramas"] = where.Select(x => x.Prod).Distinct(StringComparer.Ordinal).Count(), ["uploads"] = where.Count, ["upload"] = px.Uploads[u].Id, ["unit"] = p.Key });
             }
             outFaces.Add(new JsonObject
@@ -251,19 +254,20 @@ public sealed class LookServer(IStore store, Paths paths, Tools tools, HttpClien
         var faces = await FacesAsync(im, ct); double faceMs = sw.Elapsed.TotalMilliseconds;
         if (People) return await PeopleSearchAsync(im, faces, top, faceMs, sw, upload, ct);
         var (idx, io) = await ActorsAsync(ct);
+        bool Gone(string u) => Excluded.Contains(u);   // 0.13.164
         // the drama is already known (a scene search found it): the face is also compared with that upload's own units, straight from its units file
         UnitDoc? own = null;
         if (!string.IsNullOrEmpty(upload)) { CheckId(upload); if (await store.GetAsync(ActorsData.UnitFile(paths, upload), ct) is { } ub) own = UnitDoc.FromBytes(ub.Data, ActorsData.UnitFile(paths, upload)); }
         var outFaces = new JsonArray();
         foreach (var (d, v, al) in faces)
         {
-            var exact = await NearestAsync(idx, io, v, 200, ct);
+            var exact = (await NearestAsync(idx, io, v, 200, ct)).Where(x => !Gone(idx.Uploads[x.Upload].Id)).ToList();   // 0.13.164: before the top cut
             // one line per actor: its closest unit; how many dramas and uploads it is in comes from the whole index
             var best = exact.Where(x => x.Cos >= MinCosine).GroupBy(x => idx.Uploads[x.Upload].Units[x.Unit].Actor, StringComparer.Ordinal).Select(g => g.First()).Take(top).ToList();
             var list = new JsonArray();
             foreach (var (u, k, cos) in best)
             {
-                var unit = idx.Uploads[u].Units[k]; var where = Appearances(idx, unit.Actor);
+                var unit = idx.Uploads[u].Units[k]; var where = Appearances(idx, unit.Actor).Where(x => !Gone(x.Upload)).ToList();
                 list.Add(new JsonObject { ["actor"] = unit.Actor, ["cosine"] = Math.Round(cos, 4), ["dramas"] = where.Select(x => x.Prod).Distinct(StringComparer.Ordinal).Count(), ["uploads"] = where.Count, ["upload"] = idx.Uploads[u].Id, ["unit"] = unit.Key });
             }
             outFaces.Add(new JsonObject
@@ -304,6 +308,7 @@ public sealed class LookServer(IStore store, Paths paths, Tools tools, HttpClien
             if (where.Count == 0) throw new FileNotFoundException($"the actor index (v{idx.Version}) has no actor {actor}");
         }
         var cat = (await index.GetAsync(store, paths, ct))?.Catalog;
+        where = where.Where(x => !Excluded.Contains(x.Upload)).ToList();   // 0.13.164: excluded uploads leave the actor's dramas, rows and counts
 
         // a drama = a production of the index; inside it the uploads the actor was seen in, the one with most faces first
         var dramas = where.GroupBy(x => x.Prod.Length > 0 ? x.Prod : x.Upload, StringComparer.Ordinal).Select(g => (Prod: g.Key, Ups: g.GroupBy(x => x.Upload, StringComparer.Ordinal).Select(ug => ug.OrderByDescending(x => x.N).First()).OrderByDescending(x => x.N).ToList()))
@@ -473,6 +478,26 @@ public sealed class LookServer(IStore store, Paths paths, Tools tools, HttpClien
         {
             var o = await System.Text.Json.JsonSerializer.DeserializeAsync<JsonObject>(c.Request.Body, cancellationToken: c.RequestAborted) ?? throw new ArgumentException("a JSON object is expected");
             return await VerdictAsync(Text(o["upload"]) ?? throw new ArgumentException("no upload"), Text(o["verdict"]) ?? "", Text(o["reason"]), Text(o["by"]), c.RequestAborted);
+        }, writes: true); });
+        // 0.13.164: Mark AI / Undo from the search page: one table merge per upload of the drama (serve token only)
+        app.MapPost("/v1/search/exclude", async (HttpContext c) => { return await Run(c, "search exclude", async () =>
+        {
+            var o = await System.Text.Json.JsonSerializer.DeserializeAsync<JsonObject>(c.Request.Body, cancellationToken: c.RequestAborted) ?? throw new ArgumentException("a JSON object is expected");
+            var up = Text(o["upload"]) ?? throw new ArgumentException("no upload"); CheckId(up);
+            var scope = Text(o["scope"]); if (scope is not (null or "upload" or "drama")) throw new ArgumentException("scope: upload or drama");
+            bool exclude = o["exclude"] is JsonValue ev && ev.TryGetValue<bool>(out var eb) ? eb : throw new ArgumentException("exclude: true or false");
+            var by = Text(o["by"]); var who = "app" + (string.IsNullOrWhiteSpace(by) ? "" : ":" + new string(by.Trim().Where(ch => char.IsLetterOrDigit(ch) || ch is '-' or '_' or '.').Take(40).ToArray()));
+            var why = Text(o["reason"]) is { Length: > 0 } rs ? rs.Trim()[..Math.Min(200, rs.Trim().Length)] : "ai";
+            var (drama, ids) = scope == "drama" ? SearchExclusions.DramaOf((await index.GetAsync(store, paths, c.RequestAborted))?.Catalog, up) : (null, [up]);
+            List<string> done;
+            try { done = await Excluded.SetAsync(store, ids, exclude, who, why, c.RequestAborted); }
+            catch (SearchExclusions.PartialWriteException e)
+            {   // a failed table write is an error; the answer names what was written before it
+                Log.Info($"serve: search {(exclude ? "exclude" : "include")} {up} failed after [{string.Join(", ", e.Written)}]: {Redact.Sas(e.Message)}");
+                throw new InvalidOperationException($"the table write failed: {Redact.Sas(e.Message)}; {e.Written.Count} of {ids.Count} upload(s) written before it: [{string.Join(", ", e.Written)}]");
+            }
+            Log.Info($"serve: search {(exclude ? "exclude" : "include")} [{string.Join(", ", done)}]{(drama != null ? " (drama " + drama + ")" : "")} by {who}");
+            return new JsonObject { ["upload"] = up, ["exclude"] = exclude, ["scope"] = scope ?? "upload", ["drama"] = drama, ["uploads"] = new JsonArray(done.Select(x => (JsonNode?)JsonValue.Create(x)).ToArray()) };
         }, writes: true); });
         app.MapGet("/v1/actors/{actor}", async (HttpContext c, string actor) => { return await Run(c, "actor", () => ActorAsync(actor, c.RequestAborted)); });
     }

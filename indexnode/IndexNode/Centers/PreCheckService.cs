@@ -29,6 +29,7 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
     {
         var idx = await index.GetAsync(store, paths, ct);
         NoteVersion(idx?.Version ?? 0);
+        if (idx != null) await Excluded.RefreshAsync(store, idx.Version, ct);   // 0.13.164: one table query per index version seen, none otherwise
         return idx;
     }
     void NoteVersion(int v) { var old = Interlocked.Exchange(ref indexVersion, v); if (old != -1 && old != v) { blocks.Clear(); Log.Info($"serve: search index v{old} -> v{v}, block cache cleared"); } }
@@ -69,12 +70,14 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
     public string? SearchToken { get; init; }
     /// <summary>0.13.62: frames around a moment and the actor lookup (GET /v1/frames, POST /v1/actors/search, GET /v1/actors/...), for a person's search page. They need the serve token or the search token; with neither set they answer 401.</summary>
     public LookServer? Look { get; init; }
+    /// <summary>0.13.164: the uploads excluded from search (searchExcluded or aiVerdict ai in the videos table; see <see cref="SearchExclusions"/>).</summary>
+    public SearchExclusions Excluded { get; } = new();
     /// <summary>0.13.150 (`serve --capture-searches`): every scene search's picture and answer are kept (see <see cref="SearchCapture"/>). Null: nothing is kept.</summary>
     public SearchCapture? Capture { get; set; }
     /// <summary>0.13.69: the local copy of the frame codes log and the view of the loaded version (route=frames).</summary>
     public FrameCodesCache Codes { get; init; } = new(Path.Combine(NodeConfig.ConfigDir(), "frame-codes"));
     /// <summary>0.13.159: GET /v1/export/search/state|codes|vectors (the Cloudflare search copy pulls what is new through here; serve token only).</summary>
-    public SearchExport Export => export ??= new SearchExport(async ct => index.Loaded ?? await IndexAsync(ct), Codes, store, paths);
+    public SearchExport Export => export ??= new SearchExport(async ct => index.Loaded ?? await IndexAsync(ct), Codes, store, paths) { Excluded = Excluded };
     SearchExport? export;
     bool SearchTokenOk(HttpContext c) => !string.IsNullOrEmpty(SearchToken) && c.Request.Headers.Authorization.ToString() is { } auth && auth.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)
         && System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(System.Text.Encoding.UTF8.GetBytes(auth[7..].Trim()), System.Text.Encoding.UTF8.GetBytes(SearchToken));
@@ -251,6 +254,7 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
         else throw new ArgumentException("send an image (multipart 'image', JPEG/PNG/WebP) or a vector (multipart 'vector', 512 f32/f16)");
         // 0.13.31: a search makes no head.yaml / uploads.yaml / catalog read (the loaded version; the refresh loop moves it) and is ONE step of the storage budget: a warm search is 0 ops, a cold file is one whole GET
         var idx = index.Loaded ?? await IndexAsync(ct) ?? throw new InvalidOperationException("no search index");
+        await Excluded.RefreshAsync(store, idx.Version, ct);   // 0.13.164: a no-op once the set is loaded for this version
         var meter = StoreMeter.Current;
         if (meter.Tripped) throw new StorageBudgetExceeded(meter.TripMessage ?? "the storage breaker is open");
         List<Hit> hits; QueryTimings tm; long ops;
@@ -264,9 +268,9 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
             if (route == "frames")
             {   // 0.13.69: a code of every frame, the best SearchFrames read exactly (the first search of a version brings the local codes up to date)
                 var view = await Codes.ViewAsync(store, paths, idx, ct); codesMissing = view.Missing; codesFrames = view.Frames;
-                (hits, tm) = await FrameCodeSearch.QueryAsync(store, paths, view, q, settings.SearchFrames, top, threads, ct, ranged ?? settings.SearchRanged);
+                (hits, tm) = await FrameCodeSearch.QueryAsync(store, paths, view, q, settings.SearchFrames, top, threads, ct, ranged ?? settings.SearchRanged, skip: Excluded.Skip());
             }
-            else (hits, tm) = await CenterSearch.QueryAsync(store, paths, idx, q, topCenters, top, threads, ct, maxUploads, ranged ?? settings.SearchRanged);
+            else (hits, tm) = await CenterSearch.QueryAsync(store, paths, idx, q, topCenters, top, threads, ct, maxUploads, ranged ?? settings.SearchRanged, Excluded.Skip());
             ops = meter.StepOps;
         }
         Interlocked.Increment(ref searches);
@@ -508,6 +512,7 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
             catch (StorageBudgetExceeded e) { Interlocked.Increment(ref failures); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 503); }
             catch (Exception e) { Interlocked.Increment(ref failures); Log.Info("serve: search failed: " + Redact.Sas(e.ToString())); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 500); }
         });
+        if (Look != null) Look.Excluded = Excluded;   // 0.13.164: one set for the search, the actor answers, the export and the exclude route
         Look?.Map(app, c => { Interlocked.Increment(ref requests); return TokenOk(c) || SearchTokenOk(c); }, TokenOk);   // 0.13.63: the verdict route writes: the serve token only, never the search token
         Export.Map(app, c => { Interlocked.Increment(ref requests); return TokenOk(c); });   // 0.13.159: the search export: the serve token only, never the search token
         return app;
