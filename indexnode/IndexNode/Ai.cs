@@ -191,15 +191,16 @@ public sealed class AiClient(HttpClient http, AiConfig cfg) : IChat
             {
                 ["model"] = model, ["max_output_tokens"] = MaxOutputTokens,
                 ["input"] = new JsonArray(new JsonObject { ["role"] = "user", ["content"] = ToResponsesContent(content) }),
-                ["tools"] = new JsonArray(new JsonObject { ["type"] = "function", ["name"] = tool, ["description"] = ToolNote, ["parameters"] = Params() }),
-                ["tool_choice"] = new JsonObject { ["type"] = "function", ["name"] = tool },
+                // a describe step (DescribeTools): the same full strict list on every call, tool_choice picks the step's tool; any other tool keeps the one open-schema function
+                ["tools"] = DescribeTools.NameOf(tool) is { } dn ? DescribeTools.Responses() : new JsonArray(new JsonObject { ["type"] = "function", ["name"] = tool, ["description"] = ToolNote, ["parameters"] = Params() }),
+                ["tool_choice"] = new JsonObject { ["type"] = "function", ["name"] = DescribeTools.NameOf(tool) ?? tool },
             };
             var r = await PostAsync("/responses", body, ct);
             if (!r.Ok || ErrorMessage(r.Body) != null) { if (ToolsRefused(r.Body)) throw new ToolsUnsupportedException(Head(r.Body)); throw Fail(r); }
             var root = JsonNode.Parse(r.Body); var text = new StringBuilder();
             foreach (var item in (root?["output"] as JsonArray) ?? [])
             {
-                if (item?["type"]?.GetValue<string>() == "function_call" && item["arguments"]?.GetValue<string>() is { } a) return a;
+                if (item?["type"]?.GetValue<string>() == "function_call" && item["arguments"]?.GetValue<string>() is { } a) return a;   // the forced tool's arguments
                 if (item?["content"] is JsonArray cs) foreach (var c in cs) if (c?["text"]?.GetValue<string>() is { } t) text.Append(t);
             }
             return text.ToString();
@@ -209,8 +210,8 @@ public sealed class AiClient(HttpClient http, AiConfig cfg) : IChat
             var body = new JsonObject
             {
                 ["model"] = model, ["messages"] = new JsonArray(new JsonObject { ["role"] = "user", ["content"] = content.DeepClone() }),
-                ["tools"] = new JsonArray(new JsonObject { ["type"] = "function", ["function"] = new JsonObject { ["name"] = tool, ["description"] = ToolNote, ["parameters"] = Params() } }),
-                ["tool_choice"] = new JsonObject { ["type"] = "function", ["function"] = new JsonObject { ["name"] = tool } },
+                ["tools"] = DescribeTools.NameOf(tool) != null ? DescribeTools.Chat() : new JsonArray(new JsonObject { ["type"] = "function", ["function"] = new JsonObject { ["name"] = tool, ["description"] = ToolNote, ["parameters"] = Params() } }),
+                ["tool_choice"] = new JsonObject { ["type"] = "function", ["function"] = new JsonObject { ["name"] = DescribeTools.NameOf(tool) ?? tool } },
             };
             var r = await PostChatAsync(model, body, ct);
             if (!r.Ok || ErrorMessage(r.Body) != null) { if (ToolsRefused(r.Body) || IsUnsupportedApi(r.Body)) throw new ToolsUnsupportedException(Head(r.Body)); throw Fail(r); }

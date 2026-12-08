@@ -198,4 +198,40 @@ public class AiConfigTests
         Assert.Equal(ProcessStage.AiSteps, ProcessStage.SkippedAiSteps(null));
         Assert.Empty(ProcessStage.SkippedAiSteps(new AiConfig { BaseUrl = "http://x", TextModel = "m" }));
     }
+    [Theory]
+    [InlineData("roster", "record_roster")]
+    [InlineData("story", "record_claims")]
+    [InlineData("description", "record_description")]
+    [InlineData("critic", "record_critique")]
+    public async Task A_describe_step_sends_the_full_strict_tool_list_and_forces_its_own_tool(string step, string name)   // describe-fixes item 3
+    {
+        string sent = ""; var fake = new Fake((r, b) => { sent = b; return (200, "{\"status\":\"completed\",\"output\":[{\"type\":\"function_call\",\"name\":\"" + name + "\",\"arguments\":\"{\\\"ok\\\":1}\"}]}"); });
+        var c = new AiClient(new HttpClient(fake), new AiConfig { BaseUrl = "http://gw/v1", TextModel = "gpt-6-luna" });
+        var res = await c.JsonAsync("gpt-6-luna", System.Text.Json.Nodes.JsonValue.Create("data"), step, default);
+        Assert.Equal(1, (int)res["ok"]!);
+        var body = System.Text.Json.Nodes.JsonNode.Parse(sent)!;
+        var tools = ((System.Text.Json.Nodes.JsonArray)body["tools"]!).Select(t => (string)t!["name"]!).ToList();
+        Assert.Equal(DescribeTools.Steps.Select(s => s.Name), tools);   // the same full list whatever the step
+        Assert.All((System.Text.Json.Nodes.JsonArray)body["tools"]!, t => Assert.True((bool)t!["strict"]!));
+        Assert.Equal(name, (string)body["tool_choice"]!["name"]!);
+    }
+
+    [Fact]
+    public void Every_describe_tool_is_strict_shaped_every_property_required_and_no_others()
+    {
+        static void Walk(System.Text.Json.Nodes.JsonNode? n, string path)
+        {
+            if (n is System.Text.Json.Nodes.JsonObject o)
+            {
+                if (o["properties"] is System.Text.Json.Nodes.JsonObject ps)
+                {
+                    Assert.False((bool)o["additionalProperties"]!, path);
+                    Assert.Equal(ps.Select(p => p.Key).OrderBy(x => x), ((System.Text.Json.Nodes.JsonArray)o["required"]!).Select(x => (string)x!).OrderBy(x => x));
+                }
+                foreach (var kv in o) Walk(kv.Value, path + "." + kv.Key);
+            }
+            else if (n is System.Text.Json.Nodes.JsonArray a) foreach (var x in a) Walk(x, path + "[]");
+        }
+        foreach (var t in DescribeTools.Responses()) Walk(t!["parameters"], (string)t["name"]!);
+    }
 }
