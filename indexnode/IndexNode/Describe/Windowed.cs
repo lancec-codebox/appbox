@@ -300,11 +300,21 @@ public static class Windowed
         ["tags"] = ("tags/prompt.md", "Tag the drama from R and C above (the claims; the first ones state the premise). In each why, name people by their FULL name as in R."),
     };
 
+    /// <summary>C1 (0.13.171): the line that ends K; the D block is [K, H, W], so the request puts a cache breakpoint here: K is the same for every upload of a run.</summary>
+    public const string KEnd = "# (end of K; the drama follows)\n";
+
+    /// <summary>C1: the shared text split at the end of K: (K, the rest); ("", shared) when it does not start with K.</summary>
+    public static (string Head, string Tail) SplitK(string shared)
+    {
+        var i = shared.IndexOf(KEnd, StringComparison.Ordinal);
+        return i < 0 || !shared.TrimStart().StartsWith("# K. Tag rules", StringComparison.Ordinal) ? ("", shared) : (shared[..(i + KEnd.Length)], shared[(i + KEnd.Length)..]);
+    }
+
     /// <summary>K: the tags step's rules and trope list as a data block at the end of the D prefix ("" when the export has no tags prompt).</summary>
     public static string K(string src)
     {
         var kr = (StepRules(Path.Combine(src, "tags/prompt.md"), "# The task") ?? "").Replace(TagsAbove, "");
-        return kr.Length > 0 ? $"\n# K. Tag rules and trope list (used by the tags step)\n{kr}\n" : "";
+        return kr.Length > 0 ? $"\n# K. Tag rules and trope list (used by the tags step)\n{kr}\n{KEnd}" : "";
     }
 
     /// <summary>The instructions of D step k.</summary>
