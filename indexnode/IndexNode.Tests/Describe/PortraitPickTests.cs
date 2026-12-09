@@ -1,0 +1,83 @@
+using System.Text.Json.Nodes;
+using Xunit;
+
+namespace IndexNode.Tests;
+
+/// <summary>0.13.174: the portrait pick in the faces call: guards by code, the entry's reference, the problem rows.</summary>
+public class PortraitPickTests
+{
+    static JsonObject Fold(string rows) => new() { ["faces"] = JsonNode.Parse(rows)!.AsArray() };
+    static readonly Dictionary<int, int> Twelve = new() { [5] = 12 };
+
+    [Fact]
+    public void Pick_is_applied_and_unfit_kept()
+    {
+        var f = Fold("""[{"face":5,"c":"c2","portrait":7,"unfit":[0,3]}]""");
+        Assert.Empty(Windowed.GuardPicks(f, Twelve));
+        var r = (JsonObject)f["faces"]![0]!;
+        Assert.Equal(7, (int)r["portrait"]!);
+        Assert.Equal([0, 3], r["unfit"]!.AsArray().Select(x => (int)x!));
+        var p = Entry.PortraitOf(r)!;
+        Assert.Equal("cast/cand_hs_5_7.jpg", (string?)p["headShot"]);
+        Assert.Equal("cast/cand_5_7.jpg", (string?)p["still"]);
+    }
+
+    [Fact]
+    public void Out_of_range_numbers_are_dropped()
+    {
+        var f = Fold("""[{"face":5,"c":"c2","portrait":12,"unfit":[1,14,-1]}]""");
+        var notes = Windowed.GuardPicks(f, Twelve);
+        var r = (JsonObject)f["faces"]![0]!;
+        Assert.Null(r["portrait"]);
+        Assert.Equal([1], r["unfit"]!.AsArray().Select(x => (int)x!));
+        Assert.Contains("outside 0..11", (string)r["pickDropped"]!);
+        Assert.Single(notes);
+        Assert.Null(Entry.PortraitOf(r));
+    }
+
+    [Fact]
+    public void A_pick_that_is_also_unfit_is_dropped()
+    {
+        var f = Fold("""[{"face":5,"c":"c2","portrait":4,"unfit":[4,9]}]""");
+        Windowed.GuardPicks(f, Twelve);
+        var r = (JsonObject)f["faces"]![0]!;
+        Assert.Null(r["portrait"]);
+        Assert.Contains("also unfit", (string)r["pickDropped"]!);
+        var rows = DescribeProblems.PickRows(f["faces"] as JsonArray, JsonNode.Parse("""[{"id":"c2","en":"Shen Ruchu"}]""")!.AsArray());
+        Assert.Contains(rows, x => (string?)x["source"] == "check:no-clear-picture" && ((string)x["what"]!).Contains("Shen Ruchu (face 5)"));
+    }
+
+    [Fact]
+    public void No_sheet_sent_drops_the_pick()
+    {
+        var f = Fold("""[{"face":8,"c":"c3","portrait":2,"unfit":[]}]""");
+        Windowed.GuardPicks(f, Twelve);
+        Assert.Null(f["faces"]![0]!["portrait"]);
+        Assert.False((bool)f["faces"]![0]!["pickAsked"]!);
+        Assert.Empty(DescribeProblems.PickRows(f["faces"] as JsonArray, []));   // not asked: no row
+    }
+
+    [Fact]
+    public void Null_pick_falls_back_with_a_problem_row_and_mixed_keeps_the_pick_with_a_row()
+    {
+        var f = Fold("""[{"face":5,"c":"c2","portrait":null,"unfit":[]},{"face":6,"c":"c4","portrait":3,"unfit":[],"mixed":true}]""");
+        Windowed.GuardPicks(f, new Dictionary<int, int> { [5] = 12, [6] = 12 });
+        var faces = (JsonArray)f["faces"]!;
+        Assert.Null(Entry.PortraitOf((JsonObject)faces[0]!));   // the entry then lists cast/portrait_5.jpg
+        Assert.Equal(3, (int)faces[1]!["portrait"]!);
+        var rows = DescribeProblems.PickRows(faces, JsonNode.Parse("""[{"id":"c2","en":"Shen Ruchu"},{"id":"c4","en":"Lin Yi"}]""")!.AsArray());
+        Assert.Equal(2, rows.Count);
+        Assert.Equal("no clear picture of Shen Ruchu (face 5): none of its candidate head shots qualifies; the cast step's own portrait stands", (string?)rows[0]["what"]);
+        Assert.Equal("check:mixed-face", (string?)rows[1]["source"]);
+    }
+
+    [Fact]
+    public void Numbered_sheet_is_shrunk_to_the_width()
+    {
+        var tile = Rgb.Blank(160, 200, 128);
+        var sheet = Imaging.EncodeJpeg(Imaging.Grid(Enumerable.Repeat(tile, 12).ToList(), 4));
+        var small = Imaging.DecodeJpeg(Windowed.NumberedSheet(sheet, 12, 264));
+        Assert.Equal(264, small.W);
+        Assert.InRange(small.H, 245, 248);   // 660 x 616 -> 264 x 246
+    }
+}

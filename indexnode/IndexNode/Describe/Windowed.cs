@@ -316,7 +316,7 @@ public static class Windowed
         return $"\n# I.{k}\n{lead}\n\n{rules}\n\nCall {tool}.\n";
     }
 
-    public const string IFacesHead = "\n# F: the face frames are the images above; each face's stills follow a line \"Face fN: k stills\". Answer ONE row per face, face = N (the face's own number, not an image number). Each row also gives looks: gender (woman, man or unclear), age (child, teen, 20s, 30s, 40s, 50s, 60+) and one short phrase (hair, dress: period or modern); mixed: true when the stills of that face show different people.\n# I.faces\n";
+    public const string IFacesHead = "\n# F: the face frames are the images above; each face's stills follow a line \"Face fN: k stills\". Answer ONE row per face, face = N (the face's own number, not an image number). Each row also gives looks: gender (woman, man or unclear), age (child, teen, 20s, 30s, 40s, 50s, 60+) and one short phrase (hair, dress: period or modern); mixed: true when the stills of that face show different people. After a face's stills comes one sheet of its candidate head shots, numbered in each tile's corner: portrait = the number of the head shot that shows this person best (the whole face visible, nothing in front of it: no other head, hair, hand, object or subtitle over it; no second face in the picture; facing the camera, eyes open, in focus), null when none qualifies; unfit = the numbers whose face is partly hidden or that show someone else (may be empty).\n# I.faces\n";
 
     /// <summary>0.13.171 fold fix: the face number of each image block of faces/prompt.json (file name fN_k), in order.</summary>
     public static List<int> FaceOfImages(JsonArray blocks) => blocks.Where(b => PyStr(b?["type"]) == "image").Select(b => int.Parse(Regex.Match(PyStr(b?["path"]), @"f(\d+)_").Groups[1].Value)).ToList();
@@ -395,9 +395,48 @@ public static class Windowed
                 ["times"] = Arr(vs.SelectMany(a => Strs(a["times"])).Distinct().OrderBy(x => x, StringComparer.Ordinal).Take(4)),
                 ["looks"] = vs.Select(a => a["looks"]).FirstOrDefault(l => l is JsonObject)?.DeepClone(),
                 ["mixed"] = vs.Any(a => a["mixed"] is JsonValue mv && mv.TryGetValue<bool>(out var mb) && mb),
+                ["portrait"] = vs.Select(a => a["portrait"]).FirstOrDefault(p => p is JsonValue)?.DeepClone(),
+                ["unfit"] = new JsonArray(vs.SelectMany(a => a["unfit"] as JsonArray ?? []).OfType<JsonValue>().Select(x => x.TryGetValue<int>(out var u) ? (int?)u : null).OfType<int>().Distinct().OrderBy(x => x).Select(x => (JsonNode?)x).ToArray()),
             });
         }
         return new JsonObject { ["faces"] = faces, ["perImage"] = fv?["faces"]?.DeepClone() };
+    }
+
+    /// <summary>
+    /// 0.13.174 portrait pick guards, by code, on the folded faces: n[face] = that face's candidate count (no entry: no sheet was sent, the pick is dropped). A number outside 0..n-1 is dropped;
+    /// a portrait also in unfit is dropped. Each face gets pickAsked and, when something was dropped, pickDropped (why). Returns one note per drop.
+    /// </summary>
+    public static List<string> GuardPicks(JsonObject fold, IReadOnlyDictionary<int, int> n)
+    {
+        var notes = new List<string>();
+        foreach (var f in (fold["faces"] as JsonArray ?? []).OfType<JsonObject>())
+        {
+            if (f["face"] is not JsonValue fv || !fv.TryGetValue<int>(out var face)) continue;
+            var asked = n.TryGetValue(face, out var cnt) && cnt > 0; f["pickAsked"] = asked;
+            var why = new List<string>();
+            var unfit = (f["unfit"] as JsonArray ?? []).Select(x => x is JsonValue v && v.TryGetValue<int>(out var u) ? (int?)u : null).OfType<int>().ToList();
+            var keep = unfit.Where(u => asked && u >= 0 && u < cnt).Distinct().OrderBy(u => u).ToList();
+            if (keep.Count < unfit.Count) why.Add($"unfit {string.Join(",", unfit.Except(keep))} outside 0..{cnt - 1}");
+            f["unfit"] = new JsonArray(keep.Select(u => (JsonNode?)u).ToArray());
+            if (f["portrait"] is JsonValue pv && pv.TryGetValue<int>(out var p))
+            {
+                if (!asked) { why.Add($"portrait {p}: no sheet was sent"); f["portrait"] = null; }
+                else if (p < 0 || p >= cnt) { why.Add($"portrait {p} outside 0..{cnt - 1}"); f["portrait"] = null; }
+                else if (keep.Contains(p)) { why.Add($"portrait {p} is also unfit"); f["portrait"] = null; }
+            }
+            else f["portrait"] = null;
+            if (why.Count > 0) { f["pickDropped"] = string.Join("; ", why); notes.Add($"face {face}: {f["pickDropped"]}"); }
+        }
+        return notes;
+    }
+
+    /// <summary>0.13.174: the candidate sheet with each tile's number drawn in its top-left corner, shrunk to width px (the stored sheet: 4 columns of 160x200 tiles, 4 px gaps). Returns the JPEG.</summary>
+    public static byte[] NumberedSheet(byte[] sheetJpeg, int count, int width, int cols = 4, int tileW = 160, int tileH = 200, int gap = 4)
+    {
+        var im = Imaging.DecodeJpeg(sheetJpeg);
+        for (int k = 0; k < count; k++) SheetCommand.DrawText(im, gap + k % cols * (tileW + gap), gap + k / cols * (tileH + gap), k.ToString(), 4);
+        var w = Math.Min(width, im.W); var h = (int)Math.Round(im.H * (double)w / im.W);
+        return Imaging.EncodeJpeg(w == im.W ? im : Imaging.Resize(im, w, h), 80);
     }
 
     // ---- the fix-up step (opus_cli_trial.py arm F) ----

@@ -27,7 +27,8 @@ public static class DescribeTools
     static JsonObject Face => O(("face", T("integer")), ("c", S), ("times", Times), ("sure", Enum("high", "low")));
     /// <summary>0.13.172 B: the faces answer also carries the face's look (no extra call): gender, age band, one short phrase; mixed when the stills show different people.</summary>
     static JsonObject Looks => O(("gender", Enum("woman", "man", "unclear")), ("age", Enum("child", "teen", "20s", "30s", "40s", "50s", "60+")), ("phrase", S));
-    static JsonObject FaceLooks => O(("face", T("integer")), ("c", S), ("times", Times), ("sure", Enum("high", "low")), ("looks", Looks), ("mixed", T("boolean")));
+    static JsonObject FaceLooks => O(("face", T("integer")), ("c", S), ("times", Times), ("sure", Enum("high", "low")), ("looks", Looks), ("mixed", T("boolean")),
+        ("portrait", Null("integer")), ("unfit", A(T("integer"))));   // 0.13.174 portrait pick: the head shot that shows this person best (null: none qualifies); the numbers that are partly hidden or someone else
     static JsonObject Claim => O(("claim", S), ("times", Times));
     static JsonObject Premise => O(("en", S), ("times", Times), ("facts", A(S)));
 

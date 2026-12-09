@@ -35,6 +35,8 @@ public sealed class DescribeRunConfig
     public bool? Critic { get; set; }
     /// <summary>D6: describe.roster = windowed (default: the windows build the roster) or whole (one roster call over the whole transcript; windows write claims against it).</summary>
     public string? Roster { get; set; }
+    /// <summary>0.13.174: width in px of the numbered candidate sheet sent with each face in the faces call (owner: small, "we don't really need super detail"); default 400.</summary>
+    public int? PickWidth { get; set; }
     /// <summary>0.13.172 C: appearance-span check thresholds (seconds near a mention, weak near, minimum seconds on screen, fit near for an unpaired face).</summary>
     public int? SpanWindow { get; set; }
     public double? SpanWeak { get; set; }
@@ -77,6 +79,7 @@ public sealed class DescribeRunConfig
             RepairModel = Pick(F("repair-model", "REPAIR_MODEL", file?.RepairModel), F("fixup-model", "FIXUP_MODEL", file?.FixupModel), DefaultFixupModel),
             RepairEffort = Pick(F("repair-effort", "REPAIR_EFFORT", file?.RepairEffort), F("fixup-effort", "FIXUP_EFFORT", file?.FixupEffort), DefaultEffort),
             Roster = F("roster", "ROSTER", file?.Roster)?.ToLowerInvariant() is "whole" ? "whole" : "windowed",
+            PickWidth = int.TryParse(F("pick-width", "PICK_WIDTH", file?.PickWidth?.ToString()), out var pw) ? pw : null,
             SpanWindow = int.TryParse(F("span-window", "SPAN_WINDOW", file?.SpanWindow?.ToString()), out var sw) ? sw : null,
             SpanWeak = double.TryParse(F("span-weak", "SPAN_WEAK", file?.SpanWeak?.ToString(System.Globalization.CultureInfo.InvariantCulture)), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var swk) ? swk : null,
             SpanMinScreen = int.TryParse(F("span-min-screen", "SPAN_MIN_SCREEN", file?.SpanMinScreen?.ToString()), out var sms) ? sms : null,
@@ -278,6 +281,8 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
         }
         // 0.13.173: a fix-up correction the guards refused is never silent: a row the repair call can settle
         rows0.AddRange(DescribeProblems.RefusedFixRows(Load(Path.Combine(dir, "roster.fixes.json"))?["roster"] as JsonArray, Load(Path.Combine(dir, "fixes.json"))?["fixes"] as JsonArray));
+        // 0.13.174: portrait pick rows (no clear picture; a mixed face with a pick)
+        rows0.AddRange(DescribeProblems.PickRows(Load(Path.Combine(dir, "faces.json"))?["faces"] as JsonArray, (Load(Path.Combine(dir, "roster.fixed.json")) ?? Load(Path.Combine(dir, "roster.windowed.json")))?["characters"] as JsonArray));
         // 0.13.173: a name "X's uncle" whose who starts "X's father"
         rows0.AddRange(DescribeProblems.RelationRows((Load(Path.Combine(dir, "roster.fixed.json")) ?? Load(Path.Combine(dir, "roster.windowed.json")))?["characters"] as JsonArray));
         // C: the appearance-span check (code only), rows for the repair call
@@ -480,6 +485,24 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
             var ims = blocks.Where(x => Windowed.PyStr(x?["type"]) == "image").Select(x => Path.Combine(src, "faces", Windowed.PyStr(x?["path"]))).ToList();
             // 0.13.171 fold fix: stills introduced by face id, one row per face; an invalid answer (unknown or repeated id, too many rows) is asked again once with the error
             var labels = Windowed.FaceLabels(blocks); var ifc = Windowed.IFaces(blocks);
+            // 0.13.174 portrait pick: after each face's stills, ONE small numbered sheet of its candidate head shots (the cast step's sheet_<face>.jpg, 4 x 3 tiles of 160 x 200)
+            var pickN = new Dictionary<int, int>();
+            {
+                var fo = Windowed.FaceOfImages(blocks); var ims2 = new List<string>(); var lab2 = new List<string?>(); var pdir = Path.Combine(dir, "faces-pick"); int pwidth = cfg.PickWidth ?? 400;
+                for (int i = 0; i < ims.Count; i++)
+                {
+                    ims2.Add(ims[i]); lab2.Add(i < labels.Count ? labels[i] : null);
+                    if (i + 1 < fo.Count && fo[i + 1] == fo[i]) continue;
+                    var sheet = Path.Combine(src, "images", $"sheet_{fo[i]}.jpg");
+                    if (!File.Exists(sheet)) continue;
+                    var sb = File.ReadAllBytes(sheet); var sh = Imaging.DecodeJpeg(sb).H;
+                    int n = Math.Min(12, 4 * Math.Max(1, (sh - 4) / 204));
+                    Directory.CreateDirectory(pdir); var outp = Path.Combine(pdir, $"sheet_{fo[i]}.jpg");
+                    File.WriteAllBytes(outp, Windowed.NumberedSheet(sb, n, pwidth));
+                    ims2.Add(outp); lab2.Add($"Face f{fo[i]}: candidate head shots 0..{n - 1}, left to right, top to bottom (the number is in each tile's corner)"); pickN[fo[i]] = n;
+                }
+                ims = ims2; labels = lab2;
+            }
             var fv = await CallAsync("faces", "faces", DD, ifc, $"dh-{id}-F", ims, ct, labels);
             var bad = Windowed.FacesInvalid(fv, blocks);
             if (fv != null && bad != null)
@@ -488,7 +511,13 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
                 var fv2 = await CallAsync("faces.retry", "faces", DD, ifc + $"\nYour previous answer was invalid: {bad}. Answer again: one row per face listed, face = that face's number.\n", $"dh-{id}-F", ims, ct, labels);
                 if (fv2 != null) { fv = fv2; bad = Windowed.FacesInvalid(fv, blocks); }
             }
-            if (fv != null) { var fold = Windowed.FoldFaces(fv, blocks, roster); if (bad != null) fold["invalid"] = bad; Save(Path.Combine(dir, "faces.json"), fold); }
+            if (fv != null)
+            {
+                var fold = Windowed.FoldFaces(fv, blocks, roster); if (bad != null) fold["invalid"] = bad;
+                foreach (var note in Windowed.GuardPicks(fold, pickN)) errorLine($"{id}: portrait pick dropped: {note}");
+                fold["pickWidth"] = cfg.PickWidth ?? 400;
+                Save(Path.Combine(dir, "faces.json"), fold);
+            }
         }
         // critic: a setting, off by default (0.13.171); when on its problems only add rows to the problem record
         JsonObject dec;

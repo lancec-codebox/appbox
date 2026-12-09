@@ -362,7 +362,7 @@ public static class SiteCommands
         foreach (var (k, v) in p3.Upload.Row) { var t = v?.ToString() ?? ""; Console.WriteLine($"  {k,-17} {(t.Length > 110 ? t[..110] + $"... ({t.Length} characters)" : t)}"); }
         foreach (var (name, bytes) in p3.Upload.Blobs) Console.WriteLine($"  blob videos/{id}/{name} ({bytes.Length:N0} bytes)");
         Console.WriteLine($"  drama row {p3.DramaKey}: {p3.DramaRow.ToJsonString()}");
-        Console.WriteLine($"  portraits (already in videos/{id}/): {string.Join(", ", p3.Portraits)}");
+        Console.WriteLine($"  portraits (already in videos/{id}/; the faces call's pick where it made one, else the cast step's portrait_<face>.jpg): {string.Join(", ", p3.Portraits)}");
         foreach (var n in p3.Upload.Notes) Console.WriteLine("  note: " + n);
         Console.WriteLine("dry run: nothing written"); return 0;
     }

@@ -467,7 +467,7 @@ public static class Entry
         var wakes = tg["wakesAs"] is JsonObject wk && Roles(wk) is { Count: > 0 } wroles && !string.IsNullOrWhiteSpace((string?)wk["why"])
             ? new JsonObject { ["roles"] = new JsonArray(wroles.Select(x => (JsonNode?)x).ToArray()), ["why"] = ((string?)wk["why"])!.Trim(), ["times"] = wk["times"]?.DeepClone() ?? new JsonArray() } : null;
         var faces = JsonNode.Parse(File.ReadAllText(Path.Combine(work, "faces", "checked.json")))?["faces"] as JsonArray ?? [];
-        var entryFaces = new JsonArray(faces.OfType<JsonObject>().Where(f => (string?)f["c"] is { Length: > 0 } c && c != "?").Select(f => (JsonNode)new JsonObject { ["face"] = (int?)f["face"], ["c"] = (string?)f["c"], ["confidence"] = (string?)f["sure"], ["looks"] = f["looks"]?.DeepClone(), ["mixed"] = f["mixed"]?.DeepClone() }).ToArray());
+        var entryFaces = new JsonArray(faces.OfType<JsonObject>().Where(f => (string?)f["c"] is { Length: > 0 } c && c != "?").Select(f => (JsonNode)new JsonObject { ["face"] = (int?)f["face"], ["c"] = (string?)f["c"], ["confidence"] = (string?)f["sure"], ["looks"] = f["looks"]?.DeepClone(), ["mixed"] = f["mixed"]?.DeepClone(), ["portrait"] = PortraitOf(f), ["unfit"] = f["unfit"]?.DeepClone() }).ToArray());
         var verdict = new JsonObject { ["lastLineSeconds"] = gate!["lastLineSeconds"]?.DeepClone(), ["durationSeconds"] = gate["durationSeconds"]?.DeepClone(), ["notes"] = gate["notes"]?.DeepClone(),
             ["facesSeen"] = faces.OfType<JsonObject>().Sum(f => (int?)f["seen"] ?? 0), ["facesNamed"] = entryFaces.Count };
         var o = new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
@@ -477,11 +477,19 @@ public static class Entry
         row["entryCritic"] = new JsonObject { ["decision"] = (string?)critic?["decision"] ?? "off", ["high"] = critic?["high"]?.DeepClone(), ["medium"] = critic?["medium"]?.DeepClone() }.ToJsonString(o);
         row["entryVersion"] = 3; row["entrySource"] = (string?)row["entrySource"] + ", review, tags, critic";
         p2.Notes.Add($"v3: {tags.Count} tag(s) ({tags.Count(t => (string?)t!["level"] == "central")} central), {other.Count} other, period {(string?)period?["period"] ?? "none"}, wakes as {(wakes == null ? "none" : string.Join(" + ", ((JsonArray)wakes["roles"]!).Select(x => (string?)x)))}, {entryFaces.Count} named face(s); {((JsonArray?)review["corrections"] ?? []).Count} review correction(s) applied");
-        var portraits = JsonNode.Parse((string)row["entryCast"]!)!.AsArray().OfType<JsonObject>().SelectMany(c => ((JsonArray?)c["faces"] ?? []).Select(x => (int?)x)).OfType<int>().Distinct().Select(f => $"cast/portrait_{f}.jpg").ToList();
+        // 0.13.174: the faces call's pick wins (cast/cand_hs_<face>_<k>.jpg, referenced in place); else the cast step's cast/portrait_<face>.jpg as before
+        var picked = faces.OfType<JsonObject>().Where(f => f["face"] is JsonValue && PortraitOf(f) is JsonObject).ToDictionary(f => (int)f["face"]!, f => (string)PortraitOf(f)!["headShot"]!);
+        var portraits = JsonNode.Parse((string)row["entryCast"]!)!.AsArray().OfType<JsonObject>().SelectMany(c => ((JsonArray?)c["faces"] ?? []).Select(x => (int?)x)).OfType<int>().Distinct()
+            .Select(f => picked.TryGetValue(f, out var hs) ? hs : $"cast/portrait_{f}.jpg").ToList();
         var key = dramaKey ?? upload;
         var drama = new JsonObject { ["describedUpload"] = upload, ["exemplar"] = upload, ["describedAt"] = nowUtc };
         return (new PlanV3(p2, key, drama, portraits), []);
     }
+
+    /// <summary>0.13.174: a face row's portrait pick as the entry carries it: {k, headShot: cast/cand_hs_&lt;face&gt;_&lt;k&gt;.jpg, still: cast/cand_&lt;face&gt;_&lt;k&gt;.jpg}; null when none (the site then takes cast/portrait_&lt;face&gt;.jpg).</summary>
+    public static JsonObject? PortraitOf(JsonObject f) =>
+        f["portrait"] is JsonValue pv && pv.TryGetValue<int>(out var k) && f["face"] is JsonValue fv && fv.TryGetValue<int>(out var face)
+            ? new JsonObject { ["k"] = k, ["headShot"] = $"cast/cand_hs_{face}_{k}.jpg", ["still"] = $"cast/cand_{face}_{k}.jpg" } : null;
 
     /// <summary>
     /// The face of each cast member from its speaking times (<see cref="SpeakerFaces.Assign"/>): a cast member with no cluster from the answer gets the matched one, with the evidence as <c>face</c>

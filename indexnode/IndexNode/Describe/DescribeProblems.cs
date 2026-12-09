@@ -154,6 +154,25 @@ public static class DescribeProblems
         return rows;
     }
 
+    /// <summary>0.13.174 portrait pick rows (faces.json after the guards): asked and none qualifies -> "no clear picture of &lt;name&gt; (face N)"; mixed with a pick -> a row (the pick stays). Only paired faces.</summary>
+    public static List<JsonObject> PickRows(JsonArray? faces, JsonArray? roster)
+    {
+        var rows = new List<JsonObject>();
+        var names = (roster ?? []).OfType<JsonObject>().GroupBy(c => S(c["id"]) ?? "").ToDictionary(g => g.Key, g => S(g.First()["en"]) ?? g.Key);
+        foreach (var f in (faces ?? []).OfType<JsonObject>())
+        {
+            var c = S(f["c"]); if (string.IsNullOrEmpty(c) || c == "?" || (bool?)f["pickAsked"] != true) continue;
+            var face = f["face"]?.ToJsonString(); var name = names.GetValueOrDefault(c, c);
+            if (f["portrait"] is not JsonValue && f["pickDropped"] == null)
+                rows.Add(Row("check:no-clear-picture", "faces", "cast.face", $"no clear picture of {name} (face {face}): none of its candidate head shots qualifies; the cast step's own portrait stands", c, ["cast.face"]));
+            else if (f["portrait"] is not JsonValue)
+                rows.Add(Row("check:no-clear-picture", "faces", "cast.face", $"no clear picture of {name} (face {face}): the pick was dropped ({S(f["pickDropped"])}); the cast step's own portrait stands", c, ["cast.face"]));
+            if ((bool?)f["mixed"] == true && f["portrait"] is JsonValue)
+                rows.Add(Row("check:mixed-face", "faces", "cast.face", $"face {face} ({name}) shows different people; its picked portrait (head shot {f["portrait"]!.ToJsonString()}) may be someone else", c, ["cast.face"]));
+        }
+        return rows;
+    }
+
     static readonly string[] Relations = ["father", "mother", "uncle", "aunt", "brother", "sister", "son", "daughter", "husband", "wife", "grandfather", "grandmother", "cousin"];
     static readonly System.Text.RegularExpressions.Regex RelRx = new(@"^(?:the\s+|a\s+|an\s+)?(.+?)['’]s\s+(?:elder\s+|younger\s+|older\s+|late\s+|biological\s+|real\s+)?(" + string.Join("|", Relations) + @")\b",
         System.Text.RegularExpressions.RegexOptions.IgnoreCase);
