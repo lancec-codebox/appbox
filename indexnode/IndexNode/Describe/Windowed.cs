@@ -312,13 +312,40 @@ public static class Windowed
     {
         var (rel, lead) = DInstr[k];
         var rules = StepRules(Path.Combine(src, rel), k == "tags" ? "# The task" : "## What to write") ?? "";
-        if (k == "tags") rules = dd.Contains("# K. Tag rules") ? "Follow K above (the tag rules and trope list)." : rules.Replace(TagsAbove, "");
+        if (k == "tags") rules = (dd.Contains("# K. Tag rules") ? "Follow K above (the tag rules and trope list)." : rules.Replace(TagsAbove, "")) + Checklist(TagIds(dd).Count);
         return $"\n# I.{k}\n{lead}\n\n{rules}\n\nCall {tool}.\n";
+    }
+
+    /// <summary>T4: the tag ids of K in list order (the trope list, then the genre list).</summary>
+    public static List<string> TagIds(string k) => Regex.Matches(k, @"(?m)^- ([a-z0-9][a-z0-9_-]*) \|").Select(m => m.Groups[1].Value).Distinct().ToList();
+
+    /// <summary>T4: the tags instruction's answer form: a checklist over every id of K.</summary>
+    public static string Checklist(int n) =>
+        $"\n# Answer form: a CHECKLIST\nGo down the tag list in K in order and answer EVERY tag, all {n} of them (the trope list, then the genre list), one row each, in list order: id, yes = true or false. " +
+        "For a yes give weight (central or present), times and why (full names), as the tag rules ask. For a no leave weight and why null and times empty: nothing else. " +
+        "The period, other and wakesAs are as the rules say.\n";
+
+    /// <summary>T4: the checklist answer as the product's tags answer: tropes = the yes rows of list ids (weight present when missing), in list order; rows of ids outside the list are dropped as before;
+    /// list ids the answer skipped count as no and come back in missing (one log line names them). The checklist is kept as checklist.</summary>
+    public static (JsonObject Tags, List<string> Missing, List<string> Unknown) FromChecklist(JsonObject ans, IReadOnlyList<string> ids)
+    {
+        var set = ids.ToHashSet(); var rows = (ans["list"] as JsonArray ?? []).OfType<JsonObject>().ToList(); var seen = new HashSet<string>(); var unknown = new List<string>();
+        var tropes = new JsonArray();
+        foreach (var r in rows)
+        {
+            var id = PyStr(r["id"]).Trim();
+            if (!set.Contains(id)) { if (id.Length > 0) unknown.Add(id); continue; }
+            if (!seen.Add(id) || r["yes"] is not JsonValue y || !y.TryGetValue<bool>(out var yes) || !yes) continue;
+            tropes.Add(new JsonObject { ["id"] = id, ["weight"] = PyStr(r["weight"]) is "central" ? "central" : "present", ["times"] = r["times"]?.DeepClone() ?? new JsonArray(), ["why"] = PyStr(r["why"]) });
+        }
+        var o = new JsonObject { ["period"] = ans["period"]?.DeepClone(), ["tropes"] = tropes, ["other"] = ans["other"]?.DeepClone() ?? new JsonArray(), ["wakesAs"] = ans["wakesAs"]?.DeepClone(), ["checklist"] = new JsonArray(rows.Select(r => (JsonNode?)r.DeepClone()).ToArray()) };
+        if (ans["tropes"] is JsonArray old && rows.Count == 0) o["tropes"] = old.DeepClone();   // an answer in the old form (a stored run read again) stays as it was
+        return (o, ids.Where(i => !seen.Contains(i)).ToList(), unknown);
     }
 
     /// <summary>0.13.175 T1: true when a tags answer has at least one list tag (tropes with an id).</summary>
     public static bool HasListTags(JsonNode? tags) => (tags?["tropes"] as JsonArray ?? []).OfType<JsonObject>().Any(t => PyStr(t["id"]) is { Length: > 0 });
-    public const string NoTagsRetry = "\nYour previous answer had no tag from the list (tropes was empty). Go through the list again: nearly every drama has several of them. Answer again with record_tags.\n";
+    public const string NoTagsRetry = "\nYour previous answer had no tag from the list (no row was yes). Go through the list again: nearly every drama has several of them. Answer again with record_tags.\n";
 
     public const string IFacesHead = "\n# F: the face frames are the images above; each face's stills follow a line \"Face fN: k stills\". Answer ONE row per face, face = N (the face's own number, not an image number). Each row also gives looks: gender (woman, man or unclear), age (child, teen, 20s, 30s, 40s, 50s, 60+) and one short phrase (hair, dress: period or modern); mixed: true when the stills of that face show different people. After a face's stills may come one sheet of its candidate head shots, numbered in each tile's corner (C marks the cast step's own pick). All of them are this person by our face check, so judge only the picture: portrait = the number of the best shot (the whole face visible, nothing in front of it: no other head, hair, hand, object over it; no second face in the picture; eyes open, facing the camera, little or no subtitle over the face), null when none qualifies; unfit = the numbers that fail those (may be empty). Keep C when it is as good as any.\n# I.faces\n";
 

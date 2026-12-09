@@ -475,6 +475,14 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
         if (!ReferenceEquals(used, claims) || res["rosterFixesApplied"] is JsonValue rv && rv.GetValue<int>() > 0) prev = Prev(wins, used);   // the W blocks carry the corrected roster entries too
         // D group: [H, W[all], K], D.0 warms it, then plot, description, cast, tags together
         var DD = h + prev + Windowed.K(src); var dkey = $"dh-{id}-D";
+            var tagIds = Windowed.TagIds(DD);
+            JsonObject Tags(JsonObject v)
+            {   // T4: the checklist answer -> tropes; skipped rows count as no (one line names them); ids outside the list are dropped
+                var (t, miss, unk) = Windowed.FromChecklist(v, tagIds);
+                if (miss.Count > 0) errorLine($"{id}: tags checklist skipped {miss.Count} of {tagIds.Count} rows (counted as no): {string.Join(", ", miss)}");
+                if (unk.Count > 0) errorLine($"{id}: tags checklist ids outside the list dropped: {string.Join(", ", unk)}");
+                return t;
+            }
         var outs = new JsonObject();
         string[] dsteps = ["plot", "description", "cast", "tags"];
         if (fromK > 3 && dsteps.All(k => File.Exists(Path.Combine(dir, k + ".json")))) foreach (var k in dsteps) outs[k] = Load(Path.Combine(dir, k + ".json"));
@@ -482,13 +490,13 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
         {
             await CallAsync("D.0", "plot", DD, Windowed.IData("record_plot"), dkey, null, ct);
             var got = await Task.WhenAll(dsteps.Select(async k => (k, v: await CallAsync("D." + k, k, DD, Windowed.ID(src, k, DD, DescribeTools.NameOf(k)!), dkey, null, ct))));
-            foreach (var (k, v) in got) { if (v == null) return Done("failed", $"{k} has no answer"); outs[k] = v; Save(Path.Combine(dir, k + ".json"), v); }
+            foreach (var (k, v) in got) { if (v == null) return Done("failed", $"{k} has no answer"); outs[k] = k == "tags" ? Tags(v) : v; Save(Path.Combine(dir, k + ".json"), outs[k]); }
             // 0.13.175 T1 no-tags: a tags answer with no list tag is asked once more (as an invalid answer is); still none -> a problem row (Entry.FromStepsV3)
             if (!Windowed.HasListTags(outs["tags"]))
             {
                 errorLine($"{id}: tags answer has no list tag; asking again");
                 var t2 = await CallAsync("D.tags.retry", "tags", DD, Windowed.ID(src, "tags", DD, DescribeTools.NameOf("tags")!) + Windowed.NoTagsRetry, dkey, null, ct);
-                if (t2 != null && Windowed.HasListTags(t2)) { outs["tags"] = t2; Save(Path.Combine(dir, "tags.json"), t2); }
+                if (t2 != null && Tags(t2) is var t2t && Windowed.HasListTags(t2t)) { outs["tags"] = t2t; Save(Path.Combine(dir, "tags.json"), t2t); }
             }
                 // cast.json here is the cast step's raw answer, before the repair and the cast merges; the result is v3/cast/checked.json (WindowedEntry.Build)
         }
