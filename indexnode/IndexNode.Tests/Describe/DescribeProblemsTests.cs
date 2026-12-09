@@ -110,6 +110,16 @@ public class DescribeProblemsTests
     }
 
     [Fact]
+    public void The_faces_calls_raw_answer_goes_to_v3_faces_reply_txt()
+    {
+        var d = Run();
+        File.WriteAllText(Path.Combine(d, "faces.reply.json"), """{"faces":[{"face":8,"c":"c1","portrait":0,"unfit":[1,2,3]}]}""");
+        Rows(d);
+        var rep = JsonNode.Parse(File.ReadAllText(Path.Combine(d, WindowedEntry.Sub, "faces", "reply.txt")))!;
+        Assert.Equal(0, (int)rep["faces"]![0]!["portrait"]!);   // the answer as the model gave it, before the fold and the remap
+    }
+
+    [Fact]
     public void A_failing_check_is_a_problem_row_and_no_refusal()
     {
         var rows = Rows(Run());

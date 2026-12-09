@@ -30,11 +30,15 @@ public static class PortraitRank
     /// <summary>The sheet's tile labels: the sheet number, "C" after it for the code pick ("3C").</summary>
     public static List<string> Labels(IReadOnlyList<Cand> kept) => kept.Select((c, i) => c.Code ? $"{i}C" : i.ToString()).ToList();
 
-    /// <summary>The reduced numbered sheet: the kept head shots (any size, resized to 160x200) in rank order, 4 columns, each tile's label in its corner; shrunk to width px.</summary>
-    public static byte[] Sheet(IReadOnlyList<byte[]> tiles, IReadOnlyList<string> labels, int width, int cols = 4, int tileW = 160, int tileH = 200, int gap = 4)
+    /// <summary>0.13.171 P2: the sheet's columns for n tiles, so a tile stays about 130 px or wider at the default 400 px: 1 for one, 2 for up to 4, else 3.</summary>
+    public static int Cols(int n) => n <= 1 ? 1 : n <= 4 ? 2 : 3;
+
+    /// <summary>The reduced numbered sheet: the kept head shots (any size, resized to 160x200) in rank order, <see cref="Cols"/> columns unless cols is given, each tile's label in its corner; shrunk to width px.</summary>
+    public static byte[] Sheet(IReadOnlyList<byte[]> tiles, IReadOnlyList<string> labels, int width, int cols = 0, int tileW = 160, int tileH = 200, int gap = 4)
     {
         var ims = tiles.Select(t => { var im = Imaging.DecodeJpeg(t); return im.W == tileW && im.H == tileH ? im : Imaging.Resize(im, tileW, tileH); }).ToList();
-        var g = Imaging.Grid(ims, Math.Min(cols, Math.Max(1, ims.Count)), gap);
+        cols = Math.Min(cols > 0 ? cols : Cols(ims.Count), Math.Max(1, ims.Count));
+        var g = Imaging.Grid(ims, cols, gap);
         for (int k = 0; k < ims.Count; k++) SheetCommand.DrawText(g, gap + k % cols * (tileW + gap), gap + k / cols * (tileH + gap), labels[k], 4);
         var w = Math.Min(width, g.W); var h = (int)Math.Round(g.H * (double)w / g.W);
         return Imaging.EncodeJpeg(w == g.W ? g : Imaging.Resize(g, w, h), 80);

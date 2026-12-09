@@ -67,11 +67,37 @@ public class PortraitRankTests
         byte[] Tile(byte v) { var im = Rgb.Blank(320, 400, v); return Imaging.EncodeJpeg(im, 90); }
         var jpg = PortraitRank.Sheet([Tile(10), Tile(120), Tile(240), Tile(60), Tile(200)], ["0", "1 C", "2", "3", "4"], 10000);
         var im = Imaging.DecodeJpeg(jpg);
-        Assert.Equal(4 * 160 + 5 * 4, im.W); Assert.Equal(2 * 200 + 3 * 4, im.H);   // 5 tiles: 4 columns, 2 rows
+        Assert.Equal(3 * 160 + 4 * 4, im.W); Assert.Equal(2 * 200 + 3 * 4, im.H);   // 0.13.171 P2: 5 tiles: 3 columns, 2 rows
         int Px(int x, int y) => im.Data[(y * im.W + x) * 3];
         Assert.InRange(Px(168 + 80, 4 + 150), 100, 140);      // tile 1 (second) where the sheet says 1
-        Assert.InRange(Px(4 + 80, 208 + 150), 180, 220);      // tile 4 starts row 2
+        Assert.InRange(Px(168 + 80, 208 + 150), 180, 220);    // tile 4 is row 2, column 2
         Assert.True(Imaging.DecodeJpeg(PortraitRank.Sheet([Tile(1), Tile(2)], ["0", "1"], 300)).W <= 300);
+    }
+
+    [Fact]
+    public void Sheet_columns_keep_tiles_at_least_130_px_wide_at_400()
+    {
+        Assert.Equal(1, PortraitRank.Cols(1)); Assert.Equal(2, PortraitRank.Cols(2)); Assert.Equal(2, PortraitRank.Cols(4));
+        Assert.Equal(3, PortraitRank.Cols(5)); Assert.Equal(3, PortraitRank.Cols(6)); Assert.Equal(3, PortraitRank.Cols(8));
+        byte[] Tile(byte v) => Imaging.EncodeJpeg(Rgb.Blank(160, 200, v), 90);
+        for (int n = 2; n <= 8; n++)
+        {
+            var c = PortraitRank.Cols(n); var gridW = c * 160 + (c + 1) * 4;
+            Assert.True(400.0 / gridW * 160 >= 128, $"{n} tiles: {400.0 / gridW * 160:0} px a tile");
+            var w = Imaging.DecodeJpeg(PortraitRank.Sheet(Enumerable.Range(0, n).Select(i => Tile((byte)(i * 20))).ToList(), Enumerable.Range(0, n).Select(i => i.ToString()).ToList(), 400)).W;
+            Assert.Equal(Math.Min(400, gridW), w);
+        }
+        // four tiles (the owner's lIh1mz4qH-M face 8): two by two, about 195 px a tile against 97 in one row
+        Assert.Equal(2 * 160 + 3 * 4, Imaging.DecodeJpeg(PortraitRank.Sheet([Tile(1), Tile(2), Tile(3), Tile(4)], ["0", "1", "2", "3"], 10000)).W);
+    }
+
+    [Fact]
+    public void Faces_instruction_makes_another_persons_body_unfit_and_a_clean_tile_win()
+    {
+        var h = Windowed.IFacesHead;
+        Assert.Contains("ANY part of another person in the tile makes it unfit", h);
+        foreach (var w in new[] { "an arm", "hands", "another head", "a shoulder" }) Assert.Contains(w, h);
+        Assert.Contains("only this person beats any tile with someone else in it", h);
     }
 
     [Fact]

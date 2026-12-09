@@ -550,6 +550,8 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
                 var fv2 = await CallAsync("faces.retry", "faces", DD, ifc + $"\nYour previous answer was invalid: {bad}. Answer again: one row per face listed, face = that face's number.\n", $"dh-{id}-F", ims, ct, labels);
                 if (fv2 != null) { fv = fv2; bad = Windowed.FacesInvalid(fv, blocks); }
             }
+            // 0.13.171 P1: the faces call's raw answer is kept (v3/faces/reply.txt, as tags), so a pick can be read back
+            if (fv != null) Save(Path.Combine(dir, "faces.reply.json"), (JsonObject)fv.DeepClone());
             if (fv != null)
             {
                 var fold = Windowed.FoldFaces(fv, blocks, roster); if (bad != null) fold["invalid"] = bad;

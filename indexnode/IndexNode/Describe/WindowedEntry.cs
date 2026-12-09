@@ -77,6 +77,7 @@ public static class WindowedEntry
         Put(Path.Combine("critic", "decision.json"), critic!.DeepClone());
         Put(Path.Combine("review", "corrections.json"), new JsonObject { ["v"] = 1, ["after"] = new JsonObject(), ["corrections"] = new JsonArray(), ["note"] = "windowed flow: no review step" });
         Put(Path.Combine("tags", "reply.txt"), tags!.DeepClone());
+        if (Load(Path.Combine(dir, "faces.reply.json")) is { } fr) Put(Path.Combine("faces", "reply.txt"), fr);   // 0.13.171 P1: the faces call's raw answer
         return (v3, bad, fix);
     }
 
