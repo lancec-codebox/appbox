@@ -127,7 +127,7 @@ public static class SiteCommands
     /// <summary>0.13.166 describe run --upload <id> --out <folder> [--export <folder> | --src <entries root>] [--from step]: the windowed flow (local files only, no store writes).</summary>
     static async Task<int> DescribeRunAsync(Args a)
     {
-        var id = a.Get("upload") ?? throw new ArgumentException("describe run --upload <id> --out <folder> [--export <export folder> | --src <entries root>] [--from gate|windows|fixup|d|faces|critic] [--writer-model ..] [--fixup on|off] [--fixup-base-url ..]");
+        var id = a.Get("upload") ?? throw new ArgumentException("describe run --upload <id> --out <folder> [--export <export folder> | --src <entries root>] [--from gate|windows|fixup|d|faces|critic] [--to faces] [--writer-model ..] [--fixup on|off] [--fixup-base-url ..]");
         var outDir = a.Get("out") ?? throw new ArgumentException("describe run needs --out <folder>");
         var cfg = NodeConfig.Load(); var ai = AiConfig.Resolve(cfg.Ai, k => a.Get(k), Environment.GetEnvironmentVariable);
         var rc = DescribeRunConfig.Resolve(cfg.DescribeRun, ai, k => a.Get(k), Environment.GetEnvironmentVariable);
@@ -148,10 +148,11 @@ public static class SiteCommands
         {
             src = a.Get("export") ?? Path.Combine(a.Get("src") ?? Environment.GetEnvironmentVariable("INDEXNODE_DESCRIBE_SRC") ?? ".", id);
             if (!Directory.Exists(src)) throw new ArgumentException("no export folder " + src);
+            gathered = a.Has("gathered");   // a stored stage run's <work>/<id>/src (a gather folder): re-run a step locally, no store read
         }
-        var res = await new WindowedRun(Commands.NewHttp(), rc) { GatheredSource = gathered, RulesHash = rulesHash }.RunAsync(id, src, outDir, a.Get("from") ?? "gate", CancellationToken.None);
+        var res = await new WindowedRun(Commands.NewHttp(), rc) { GatheredSource = gathered, RulesHash = rulesHash, StopAfterFaces = a.Get("to") == "faces" }.RunAsync(id, src, outDir, a.Get("from") ?? "gate", CancellationToken.None);
         Console.WriteLine(res.ToJsonString());
-        return Windowed.PyStr(res["state"]) == "written" ? 0 : Windowed.PyStr(res["state"]) == "gated" ? 2 : 1;
+        return Windowed.PyStr(res["state"]) is "written" or "faces" ? 0 : Windowed.PyStr(res["state"]) == "gated" ? 2 : 1;
     }
 
     public static async Task<int> DescribeAsync(Args a)

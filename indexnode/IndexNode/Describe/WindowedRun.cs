@@ -106,6 +106,9 @@ public sealed class DescribeRunConfig
 /// </summary>
 public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<TimeSpan, CancellationToken, Task>? delay = null, Action<string>? error = null)
 {
+    /// <summary>describe run --to faces: stop right after the faces call (a faces-only re-pick from stored run folders; no critic, no problem repair).</summary>
+    public bool StopAfterFaces { get; init; }
+
     public static readonly string[] StepOrder = ["gate", "windows", "fixup", "d", "faces", "critic"];
     /// <summary>The prompt and tool set this run sends (result.json "promptSet"); tags-5 (2026-12-08): record_tags gained wakesAs, so every cached prefix changed once.</summary>
     public const string PromptSet = "tags-7";
@@ -525,7 +528,7 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
             // 0.13.171 fold fix: stills introduced by face id, one row per face; an invalid answer (unknown or repeated id, too many rows) is asked again once with the error
             var labels = Windowed.FaceLabels(blocks); var ifc = Windowed.IFaces(blocks);
             // 0.13.174 portrait pick: after each face's stills, ONE small numbered sheet of its candidate head shots (the cast step's sheet_<face>.jpg, 4 x 3 tiles of 160 x 200)
-            var pickN = new Dictionary<int, int>(); double durationSec = PickDuration(src); var pickKept = new Dictionary<int, List<PortraitRank.Cand>>();
+            var pickN = new Dictionary<int, int>(); double durationSec = PickDuration(src); var pickKept = new Dictionary<int, List<PortraitRank.Cand>>(); var pickPref = new Dictionary<int, IReadOnlyList<int>>();
             {
                 var fo = Windowed.FaceOfImages(blocks); var ims2 = new List<string>(); var lab2 = new List<string?>(); var pdir = Path.Combine(dir, "faces-pick"); int pwidth = cfg.PickWidth ?? 400;
                 for (int i = 0; i < ims.Count; i++)
@@ -534,17 +537,17 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
                     if (i + 1 < fo.Count && fo[i + 1] == fo[i]) continue;
                     var pin = Path.Combine(src, "picks", $"{fo[i]}.json");
                     if (File.Exists(pin))
-                    {   // P2: code decides who (ranked by closeness to the face's centroid, floor, at most 8, the code pick "C"); the model only picks the shot
+                    {   // P2: code decides who (closeness to the face's centroid, floor, at most 8, the code pick kept when it passes); the model picks the shot blind
                         var pj = (JsonObject)JsonNode.Parse(File.ReadAllText(pin))!; var (cs, code) = PortraitRank.Parse(pj);
                         var late = PortraitRank.Late(pj, durationSec);   // P3: no end-of-story look (after 0.75 of the duration) is offered
                         var kept = PortraitRank.Rank(cs.Where(c => !late.Contains(c.K)).ToList(), code is { } c0 && !late.Contains(c0.K) ? code : null, cfg.PickFloor ?? PortraitRank.DefaultFloor);
                         string Tile(PortraitRank.Cand c) => Path.Combine(src, "picks", c.K == PortraitRank.CodeOnly ? $"code_{fo[i]}.jpg" : $"hs_{fo[i]}_{c.K}.jpg");
-                        kept = kept.Where(c => File.Exists(Tile(c))).ToList(); pickKept[fo[i]] = kept;
+                        kept = PortraitRank.ByTime(kept.Where(c => File.Exists(Tile(c))).ToList(), k => PortraitRank.TimeOf(pj, k)); pickKept[fo[i]] = kept; pickPref[fo[i]] = PortraitRank.Preference(kept);   // blind: time order, plain numbers
                         errorLine($"{id}: face {fo[i]} pick candidates: " + string.Join(" ", cs.OrderByDescending(c => c.Cos).Select(c => $"{c.K}={c.Cos:0.00}@{PortraitRank.TimeOf(pj, c.K):0}s{(late.Contains(c.K) ? "L" : "")}{(kept.Any(x => x.K == c.K) ? "" : "x")}")) + $"; code {(code is { } cc ? $"{cc.K}={cc.Cos:0.00}@{PortraitRank.TimeOf(pj, cc.K):0}s{(late.Contains(cc.K) ? " LATE (after " + Publish.CoverLateFraction + " of " + durationSec.ToString("0") + "s)" : "")}" : "none")}; kept {kept.Count}");
                         if (kept.Count == 0) continue;   // none passes the floor: no sheet, the cast step's portrait stands (problem row as before)
                         Directory.CreateDirectory(pdir); var op = Path.Combine(pdir, $"sheet_{fo[i]}.jpg");
                         File.WriteAllBytes(op, PortraitRank.Sheet(kept.Select(c => File.ReadAllBytes(Tile(c))).ToList(), PortraitRank.Labels(kept), pwidth));
-                        ims2.Add(op); lab2.Add($"Face f{fo[i]}: candidate head shots 0..{kept.Count - 1}, left to right, top to bottom (the number is in each tile's corner; C = the cast step's own pick). All are this person by our face check: judge only the picture"); pickN[fo[i]] = kept.Count;
+                        ims2.Add(op); lab2.Add($"Face f{fo[i]}: candidate head shots 0..{kept.Count - 1}, left to right, top to bottom, in story order (the number is in each tile's corner)"); pickN[fo[i]] = kept.Count;
                         continue;
                     }
                     var sheet = Path.Combine(src, "images", $"sheet_{fo[i]}.jpg");
@@ -570,12 +573,13 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
             if (fv != null)
             {
                 var fold = Windowed.FoldFaces(fv, blocks, roster); if (bad != null) fold["invalid"] = bad;
-                foreach (var note in Windowed.GuardPicks(fold, pickN)) errorLine($"{id}: portrait pick dropped: {note}");
+                foreach (var note in Windowed.GuardPicks(fold, pickN, pickPref)) errorLine($"{id}: portrait pick dropped: {note}");
                     foreach (var fr in (fold["faces"] as JsonArray ?? []).OfType<JsonObject>()) if (fr["face"] is JsonValue fx && fx.TryGetValue<int>(out var fn) && pickKept.TryGetValue(fn, out var kp)) PortraitRank.Remap(fr, kp);
                 fold["pickWidth"] = cfg.PickWidth ?? 400;
                 Save(Path.Combine(dir, "faces.json"), fold);
             }
         }
+        if (StopAfterFaces) return Done("faces");   // describe run --to faces: a faces-only re-pick, nothing after it runs
         // critic: a setting, off by default (0.13.171); when on its problems only add rows to the problem record
         JsonObject dec;
         if (cfg.Critic == true) { var cr = await CallAsync("critic", "critic", DD, Windowed.ICritic(outs), dkey, null, ct); dec = Windowed.CriticDecision(cr); }

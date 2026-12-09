@@ -47,6 +47,29 @@ public class PortraitPickTests
     }
 
     [Fact]
+    public void Blind_sheet_fallback_uses_the_hidden_match_order_not_the_sheet_order()
+    {   // blind pick: tiles are in time order; the guard falls back to the best-matching tile, which the model never sees
+        var f = Fold("""[{"face":5,"c":"c2","portrait":2,"unfit":[2]}]""");
+        var notes = Windowed.GuardPicks(f, new Dictionary<int, int> { [5] = 4 }, new Dictionary<int, IReadOnlyList<int>> { [5] = [2, 3, 0, 1] });
+        Assert.Equal(3, (int)f["faces"]![0]!["portrait"]!);
+        Assert.Single(notes);
+    }
+
+    [Fact]
+    public void The_why_is_kept_in_the_fold_and_remap_keeps_pickCode_and_pickCands()
+    {
+        var blocks = JsonNode.Parse("""[{"type":"image","path":"f5_0.jpg"}]""")!.AsArray();
+        var fv = JsonNode.Parse("""{"faces":[{"face":5,"c":"c2","sure":"high","portrait":1,"portraitWhy":"eyes open, frontal, calm","unfit":[]}]}""")!.AsObject();
+        var fold = Windowed.FoldFaces(fv, blocks, new JsonArray());
+        var r = (JsonObject)fold["faces"]![0]!;
+        Assert.Equal("eyes open, frontal, calm", (string?)r["portraitWhy"]);
+        Windowed.GuardPicks(fold, new Dictionary<int, int> { [5] = 2 });
+        PortraitRank.Remap(r, [new PortraitRank.Cand(4, 0.9, true), new PortraitRank.Cand(1, 0.8, false)]);
+        Assert.Equal(1, (int)r["portrait"]!); Assert.Null(r["pickCode"]); Assert.Equal(2, r["pickCands"]!.AsArray().Count);
+        Assert.Equal("eyes open, frontal, calm", (string?)r["portraitWhy"]);
+    }
+
+    [Fact]
     public void A_pick_that_is_also_unfit_is_dropped_when_every_tile_is_unfit()
     {
         var f = Fold("""[{"face":5,"c":"c2","portrait":4,"unfit":[0,1,2,3,4]}]""");
