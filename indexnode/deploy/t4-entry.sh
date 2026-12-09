@@ -7,16 +7,16 @@
 # Node name: INDEXNODE_NODE_NAME, else t4-N from the app name ddindex-t4-N. Releases are public: no credential.
 set -u
 BASE="${INDEXNODE_RELEASE_BASE:-https://github.com/lancec-codebox/appbox/releases/download}"
-REPO_API="https://api.github.com/repos/lancec-codebox/appbox/releases?per_page=50"
+LATEST_JSON="$BASE/indexnode-latest/latest.json"   # the fixed release indexnode-latest: no GitHub API listing
 V="${INDEXNODE_VERSION:-latest}"; V="${V#v}"
 APP="${CONTAINER_APP_NAME:-$(hostname)}"
 NAME="${INDEXNODE_NODE_NAME:-$(echo "$APP" | sed -n 's/^ddindex-\(t4-[0-9][0-9]*\).*/\1/p')}"; NAME="${NAME:-$APP}"
 fail() { echo "$1"; sleep 600; exit 1; }
 mkdir -p /tmp/home/ix /tmp/home/cfg /tmp/home/work
 cd /tmp/home
-if [ "$V" = "latest" ]; then   # the highest indexnode-vX.Y.Z release (the repo's own "latest" is Medusa's)
+if [ "$V" = "latest" ]; then   # the version latest.json of indexnode-latest names (the repo's own "latest" is Medusa's)
   for i in 1 2 3 4 5; do
-    V=$(curl -fsSL -H 'User-Agent: indexnode-t4' "$REPO_API" | grep -o '"tag_name": *"indexnode-v[0-9][0-9.]*"' | sed 's/.*indexnode-v//; s/"//' | sort -t. -k1,1n -k2,2n -k3,3n | tail -1) && [ -n "$V" ] && break
+    V=$(curl -fsSL "$LATEST_JSON" | tr -d ' \n' | grep -o '"version":"[0-9][0-9.]*"' | grep -o '[0-9][0-9.]*') && [ -n "$V" ] && break
     V=latest; sleep 20
   done
   [ "$V" != "latest" ] || fail "t4 boot: no release found"

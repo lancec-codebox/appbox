@@ -70,15 +70,13 @@ public static class EnsureCommand
         catch { return false; }
     }
 
-    /// <summary>The highest indexnode-v* release (the repo's "latest" release is Medusa's, so it can't be used).</summary>
+    /// <summary>The newest IndexNode version: latest.json of the fixed release indexnode-latest (a plain download URL, no GitHub API listing;
+    /// the repo's own "latest" release is Medusa's). The versioned release of that version is then downloaded and checked as before.</summary>
     static async Task<string> LatestAsync(HttpClient http, CancellationToken ct)
     {
-        using var doc = JsonDocument.Parse(await http.GetStringAsync($"https://api.github.com/repos/{Repo}/releases?per_page=50", ct));
-        var versions = doc.RootElement.EnumerateArray()
-            .Where(r => !r.GetProperty("draft").GetBoolean() && !r.GetProperty("prerelease").GetBoolean())
-            .Select(r => r.GetProperty("tag_name").GetString() ?? "").Where(t => t.StartsWith("indexnode-v", StringComparison.Ordinal))
-            .Select(t => t["indexnode-v".Length..]).Where(v => Version.TryParse(v, out _)).ToList();
-        if (versions.Count == 0) throw new InvalidOperationException("no indexnode releases found");
-        return versions.OrderByDescending(Version.Parse).First();
+        using var doc = JsonDocument.Parse(await http.GetStringAsync($"https://github.com/{Repo}/releases/download/indexnode-latest/latest.json", ct));
+        var v = doc.RootElement.GetProperty("version").GetString() ?? "";
+        if (!Version.TryParse(v, out _)) throw new InvalidOperationException($"indexnode-latest/latest.json has no usable version ({v})");
+        return v;
     }
 }
