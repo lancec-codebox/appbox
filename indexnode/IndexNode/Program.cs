@@ -179,6 +179,7 @@ public static class Program
         }
         catch (StorageBudgetExceeded e) { Console.Error.WriteLine("error: " + e.Message); if (StoreMeter.Current.Total > 0) Console.Error.WriteLine(StoreMeter.Current.TableText()); return 1; }
         catch (QueueNotMigratedException e) { Console.Error.WriteLine(e.Message); return 1; }
+        catch (IndexNode.Copilot.CopilotDeniedException e) { Console.Error.WriteLine("error: " + e.Message + " (finished work is kept; run again to continue)"); return IndexNode.Copilot.CopilotDeniedException.ExitCode; }
         catch (Exception e)
         {
             Console.Error.WriteLine("error: " + Redact.Sas(e.Message));

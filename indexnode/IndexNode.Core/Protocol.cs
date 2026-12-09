@@ -482,6 +482,8 @@ public sealed class ControlFile
     public string? NodeVersion { get; set; }
     /// <summary>0.13.169: the exit code of a node that left for a newer version (EX_TEMPFAIL: try again).</summary>
     public const int ExitRestartForVersion = 75;
+    /// <summary>A refused Copilot token (CopilotDeniedException, after one renewal): finished work is kept, run again to continue. Never 75: that one means fetch the newest release.</summary>
+    public const int ExitCopilotDenied = 76;
     /// <summary>0.13.169: true when <paramref name="wanted"/> is a later version than <paramref name="own"/> (numeric parts; a "-suffix" or "+build" is ignored). False when either does not parse: a node never leaves over a value it cannot read.</summary>
     public static bool IsNewer(string? wanted, string? own)
     {

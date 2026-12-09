@@ -12,6 +12,9 @@ namespace IndexNode;
 public sealed class DescribeRunConfig
 {
     public string? WriterBaseUrl { get; set; }
+    /// <summary>0.13.172: "copilot" sends every writer (Luna) call straight to GitHub Copilot (CopilotAi: GitHub token from INDEXNODE_COPILOT_GITHUB_TOKEN or githubToken in &lt;config dir&gt;/copilot.json), ignoring the writer base URL, key and fallback; anything else (default) keeps the writer base URL. Flag --ai-provider, env INDEXNODE_AI_PROVIDER. Fix-up and repair are not affected.</summary>
+    public string? AiProvider { get; set; }
+    public bool CopilotWriter => string.Equals(AiProvider, IndexNode.Copilot.CopilotAi.BaseUrlSetting, StringComparison.OrdinalIgnoreCase);
     public string? WriterKey { get; set; }
     public string? WriterModel { get; set; }
     public string? WriterEffort { get; set; }
@@ -61,6 +64,7 @@ public sealed class DescribeRunConfig
         var fx = F("fixup", "FIXUP", file?.Fixup is { } b ? (b ? "on" : "off") : null)?.ToLowerInvariant();
         return new DescribeRunConfig
         {
+            AiProvider = Pick(flag("ai-provider"), env("INDEXNODE_AI_PROVIDER"), file?.AiProvider)?.ToLowerInvariant(),
             WriterBaseUrl = Pick(F("writer-base-url", "WRITER_BASE_URL", file?.WriterBaseUrl), ai.BaseUrl),
             WriterKey = Pick(F("writer-key", "WRITER_KEY", file?.WriterKey), ai.Key),
             WriterModel = Pick(F("writer-model", "WRITER_MODEL", file?.WriterModel), DefaultWriterModel),
@@ -92,7 +96,8 @@ public sealed class DescribeRunConfig
     }
 
     /// <summary>One line without keys.</summary>
-    public string Describe() => $"writer={WriterModel} effort={WriterEffort} api={WriterApi} base-url={WriterBaseUrl ?? "(none)"} fallback={WriterFallbackBaseUrl ?? "(none)"}; fixup={(Fixup == true ? "on" : "off")} model={FixupModel} effort={FixupEffort} base-url={FixupBaseUrl ?? "(none)"}; rules={RulesFile ?? "(store)"} backlog={FixupBacklog} allow-unfixed={(AllowUnfixed == true ? "on" : "off")}; critic={(Critic == true ? "on" : "off")}; roster={Roster ?? "windowed"}; repair model={RepairModel} base-url={RepairBaseUrl ?? "(none)"}";
+    public string Describe() => $"writer={WriterModel} effort={WriterEffort} api={WriterApi} {(CopilotWriter ? "provider=copilot endpoint=copilot-direct (api.githubcopilot.com; no base URL, no fallback)" : $"base-url={Endpoint(WriterBaseUrl)} fallback={Endpoint(WriterFallbackBaseUrl)}")}; fixup={(Fixup == true ? "on" : "off")} model={FixupModel} effort={FixupEffort} base-url={Endpoint(FixupBaseUrl)}; rules={RulesFile ?? "(store)"} backlog={FixupBacklog} allow-unfixed={(AllowUnfixed == true ? "on" : "off")}; critic={(Critic == true ? "on" : "off")}; roster={Roster ?? "windowed"}; repair model={RepairModel} base-url={Endpoint(RepairBaseUrl)}";
+    static string Endpoint(string? u) => WindowedRun.Endpoint(u);
 }
 
 /// <summary>
@@ -109,6 +114,8 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
     readonly object lk = new();
     string callsFile = "";
     string drama = "";
+    /// <summary>0.13.172: the HttpClient for Copilot writer calls (tests); default the process's shared CopilotAi client.</summary>
+    public HttpClient? CopilotHttp { get; init; }
 
     static void Save(string file, JsonNode? n) => File.WriteAllText(file, n?.ToJsonString(Roster.Pretty) ?? "null");
     static JsonObject? Load(string file) => File.Exists(file) ? JsonNode.Parse(File.ReadAllText(file)) as JsonObject : null;
@@ -163,12 +170,12 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
     {
         var body = WriterBody(step, shared, instr, key, images, labels); var tool = DescribeTools.NameOf(step)!;
         var sw = Stopwatch.StartNew(); string? err = null, route = null; JsonObject? d = null;
-        var routes = new List<(string Name, string? Url, string? Key)> { ("writer", cfg.WriterBaseUrl, cfg.WriterKey) };
-        if (!string.IsNullOrWhiteSpace(cfg.WriterFallbackBaseUrl)) routes.Add(("fallback", cfg.WriterFallbackBaseUrl, cfg.WriterFallbackKey ?? cfg.WriterKey));
+        var routes = new List<(string Name, string? Url, string? Key)> { cfg.CopilotWriter ? ("copilot", IndexNode.Copilot.CopilotAi.PlaceholderBase, null) : ("writer", cfg.WriterBaseUrl, cfg.WriterKey) };
+        if (!cfg.CopilotWriter && !string.IsNullOrWhiteSpace(cfg.WriterFallbackBaseUrl)) routes.Add(("fallback", cfg.WriterFallbackBaseUrl, cfg.WriterFallbackKey ?? cfg.WriterKey));
         foreach (var (name, url, k) in routes)
         {
             route = name; err = null; d = null;
-            var client = new AiClient(http, new AiConfig { BaseUrl = url, Key = k });
+            var client = new AiClient(name == "copilot" ? CopilotHttp ?? IndexNode.Copilot.CopilotAi.Http() : http, new AiConfig { BaseUrl = url, Key = k });
             double waited = 0;
             for (int attempt = 1; attempt < 40; attempt++)
             {
