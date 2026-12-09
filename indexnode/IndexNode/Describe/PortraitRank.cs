@@ -27,8 +27,8 @@ public static class PortraitRank
         return kept;
     }
 
-    /// <summary>The sheet's tile labels: the sheet number, "C" after it for the code pick ("3 C").</summary>
-    public static List<string> Labels(IReadOnlyList<Cand> kept) => kept.Select((c, i) => c.Code ? $"{i} C" : i.ToString()).ToList();
+    /// <summary>The sheet's tile labels: the sheet number, "C" after it for the code pick ("3C").</summary>
+    public static List<string> Labels(IReadOnlyList<Cand> kept) => kept.Select((c, i) => c.Code ? $"{i}C" : i.ToString()).ToList();
 
     /// <summary>The reduced numbered sheet: the kept head shots (any size, resized to 160x200) in rank order, 4 columns, each tile's label in its corner; shrunk to width px.</summary>
     public static byte[] Sheet(IReadOnlyList<byte[]> tiles, IReadOnlyList<string> labels, int width, int cols = 4, int tileW = 160, int tileH = 200, int gap = 4)

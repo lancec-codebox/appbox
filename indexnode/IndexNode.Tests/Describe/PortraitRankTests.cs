@@ -29,7 +29,7 @@ public class PortraitRankTests
     {
         var kept = PortraitRank.Rank(C(0.9, 0.89, 0.88, 0.87, 0.86, 0.85, 0.84, 0.83, 0.82, 0.81, 0.80, 0.70), (11, 0.70), 0.65);
         Assert.Equal(8, kept.Count); Assert.Contains(kept, c => c.K == 11 && c.Code); Assert.DoesNotContain(kept, c => c.K == 7);
-        Assert.Equal("7 C", PortraitRank.Labels(kept)[7]);
+        Assert.Equal("7C", PortraitRank.Labels(kept)[7]);
     }
 
     [Fact]
@@ -37,7 +37,7 @@ public class PortraitRankTests
     {
         var kept = PortraitRank.Rank(C(0.7, 0.8), (PortraitRank.CodeOnly, 0.75), 0.65);
         Assert.Equal([1, PortraitRank.CodeOnly, 0], kept.Select(c => c.K));
-        Assert.Equal(["0", "1 C", "2"], PortraitRank.Labels(kept));
+        Assert.Equal(["0", "1C", "2"], PortraitRank.Labels(kept));
     }
 
     [Fact]
