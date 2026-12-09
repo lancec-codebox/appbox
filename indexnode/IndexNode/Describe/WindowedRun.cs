@@ -103,7 +103,7 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
 {
     public static readonly string[] StepOrder = ["gate", "windows", "fixup", "d", "faces", "critic"];
     /// <summary>The prompt and tool set this run sends (result.json "promptSet"); tags-5 (2026-12-08): record_tags gained wakesAs, so every cached prefix changed once.</summary>
-    public const string PromptSet = "tags-6";
+    public const string PromptSet = "tags-7";
     readonly Func<TimeSpan, CancellationToken, Task> sleep = delay ?? Task.Delay;
     readonly Action<string> errorLine = error ?? (s => Console.Error.WriteLine(s));
     readonly object lk = new();
@@ -476,10 +476,18 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
         // D group: [H, W[all], K], D.0 warms it, then plot, description, cast, tags together
         var DD = h + prev + Windowed.K(src); var dkey = $"dh-{id}-D";
             var tagIds = Windowed.TagIds(DD);
-            JsonObject Tags(JsonObject v)
-            {   // T4: the checklist answer -> tropes; skipped rows count as no (one line names them); ids outside the list are dropped
+            async Task<JsonObject> Tags(JsonObject v, string call)
+            {   // T4/T5: the checklist answer -> tropes; ids in neither yes nor no get ONE follow-up asking only them (same prefix), merged;
+                // still missing count as no (one line names them); ids outside the list are dropped
+                var (_, first, _) = Windowed.FromChecklist(v, tagIds);
+                if (first.Count > 0)
+                {
+                    errorLine($"{id}: tags answer left {first.Count} of {tagIds.Count} ids out of yes and no; asking those once");
+                    var more = await CallAsync(call + ".missing", "tags", DD, Windowed.ID(src, "tags", DD, DescribeTools.NameOf("tags")!) + Windowed.Followup(first), dkey, null, ct);
+                    v = Windowed.MergeFollowup(v, more);
+                }
                 var (t, miss, unk) = Windowed.FromChecklist(v, tagIds);
-                if (miss.Count > 0) errorLine($"{id}: tags checklist skipped {miss.Count} of {tagIds.Count} rows (counted as no): {string.Join(", ", miss)}");
+                if (miss.Count > 0) errorLine($"{id}: tags checklist left {miss.Count} of {tagIds.Count} ids in neither yes nor no after the follow-up (counted as no): {string.Join(", ", miss)}");
                 if (unk.Count > 0) errorLine($"{id}: tags checklist ids outside the list dropped: {string.Join(", ", unk)}");
                 return t;
             }
@@ -490,13 +498,13 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
         {
             await CallAsync("D.0", "plot", DD, Windowed.IData("record_plot"), dkey, null, ct);
             var got = await Task.WhenAll(dsteps.Select(async k => (k, v: await CallAsync("D." + k, k, DD, Windowed.ID(src, k, DD, DescribeTools.NameOf(k)!), dkey, null, ct))));
-            foreach (var (k, v) in got) { if (v == null) return Done("failed", $"{k} has no answer"); outs[k] = k == "tags" ? Tags(v) : v; Save(Path.Combine(dir, k + ".json"), outs[k]); }
+            foreach (var (k, v) in got) { if (v == null) return Done("failed", $"{k} has no answer"); outs[k] = k == "tags" ? await Tags(v, "D.tags") : v; Save(Path.Combine(dir, k + ".json"), outs[k]); }
             // 0.13.175 T1 no-tags: a tags answer with no list tag is asked once more (as an invalid answer is); still none -> a problem row (Entry.FromStepsV3)
             if (!Windowed.HasListTags(outs["tags"]))
             {
                 errorLine($"{id}: tags answer has no list tag; asking again");
                 var t2 = await CallAsync("D.tags.retry", "tags", DD, Windowed.ID(src, "tags", DD, DescribeTools.NameOf("tags")!) + Windowed.NoTagsRetry, dkey, null, ct);
-                if (t2 != null && Tags(t2) is var t2t && Windowed.HasListTags(t2t)) { outs["tags"] = t2t; Save(Path.Combine(dir, "tags.json"), t2t); }
+                if (t2 != null && await Tags(t2, "D.tags.retry") is var t2t && Windowed.HasListTags(t2t)) { outs["tags"] = t2t; Save(Path.Combine(dir, "tags.json"), t2t); }
             }
                 // cast.json here is the cast step's raw answer, before the repair and the cast merges; the result is v3/cast/checked.json (WindowedEntry.Build)
         }

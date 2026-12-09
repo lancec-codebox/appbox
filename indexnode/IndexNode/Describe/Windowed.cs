@@ -321,15 +321,41 @@ public static class Windowed
 
     /// <summary>T4: the tags instruction's answer form: a checklist over every id of K.</summary>
     public static string Checklist(int n) =>
-        $"\n# Answer form: a CHECKLIST\nGo down the tag list in K in order and answer EVERY tag, all {n} of them (the trope list, then the genre list), one row each, in list order: id, yes = true or false. " +
-        "For a yes give weight (central or present), times and why (full names), as the tag rules ask. For a no leave weight and why null and times empty: nothing else. " +
+        $"\n# Answer form: a CHECKLIST\nGo down the tag list in K in order and decide EVERY tag, all {n} of them (the trope list, then the genre list). " +
+        "Each yes tag is a row in yes, in list order: id, weight (central or present), times and why (full names), as the tag rules ask. " +
+        "Each no tag is only its id in no, in list order: no reason, nothing else. Every id of the list is in yes or in no. " +
         "The period, other and wakesAs are as the rules say.\n";
+
+    /// <summary>T5: the one follow-up when the answer left ids in neither yes nor no: those ids only, same form.</summary>
+    public static string Followup(IReadOnlyList<string> ids) =>
+        $"\nYour previous answer left these {ids.Count} tags of K in neither yes nor no: {string.Join(", ", ids)}. Decide each of them now, in the same form: yes rows (id, weight, times, why) and no ids. Only these ids; period, other and wakesAs may be left as before.\n";
+
+    /// <summary>T5: a first answer and its follow-up as one answer: yes rows and no ids together (the first answer's period, other and wakesAs).</summary>
+    public static JsonObject MergeFollowup(JsonObject first, JsonObject? more)
+    {
+        var o = (JsonObject)first.DeepClone();
+        if (more == null) return o;
+        foreach (var k in new[] { "yes", "no" })
+        {
+            var a = o[k] as JsonArray ?? new JsonArray(); o[k] = a;
+            foreach (var x in more[k] as JsonArray ?? []) a.Add(x?.DeepClone());
+        }
+        return o;
+    }
 
     /// <summary>T4: the checklist answer as the product's tags answer: tropes = the yes rows of list ids (weight present when missing), in list order; rows of ids outside the list are dropped as before;
     /// list ids the answer skipped count as no and come back in missing (one log line names them). The checklist is kept as checklist.</summary>
     public static (JsonObject Tags, List<string> Missing, List<string> Unknown) FromChecklist(JsonObject ans, IReadOnlyList<string> ids)
     {
         var set = ids.ToHashSet(); var rows = (ans["list"] as JsonArray ?? []).OfType<JsonObject>().ToList(); var seen = new HashSet<string>(); var unknown = new List<string>();
+        // T5: the slim form: yes rows and no ids, read as the checklist rows they stand for (yes rows first, so a tag in both lists is a yes)
+        if (ans["yes"] is JsonArray || ans["no"] is JsonArray)
+        {
+            rows = (ans["yes"] as JsonArray ?? []).OfType<JsonObject>().Select(y => { var c = (JsonObject)y.DeepClone(); c["yes"] = true; return c; }).ToList();
+            rows.AddRange((ans["no"] as JsonArray ?? []).Select(n => PyStr(n).Trim()).Where(n => n.Length > 0).Select(n => new JsonObject { ["id"] = n, ["yes"] = false }));
+            var pos = ids.Select((x, i) => (x, i)).GroupBy(p => p.x).ToDictionary(g => g.Key, g => g.First().i);
+            rows = rows.Select((r, i) => (r, i)).OrderBy(p => pos.TryGetValue(PyStr(p.r["id"]).Trim(), out var k) ? k : int.MaxValue).ThenBy(p => p.i).Select(p => p.r).ToList();   // list order, yes before no for an id in both
+        }
         var tropes = new JsonArray();
         foreach (var r in rows)
         {

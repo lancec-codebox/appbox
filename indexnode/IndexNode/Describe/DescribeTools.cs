@@ -42,9 +42,10 @@ public static class DescribeTools
         ("description", "record_description", "The description, title and official name.", () => O(("description", O(("en", S))), ("title", EnZh), ("officialName", OrNull(O(("zh", Null("string")), ("en", Null("string"))))))),
         ("cast", "record_cast", "The cast: role, villain, actor and who each is as first shown.", () => O(("cast", A(O(("c", S), ("role", S), ("villain", T("boolean")), ("actor", Null("string")), ("actorEn", Null("string")), ("who", S)))))),
         // T4 (owner 2026-12-09): the checklist form: every list tag answered yes or no in list order (T2/T3: 97 tags stable in 3 runs against 76, unstable central 10 against 20); Windowed.FromChecklist makes tropes of it
-        ("tags", "record_tags", "The period, every list tag answered yes or no in list order, other tags, wakesAs.", () => O(
+        ("tags", "record_tags", "The period, every list tag answered: the yes tags with weight, times and why, the ids of the no tags; other tags, wakesAs.", () => O(
             ("period", OrNull(O(("period", S), ("era", Null("string")), ("why", S)))),
-            ("list", A(O(("id", S), ("yes", T("boolean")), ("weight", new JsonObject { ["type"] = new JsonArray("string", "null"), ["enum"] = new JsonArray("central", "present", null) }), ("times", Times), ("why", Null("string"))))),
+            ("yes", A(O(("id", S), ("weight", Enum("central", "present")), ("times", Times), ("why", S)))),   // T5 (owner 2026-12-09): reasons for yes only
+            ("no", A(S)),
             ("other", A(O(("en", S), ("zh", S), ("times", Times)))),
             ("wakesAs", OrNull(O(("roles", A(S)), ("why", S), ("times", Times)))))),   // tags-5 (owner 2026-12-08): the role the lead wakes up as; labels are data (drama-index wakes.yaml)
         ("review", "record_review", "Corrections to the entry, each citing claims.", () => O(
