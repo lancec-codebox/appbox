@@ -134,3 +134,7 @@ jobs:
             if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" >/dev/null 2>&1; then echo "$TAG was created meanwhile: nothing to do"; exit 0; fi
             exit 1
           fi
+      - name: Update indexnode-latest (static URLs)
+        if: steps.free.outputs.free == 'true'
+        # fixed release + tag moved to this commit; binaries under version-free names, latest.json last
+        run: bash .github/scripts/indexnode-latest.sh dist "$VERSION" "$GITHUB_SHA"
