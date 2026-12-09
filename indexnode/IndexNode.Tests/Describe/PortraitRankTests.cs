@@ -75,6 +75,28 @@ public class PortraitRankTests
     }
 
     [Fact]
+    public void Late_candidates_are_dropped_before_ranking()
+    {
+        var input = JsonNode.Parse("""{"cands":[{"k":0,"t":100,"cos":0.8},{"k":1,"t":2250,"cos":0.9},{"k":2,"t":2251,"cos":0.95}],"code":{"k":2,"t":2251,"cos":0.95}}""")!.AsObject();
+        var late = PortraitRank.Late(input, 3000);   // limit 2250: at the limit stays, after it goes
+        Assert.Equal([2], late);
+        var (cs, code) = PortraitRank.Parse(input);
+        var kept = PortraitRank.Rank(cs.Where(c => !late.Contains(c.Item1)).ToList(), code is { } c0 && !late.Contains(c0.K) ? code : null);
+        Assert.Equal([1, 0], kept.Select(c => c.K)); Assert.DoesNotContain(kept, c => c.Code);   // the late code pick is not offered
+        Assert.Empty(PortraitRank.Late(input, 0));   // duration unknown: nothing late
+        Assert.Equal(2251, PortraitRank.TimeOf(input, 2));
+    }
+
+    [Fact]
+    public void All_late_leaves_no_candidate()
+    {
+        var input = JsonNode.Parse("""{"cands":[{"k":0,"t":2900,"cos":0.8}],"code":{"k":-1,"t":2950,"cos":0.9}}""")!.AsObject();
+        var late = PortraitRank.Late(input, 3000);
+        Assert.Equal([0, -1], late.OrderByDescending(x => x));
+        Assert.Empty(PortraitRank.Rank([], null));
+    }
+
+    [Fact]
     public void Inputs_score_each_candidate_against_its_centroid()
     {
         const int dim = 4;

@@ -73,14 +73,28 @@ public static class PortraitRank
             foreach (var e in cj.OfType<JsonObject>())
             {
                 int k = (int)e["k"]!; double t = (double)e["t"]!; var i = Match(t, Box(e["box"]));
-                list.Add(new JsonObject { ["k"] = k, ["face"] = i, ["cos"] = Math.Round(CastLogic.Cosine(Vec(i), cen), 4) }); times.Add((k, t));
+                list.Add(new JsonObject { ["k"] = k, ["face"] = i, ["t"] = t, ["cos"] = Math.Round(CastLogic.Cosine(Vec(i), cen), 4) }); times.Add((k, t));
             }
             var unm = mem.Where(x => (bool?)x.f["masked"] == false).ToList(); var pf = (unm.Count > 0 ? unm : mem).OrderByDescending(x => (double)x.f["quality"]!).First();
             var ck = times.Where(x => Math.Abs(x.T - (double)pf.f["t"]!) < 1e-3).Select(x => (int?)x.K).FirstOrDefault();
-            res[id] = new JsonObject { ["face"] = id, ["cands"] = list, ["code"] = new JsonObject { ["k"] = ck ?? CodeOnly, ["face"] = pf.i, ["cos"] = Math.Round(CastLogic.Cosine(Vec(pf.i), cen), 4) } };
+            res[id] = new JsonObject { ["face"] = id, ["cands"] = list, ["code"] = new JsonObject { ["k"] = ck ?? CodeOnly, ["face"] = pf.i, ["t"] = (double)pf.f["t"]!, ["cos"] = Math.Round(CastLogic.Cosine(Vec(pf.i), cen), 4) } };
         }
         return res;
     }
+
+    /// <summary>P3 (owner 2026-12-09): the site's own late limit. A candidate after <see cref="Publish.CoverLateFraction"/> of the duration (its time as cast/cand_&lt;face&gt;.json stores it)
+    /// is an end-of-story look, a spoiler: it is dropped before ranking. Returns the k of the late ones (the code pick's own k included when it is late: it is not offered either).</summary>
+    public static HashSet<int> Late(JsonObject input, double duration)
+    {
+        var late = new HashSet<int>(); if (duration <= 0) return late;
+        double limit = duration * Publish.CoverLateFraction;
+        foreach (var c in (input["cands"] as JsonArray ?? []).OfType<JsonObject>()) if ((double?)c["t"] > limit) late.Add((int)c["k"]!);
+        if (input["code"] is JsonObject cd && (double?)cd["t"] > limit) late.Add((int)cd["k"]!);
+        return late;
+    }
+
+    /// <summary>The time of candidate k (the code pick for <see cref="CodeOnly"/>), null when not stored.</summary>
+    public static double? TimeOf(JsonObject input, int k) => k == CodeOnly ? (double?)input["code"]?["t"] : (input["cands"] as JsonArray ?? []).OfType<JsonObject>().Where(c => (int)c["k"]! == k).Select(c => (double?)c["t"]).FirstOrDefault();
 
     public static (List<(int K, double Cos)> Cands, (int K, double Cos)? Code) Parse(JsonObject input) =>
         ((input["cands"] as JsonArray ?? []).OfType<JsonObject>().Select(c => ((int)c["k"]!, (double)c["cos"]!)).ToList(),

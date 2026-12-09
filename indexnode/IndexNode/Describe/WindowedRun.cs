@@ -336,6 +336,12 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
 
     /// <summary>The D prefix's R/C blocks: the window records' roster entries, with each window's claims taken from <paramref name="claims"/> (the fixed claims when fix-up ran; else the same as W).</summary>
     /// <summary>The highest character id in use, counting dropped ids (a dropped id is never reused).</summary>
+    /// <summary>P3: the upload's duration in seconds from the export's manifest.json (durationSeconds); 0 when unknown (then no candidate counts as late).</summary>
+    public static double PickDuration(string src)
+    {
+        try { return (double?)JsonNode.Parse(File.ReadAllText(Path.Combine(src, "manifest.json")))?["durationSeconds"] ?? 0; } catch { return 0; }
+    }
+
     public static string LastId(JsonArray roster, IReadOnlyDictionary<string, string> gone)
     {
         var ids = roster.OfType<JsonObject>().Select(c => Windowed.PyStr(c["id"])).Concat(gone.Keys).ToList();
@@ -496,7 +502,7 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
             // 0.13.171 fold fix: stills introduced by face id, one row per face; an invalid answer (unknown or repeated id, too many rows) is asked again once with the error
             var labels = Windowed.FaceLabels(blocks); var ifc = Windowed.IFaces(blocks);
             // 0.13.174 portrait pick: after each face's stills, ONE small numbered sheet of its candidate head shots (the cast step's sheet_<face>.jpg, 4 x 3 tiles of 160 x 200)
-            var pickN = new Dictionary<int, int>(); var pickKept = new Dictionary<int, List<PortraitRank.Cand>>();
+            var pickN = new Dictionary<int, int>(); double durationSec = PickDuration(src); var pickKept = new Dictionary<int, List<PortraitRank.Cand>>();
             {
                 var fo = Windowed.FaceOfImages(blocks); var ims2 = new List<string>(); var lab2 = new List<string?>(); var pdir = Path.Combine(dir, "faces-pick"); int pwidth = cfg.PickWidth ?? 400;
                 for (int i = 0; i < ims.Count; i++)
@@ -506,11 +512,12 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
                     var pin = Path.Combine(src, "picks", $"{fo[i]}.json");
                     if (File.Exists(pin))
                     {   // P2: code decides who (ranked by closeness to the face's centroid, floor, at most 8, the code pick "C"); the model only picks the shot
-                        var (cs, code) = PortraitRank.Parse((JsonObject)JsonNode.Parse(File.ReadAllText(pin))!);
-                        var kept = PortraitRank.Rank(cs, code, cfg.PickFloor ?? PortraitRank.DefaultFloor);
+                        var pj = (JsonObject)JsonNode.Parse(File.ReadAllText(pin))!; var (cs, code) = PortraitRank.Parse(pj);
+                        var late = PortraitRank.Late(pj, durationSec);   // P3: no end-of-story look (after 0.75 of the duration) is offered
+                        var kept = PortraitRank.Rank(cs.Where(c => !late.Contains(c.K)).ToList(), code is { } c0 && !late.Contains(c0.K) ? code : null, cfg.PickFloor ?? PortraitRank.DefaultFloor);
                         string Tile(PortraitRank.Cand c) => Path.Combine(src, "picks", c.K == PortraitRank.CodeOnly ? $"code_{fo[i]}.jpg" : $"hs_{fo[i]}_{c.K}.jpg");
                         kept = kept.Where(c => File.Exists(Tile(c))).ToList(); pickKept[fo[i]] = kept;
-                        errorLine($"{id}: face {fo[i]} pick candidates: " + string.Join(" ", cs.OrderByDescending(c => c.Cos).Select(c => $"{c.K}={c.Cos:0.00}{(kept.Any(x => x.K == c.K) ? "" : "x")}")) + $"; code {(code is { } cc ? $"{cc.K}={cc.Cos:0.00}" : "none")}; kept {kept.Count}");
+                        errorLine($"{id}: face {fo[i]} pick candidates: " + string.Join(" ", cs.OrderByDescending(c => c.Cos).Select(c => $"{c.K}={c.Cos:0.00}@{PortraitRank.TimeOf(pj, c.K):0}s{(late.Contains(c.K) ? "L" : "")}{(kept.Any(x => x.K == c.K) ? "" : "x")}")) + $"; code {(code is { } cc ? $"{cc.K}={cc.Cos:0.00}@{PortraitRank.TimeOf(pj, cc.K):0}s{(late.Contains(cc.K) ? " LATE (after " + Publish.CoverLateFraction + " of " + durationSec.ToString("0") + "s)" : "")}" : "none")}; kept {kept.Count}");
                         if (kept.Count == 0) continue;   // none passes the floor: no sheet, the cast step's portrait stands (problem row as before)
                         Directory.CreateDirectory(pdir); var op = Path.Combine(pdir, $"sheet_{fo[i]}.jpg");
                         File.WriteAllBytes(op, PortraitRank.Sheet(kept.Select(c => File.ReadAllBytes(Tile(c))).ToList(), PortraitRank.Labels(kept), pwidth));
