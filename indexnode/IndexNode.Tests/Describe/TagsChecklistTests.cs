@@ -79,13 +79,4 @@ public class TagsChecklistTests
         Assert.Equal(["romance"], miss2);   // still absent: no, named once by the run's log line
         Assert.Equal(first.ToJsonString(), Windowed.MergeFollowup(first, null).ToJsonString());   // a failed follow-up leaves the first answer
     }
-
-    [Fact]
-    public void C1_shared_text_splits_after_K_so_K_is_its_own_cached_part()
-    {
-        var k = "\n# K. Tag rules and trope list (used by the tags step)\n- revenge | Revenge\n" + Windowed.KEnd;
-        var (head, rest) = Windowed.SplitK(k + "# H. header\n# W1\n");
-        Assert.Equal(k, head); Assert.Equal("# H. header\n# W1\n", rest);
-        Assert.Equal(("", "# H. x\n" + k), Windowed.SplitK("# H. x\n" + k));   // K not first: one part as before
-    }
 }

@@ -142,11 +142,7 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
                 ["max_completion_tokens"] = 100000, ["tools"] = DescribeTools.Chat(), ["tool_choice"] = new JsonObject { ["type"] = "function", ["function"] = new JsonObject { ["name"] = tool } },
             };
         }
-        // C1: [K | H, W]: K (the same for every upload) is its own part with a breakpoint, so other uploads' calls can reuse it; then H and W, then the images
-        var (kHead, rest) = Windowed.SplitK(shared);
-        var parts = new JsonArray();
-        if (kHead.Length > 0) parts.Add(new JsonObject { ["type"] = "input_text", ["text"] = kHead, ["prompt_cache_breakpoint"] = new JsonObject { ["mode"] = "explicit" } });
-        parts.Add(new JsonObject { ["type"] = "input_text", ["text"] = rest, ["prompt_cache_breakpoint"] = new JsonObject { ["mode"] = "explicit" } });
+        var parts = new JsonArray(new JsonObject { ["type"] = "input_text", ["text"] = shared, ["prompt_cache_breakpoint"] = new JsonObject { ["mode"] = "explicit" } });
         for (int i = 0; i < (images?.Count ?? 0); i++)
         {
             if (Lab(i) is { } lb) parts.Add(new JsonObject { ["type"] = "input_text", ["text"] = lb });
@@ -477,8 +473,8 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
             }
         }
         if (!ReferenceEquals(used, claims) || res["rosterFixesApplied"] is JsonValue rv && rv.GetValue<int>() > 0) prev = Prev(wins, used);   // the W blocks carry the corrected roster entries too
-        // D group: [K, H, W[all]] (C1: K first, the same for every upload), D.0 warms it, then plot, description, cast, tags together
-        var DD = Windowed.K(src) + h + prev; var dkey = $"dh-{id}-D";
+        // D group: [H, W[all], K], D.0 warms it, then plot, description, cast, tags together
+        var DD = h + prev + Windowed.K(src); var dkey = $"dh-{id}-D";
             var tagIds = Windowed.TagIds(DD);
             async Task<JsonObject> Tags(JsonObject v, string call)
             {   // T4/T5: the checklist answer -> tropes; ids in neither yes nor no get ONE follow-up asking only them (same prefix), merged;
