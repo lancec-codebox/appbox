@@ -474,6 +474,13 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
             await CallAsync("D.0", "plot", DD, Windowed.IData("record_plot"), dkey, null, ct);
             var got = await Task.WhenAll(dsteps.Select(async k => (k, v: await CallAsync("D." + k, k, DD, Windowed.ID(src, k, DD, DescribeTools.NameOf(k)!), dkey, null, ct))));
             foreach (var (k, v) in got) { if (v == null) return Done("failed", $"{k} has no answer"); outs[k] = v; Save(Path.Combine(dir, k + ".json"), v); }
+            // 0.13.175 T1 no-tags: a tags answer with no list tag is asked once more (as an invalid answer is); still none -> a problem row (Entry.FromStepsV3)
+            if (!Windowed.HasListTags(outs["tags"]))
+            {
+                errorLine($"{id}: tags answer has no list tag; asking again");
+                var t2 = await CallAsync("D.tags.retry", "tags", DD, Windowed.ID(src, "tags", DD, DescribeTools.NameOf("tags")!) + Windowed.NoTagsRetry, dkey, null, ct);
+                if (t2 != null && Windowed.HasListTags(t2)) { outs["tags"] = t2; Save(Path.Combine(dir, "tags.json"), t2); }
+            }
                 // cast.json here is the cast step's raw answer, before the repair and the cast merges; the result is v3/cast/checked.json (WindowedEntry.Build)
         }
         // faces [H, W[all], F] when the export has face frames

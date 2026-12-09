@@ -47,6 +47,27 @@ public class DescribeProblemsTests
     static DescribeRunConfig Cfg(bool critic = false) => DescribeRunConfig.Resolve(null, new AiConfig(), k => k switch { "fixup-base-url" => "http://fixup.test/v1", "critic" => critic ? "on" : null, _ => null }, _ => null);
 
     [Fact]
+    public void No_list_tag_is_a_problem_row_a_tags_repair_sets_them_and_a_bad_one_is_refused()
+    {
+        var d = Run();
+        Assert.True(Windowed.HasListTags(JsonNode.Parse(File.ReadAllText(Path.Combine(d, "tags.json")))));
+        Assert.DoesNotContain(Rows(d), r => (string?)r["source"] == "check:no-tags");
+        File.WriteAllText(Path.Combine(d, "tags.json"), """{"period":{"period":"modern","era":null,"why":"phones"},"tropes":[],"other":[{"en":"weddings","zh":""}],"wakesAs":null}""");
+        Assert.False(Windowed.HasListTags(JsonNode.Parse(File.ReadAllText(Path.Combine(d, "tags.json")))));
+        var rows = Rows(d); var nt = rows.Single(r => (string?)r["source"] == "check:no-tags");
+        Assert.Equal(["tags"], nt["allow"]!.AsArray().Select(x => (string)x!)); int n = (int)nt["n"]!;
+        var bad = DescribeProblems.Apply(d, rows, JsonNode.Parse($$"""[{"n":{{n}},"action":"repair","field":"tags","c":null,"to":"Rebirth!!","why":"x"}]""")!.AsArray());
+        Assert.Contains("tags must be list ids", (string)bad[0]!["dropped"]!);
+        var ok = DescribeProblems.Apply(d, rows, JsonNode.Parse($$"""[{"n":{{n}},"action":"repair","field":"tags","c":null,"to":"rebirth:central, revenge","why":"Lin Xia is reborn at 0:00:10 and plans revenge"}]""")!.AsArray());
+        Assert.True((bool)ok[0]!["applied"]!);
+        var after = Rows(d, ok);
+        Assert.DoesNotContain(after, r => (string?)r["source"] == "check:no-tags");
+        var tags = JsonNode.Parse(File.ReadAllText(Path.Combine(d, WindowedEntry.Sub, "tags", "reply.txt")))!["tropes"]!.AsArray();
+        Assert.Equal(["rebirth:central", "revenge:present"], tags.Select(t => $"{t!["id"]}:{t["weight"]}"));
+        Assert.Empty(JsonNode.Parse(File.ReadAllText(Path.Combine(d, "tags.json")))!["tropes"]!.AsArray());   // the run's own file is never changed
+    }
+
+    [Fact]
     public void A_failing_check_is_a_problem_row_and_no_refusal()
     {
         var rows = Rows(Run());

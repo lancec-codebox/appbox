@@ -48,8 +48,8 @@ public static class WindowedEntry
         if (bad.Count > 0) return (null, bad, fix);
         // 0.13.171: the applied repairs over copies of the step outputs (the run's own files are never changed)
         desc = (JsonObject)desc!.DeepClone(); plot = (JsonObject)plot!.DeepClone(); cast = (JsonObject)cast!.DeepClone(); faces = (JsonObject)faces.DeepClone();
-        roster = (JsonObject)roster!.DeepClone();
-        DescribeProblems.Overlay(desc, plot, cast, faces, repairs, roster);
+        roster = (JsonObject)roster!.DeepClone(); tags = (JsonObject)tags!.DeepClone();
+        DescribeProblems.Overlay(desc, plot, cast, faces, repairs, roster, tags);
         // 0.13.172: one cast row per character after the window and fix-up merges too (same.json's gone map: dropped id -> kept id)
         var gone = (Load(Path.Combine(dir, "same.json"))?["gone"] as JsonObject ?? []).Where(kv => kv.Value is JsonValue).ToDictionary(kv => kv.Key, kv => (string)kv.Value!);
         Cast.Collapse(cast["cast"] as JsonArray ?? [], gone, faces["faces"] as JsonArray);

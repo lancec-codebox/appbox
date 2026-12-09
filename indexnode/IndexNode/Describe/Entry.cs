@@ -454,6 +454,8 @@ public static class Entry
         // tags: the review's after.tags, else the tags step's answer; only ids with a why
         var tg = after["tags"] as JsonObject ?? tagsAns;
         if (tg == null) return (null, ["tags: no answer (tags/reply.txt) and no review tags"]);
+        // 0.13.175 T1 no-tags: no list tag even after the retry: a row the repair call can settle (allowed field: tags)
+        if (problems != null && !Windowed.HasListTags(tg)) problems.Add(DescribeProblems.Row("check:no-tags", "tags", "tags", "the tags answer has no tag from the list (tropes is empty)", null, ["tags"]));
         var tags = new JsonArray();
         foreach (var t in ((JsonArray?)tg["tropes"] ?? []).OfType<JsonObject>())
         {
