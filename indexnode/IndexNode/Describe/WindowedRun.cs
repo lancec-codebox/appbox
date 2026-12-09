@@ -37,6 +37,8 @@ public sealed class DescribeRunConfig
     public string? Roster { get; set; }
     /// <summary>0.13.174: width in px of the numbered candidate sheet sent with each face in the faces call (owner: small, "we don't really need super detail"); default 400.</summary>
     public int? PickWidth { get; set; }
+    /// <summary>P2: the cosine floor (mbf candidate vector to the face's centroid) a portrait candidate needs to be shown; default PortraitRank.DefaultFloor.</summary>
+    public double? PickFloor { get; set; }
     /// <summary>0.13.172 C: appearance-span check thresholds (seconds near a mention, weak near, minimum seconds on screen, fit near for an unpaired face).</summary>
     public int? SpanWindow { get; set; }
     public double? SpanWeak { get; set; }
@@ -80,6 +82,7 @@ public sealed class DescribeRunConfig
             RepairEffort = Pick(F("repair-effort", "REPAIR_EFFORT", file?.RepairEffort), F("fixup-effort", "FIXUP_EFFORT", file?.FixupEffort), DefaultEffort),
             Roster = F("roster", "ROSTER", file?.Roster)?.ToLowerInvariant() is "whole" ? "whole" : "windowed",
             PickWidth = int.TryParse(F("pick-width", "PICK_WIDTH", file?.PickWidth?.ToString()), out var pw) ? pw : null,
+            PickFloor = double.TryParse(F("pick-floor", "PICK_FLOOR", file?.PickFloor?.ToString(System.Globalization.CultureInfo.InvariantCulture)), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var pfl) ? pfl : null,
             SpanWindow = int.TryParse(F("span-window", "SPAN_WINDOW", file?.SpanWindow?.ToString()), out var sw) ? sw : null,
             SpanWeak = double.TryParse(F("span-weak", "SPAN_WEAK", file?.SpanWeak?.ToString(System.Globalization.CultureInfo.InvariantCulture)), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var swk) ? swk : null,
             SpanMinScreen = int.TryParse(F("span-min-screen", "SPAN_MIN_SCREEN", file?.SpanMinScreen?.ToString()), out var sms) ? sms : null,
@@ -493,13 +496,27 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
             // 0.13.171 fold fix: stills introduced by face id, one row per face; an invalid answer (unknown or repeated id, too many rows) is asked again once with the error
             var labels = Windowed.FaceLabels(blocks); var ifc = Windowed.IFaces(blocks);
             // 0.13.174 portrait pick: after each face's stills, ONE small numbered sheet of its candidate head shots (the cast step's sheet_<face>.jpg, 4 x 3 tiles of 160 x 200)
-            var pickN = new Dictionary<int, int>();
+            var pickN = new Dictionary<int, int>(); var pickKept = new Dictionary<int, List<PortraitRank.Cand>>();
             {
                 var fo = Windowed.FaceOfImages(blocks); var ims2 = new List<string>(); var lab2 = new List<string?>(); var pdir = Path.Combine(dir, "faces-pick"); int pwidth = cfg.PickWidth ?? 400;
                 for (int i = 0; i < ims.Count; i++)
                 {
                     ims2.Add(ims[i]); lab2.Add(i < labels.Count ? labels[i] : null);
                     if (i + 1 < fo.Count && fo[i + 1] == fo[i]) continue;
+                    var pin = Path.Combine(src, "picks", $"{fo[i]}.json");
+                    if (File.Exists(pin))
+                    {   // P2: code decides who (ranked by closeness to the face's centroid, floor, at most 8, the code pick "C"); the model only picks the shot
+                        var (cs, code) = PortraitRank.Parse((JsonObject)JsonNode.Parse(File.ReadAllText(pin))!);
+                        var kept = PortraitRank.Rank(cs, code, cfg.PickFloor ?? PortraitRank.DefaultFloor);
+                        string Tile(PortraitRank.Cand c) => Path.Combine(src, "picks", c.K == PortraitRank.CodeOnly ? $"code_{fo[i]}.jpg" : $"hs_{fo[i]}_{c.K}.jpg");
+                        kept = kept.Where(c => File.Exists(Tile(c))).ToList(); pickKept[fo[i]] = kept;
+                        errorLine($"{id}: face {fo[i]} pick candidates: " + string.Join(" ", cs.OrderByDescending(c => c.Cos).Select(c => $"{c.K}={c.Cos:0.00}{(kept.Any(x => x.K == c.K) ? "" : "x")}")) + $"; code {(code is { } cc ? $"{cc.K}={cc.Cos:0.00}" : "none")}; kept {kept.Count}");
+                        if (kept.Count == 0) continue;   // none passes the floor: no sheet, the cast step's portrait stands (problem row as before)
+                        Directory.CreateDirectory(pdir); var op = Path.Combine(pdir, $"sheet_{fo[i]}.jpg");
+                        File.WriteAllBytes(op, PortraitRank.Sheet(kept.Select(c => File.ReadAllBytes(Tile(c))).ToList(), PortraitRank.Labels(kept), pwidth));
+                        ims2.Add(op); lab2.Add($"Face f{fo[i]}: candidate head shots 0..{kept.Count - 1}, left to right, top to bottom (the number is in each tile's corner; C = the cast step's own pick). All are this person by our face check: judge only the picture"); pickN[fo[i]] = kept.Count;
+                        continue;
+                    }
                     var sheet = Path.Combine(src, "images", $"sheet_{fo[i]}.jpg");
                     if (!File.Exists(sheet)) continue;
                     var sb = File.ReadAllBytes(sheet); var sh = Imaging.DecodeJpeg(sb).H;
@@ -522,6 +539,7 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
             {
                 var fold = Windowed.FoldFaces(fv, blocks, roster); if (bad != null) fold["invalid"] = bad;
                 foreach (var note in Windowed.GuardPicks(fold, pickN)) errorLine($"{id}: portrait pick dropped: {note}");
+                    foreach (var fr in (fold["faces"] as JsonArray ?? []).OfType<JsonObject>()) if (fr["face"] is JsonValue fx && fx.TryGetValue<int>(out var fn) && pickKept.TryGetValue(fn, out var kp)) PortraitRank.Remap(fr, kp);
                 fold["pickWidth"] = cfg.PickWidth ?? 400;
                 Save(Path.Combine(dir, "faces.json"), fold);
             }

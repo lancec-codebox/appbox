@@ -1,0 +1,88 @@
+using System.Text.Json.Nodes;
+
+namespace IndexNode;
+
+/// <summary>
+/// P2 (owner 2026-12-08): code decides WHO, the model decides WHICH SHOT. A face's 12 portrait candidates are ranked by the cosine of each candidate's own face vector
+/// (cast/faces.f16, buffalo_s w600k_mbf, one per detected face) to that face cluster's centroid (cast/clusters.json); candidates under <see cref="DefaultFloor"/> are dropped and at
+/// most <see cref="MaxShown"/> are sent. The cast step's own pick (portrait_&lt;face&gt;.jpg) is always among them when it passes the floor, marked "C".
+/// The vectors are mbf, not the actor index's r50: its 0.75 does not carry over (on stored dramas mbf candidates of one person spread 0.55..0.90), so the floor is a setting.
+/// </summary>
+public static class PortraitRank
+{
+    public const double DefaultFloor = 0.65; public const int MaxShown = 8;
+    /// <summary>The code pick's k when it is not one of the 12 candidates (its tile is portrait_&lt;face&gt;.jpg).</summary>
+    public const int CodeOnly = -1;
+
+    public sealed record Cand(int K, double Cos, bool Code);
+
+    /// <summary>The candidates kept, closest first: those at or over the floor, at most max; the code pick (codeK, with its cosine) replaces the farthest kept one when it passes and was cut by the cap.</summary>
+    public static List<Cand> Rank(IReadOnlyList<(int K, double Cos)> cands, (int K, double Cos)? code, double floor = DefaultFloor, int max = MaxShown)
+    {
+        var all = cands.Select(c => new Cand(c.K, c.Cos, code is { } p && p.K == c.K)).ToList();
+        if (code is { } cp && !all.Any(c => c.K == cp.K)) all.Add(new Cand(cp.K, cp.Cos, true));
+        var pass = all.Where(c => c.Cos >= floor).OrderByDescending(c => c.Cos).ThenBy(c => c.K).ToList();
+        var kept = pass.Take(max).ToList();
+        if (pass.FirstOrDefault(c => c.Code) is { } cc && !kept.Contains(cc)) { kept[^1] = cc; kept = kept.OrderByDescending(c => c.Cos).ThenBy(c => c.K).ToList(); }
+        return kept;
+    }
+
+    /// <summary>The sheet's tile labels: the sheet number, "C" after it for the code pick ("3 C").</summary>
+    public static List<string> Labels(IReadOnlyList<Cand> kept) => kept.Select((c, i) => c.Code ? $"{i} C" : i.ToString()).ToList();
+
+    /// <summary>The reduced numbered sheet: the kept head shots (any size, resized to 160x200) in rank order, 4 columns, each tile's label in its corner; shrunk to width px.</summary>
+    public static byte[] Sheet(IReadOnlyList<byte[]> tiles, IReadOnlyList<string> labels, int width, int cols = 4, int tileW = 160, int tileH = 200, int gap = 4)
+    {
+        var ims = tiles.Select(t => { var im = Imaging.DecodeJpeg(t); return im.W == tileW && im.H == tileH ? im : Imaging.Resize(im, tileW, tileH); }).ToList();
+        var g = Imaging.Grid(ims, Math.Min(cols, Math.Max(1, ims.Count)), gap);
+        for (int k = 0; k < ims.Count; k++) SheetCommand.DrawText(g, gap + k % cols * (tileW + gap), gap + k / cols * (tileH + gap), labels[k], 4);
+        var w = Math.Min(width, g.W); var h = (int)Math.Round(g.H * (double)w / g.W);
+        return Imaging.EncodeJpeg(w == g.W ? g : Imaging.Resize(g, w, h), 80);
+    }
+
+    /// <summary>Back from sheet numbers to candidate k (after GuardPicks, whose numbers are the sheet's): portrait -> k (the code-only tile: null with pickCode = true, the cast step's portrait stands),
+    /// unfit -> k (the code-only tile left out); adds pickCands [{k, cos, code}] in sheet order.</summary>
+    public static void Remap(JsonObject f, IReadOnlyList<Cand> kept)
+    {
+        f["pickCands"] = new JsonArray(kept.Select(c => (JsonNode?)new JsonObject { ["k"] = c.K, ["cos"] = Math.Round(c.Cos, 3), ["code"] = c.Code }).ToArray());
+        if (f["portrait"] is JsonValue pv && pv.TryGetValue<int>(out var p) && p >= 0 && p < kept.Count)
+        {
+            f["pickSheet"] = p;
+            if (kept[p].K == CodeOnly) { f["portrait"] = null; f["pickCode"] = true; } else { f["portrait"] = kept[p].K; if (kept[p].Code) f["pickCode"] = true; }
+        }
+        var unfit = (f["unfit"] as JsonArray ?? []).OfType<JsonValue>().Select(x => x.TryGetValue<int>(out var u) ? (int?)u : null).OfType<int>().Where(u => u >= 0 && u < kept.Count).Select(u => kept[u].K).Where(k => k != CodeOnly).ToList();
+        f["unfit"] = new JsonArray(unfit.Select(u => (JsonNode?)u).ToArray());
+    }
+
+    /// <summary>The ranking input of every main face from the cast files (the gather writes it as picks/&lt;face&gt;.json): per candidate its k and cosine to the centroid,
+    /// and the code pick (the best-quality unmasked face, as CastLogic.PortraitFace) with its k (CodeOnly when it is not a candidate) and cosine.</summary>
+    public static Dictionary<int, JsonObject> Inputs(JsonObject clusters, JsonObject faces, byte[] f16, Func<int, JsonArray?> cand)
+    {
+        int dim = (int?)faces["dim"] ?? 512; var fl = (faces["faces"] as JsonArray ?? []).OfType<JsonObject>().ToList();
+        if (f16.Length < (long)fl.Count * dim * 2) throw new InvalidOperationException($"cast/faces.f16 is too short: {f16.Length} bytes for {fl.Count} faces of {dim}");
+        float[] Vec(int i) { var v = new float[dim]; for (int d = 0; d < dim; d++) v[d] = (float)BitConverter.ToHalf(f16, (i * dim + d) * 2); FaceMath.L2(v); return v; }
+        var res = new Dictionary<int, JsonObject>();
+        foreach (var c in (clusters["clusters"] as JsonArray ?? []).OfType<JsonObject>().Where(c => (bool?)c["main"] == true))
+        {
+            int id = (int)c["id"]!; if (c["centroid"] is not JsonArray ca || cand(id) is not { } cj) continue;
+            var cen = ca.Select(x => (float)(double)x!).ToArray(); FaceMath.L2(cen);
+            var mem = fl.Select((f, i) => (f, i)).Where(x => (int?)x.f["cluster"] == id).ToList(); if (mem.Count == 0) continue;
+            double[] Box(JsonNode? b) => (b as JsonArray ?? []).Select(x => (double)x!).ToArray();
+            int Match(double t, double[] box) => mem.OrderBy(x => Math.Abs((double)x.f["t"]! - t) * 1000 + Box(x.f["box"]).Zip(box, (a, b) => Math.Abs(a - b)).Sum()).First().i;
+            var list = new JsonArray(); var times = new List<(int K, double T)>();
+            foreach (var e in cj.OfType<JsonObject>())
+            {
+                int k = (int)e["k"]!; double t = (double)e["t"]!; var i = Match(t, Box(e["box"]));
+                list.Add(new JsonObject { ["k"] = k, ["face"] = i, ["cos"] = Math.Round(CastLogic.Cosine(Vec(i), cen), 4) }); times.Add((k, t));
+            }
+            var unm = mem.Where(x => (bool?)x.f["masked"] == false).ToList(); var pf = (unm.Count > 0 ? unm : mem).OrderByDescending(x => (double)x.f["quality"]!).First();
+            var ck = times.Where(x => Math.Abs(x.T - (double)pf.f["t"]!) < 1e-3).Select(x => (int?)x.K).FirstOrDefault();
+            res[id] = new JsonObject { ["face"] = id, ["cands"] = list, ["code"] = new JsonObject { ["k"] = ck ?? CodeOnly, ["face"] = pf.i, ["cos"] = Math.Round(CastLogic.Cosine(Vec(pf.i), cen), 4) } };
+        }
+        return res;
+    }
+
+    public static (List<(int K, double Cos)> Cands, (int K, double Cos)? Code) Parse(JsonObject input) =>
+        ((input["cands"] as JsonArray ?? []).OfType<JsonObject>().Select(c => ((int)c["k"]!, (double)c["cos"]!)).ToList(),
+         input["code"] is JsonObject cd ? ((int)cd["k"]!, (double)cd["cos"]!) : null);
+}

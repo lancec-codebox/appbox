@@ -1,0 +1,91 @@
+using System.Text.Json.Nodes;
+using IndexNode;
+using Xunit;
+
+namespace IndexNode.Tests;
+
+/// <summary>P2: the portrait candidates ranked by closeness to the face's centroid, the floor, the cap of 8, the code pick kept and marked C, the reduced sheet's numbering.</summary>
+public class PortraitRankTests
+{
+    static List<(int, double)> C(params double[] cos) => cos.Select((c, k) => (k, c)).ToList();
+
+    [Fact]
+    public void Ranks_closest_first_and_drops_under_the_floor()
+    {
+        var kept = PortraitRank.Rank(C(0.70, 0.50, 0.90, 0.64, 0.80), null, 0.65);
+        Assert.Equal([2, 4, 0], kept.Select(c => c.K));
+        Assert.All(kept, c => Assert.False(c.Code));
+    }
+
+    [Fact]
+    public void Never_more_than_eight()
+    {
+        var kept = PortraitRank.Rank(C(0.9, 0.89, 0.88, 0.87, 0.86, 0.85, 0.84, 0.83, 0.82, 0.81, 0.80, 0.79), null, 0.65);
+        Assert.Equal(8, kept.Count); Assert.Equal(Enumerable.Range(0, 8), kept.Select(c => c.K));
+    }
+
+    [Fact]
+    public void The_code_pick_is_kept_when_it_passes_even_past_the_cap()
+    {
+        var kept = PortraitRank.Rank(C(0.9, 0.89, 0.88, 0.87, 0.86, 0.85, 0.84, 0.83, 0.82, 0.81, 0.80, 0.70), (11, 0.70), 0.65);
+        Assert.Equal(8, kept.Count); Assert.Contains(kept, c => c.K == 11 && c.Code); Assert.DoesNotContain(kept, c => c.K == 7);
+        Assert.Equal("7 C", PortraitRank.Labels(kept)[7]);
+    }
+
+    [Fact]
+    public void A_code_pick_that_is_not_a_candidate_gets_its_own_tile()
+    {
+        var kept = PortraitRank.Rank(C(0.7, 0.8), (PortraitRank.CodeOnly, 0.75), 0.65);
+        Assert.Equal([1, PortraitRank.CodeOnly, 0], kept.Select(c => c.K));
+        Assert.Equal(["0", "1 C", "2"], PortraitRank.Labels(kept));
+    }
+
+    [Fact]
+    public void A_code_pick_under_the_floor_is_left_out_and_none_passing_gives_nothing()
+    {
+        Assert.DoesNotContain(PortraitRank.Rank(C(0.8, 0.6), (1, 0.6), 0.65), c => c.Code);
+        Assert.Empty(PortraitRank.Rank(C(0.5, 0.6), (0, 0.5), 0.65));
+    }
+
+    [Fact]
+    public void Sheet_numbers_map_back_to_candidates()
+    {
+        var kept = PortraitRank.Rank(C(0.70, 0.50, 0.90, 0.80), (PortraitRank.CodeOnly, 0.85), 0.65);   // sheet: 2, C, 3, 0
+        var f = new JsonObject { ["face"] = 4, ["portrait"] = 2, ["unfit"] = new JsonArray(1, 3, 9) };
+        PortraitRank.Remap(f, kept);
+        Assert.Equal(3, (int)f["portrait"]!); Assert.Equal(2, (int)f["pickSheet"]!);
+        Assert.Equal([0], (f["unfit"] as JsonArray)!.Select(x => (int)x!));   // the C tile has no k; 9 is outside
+        var g = new JsonObject { ["face"] = 4, ["portrait"] = 1, ["unfit"] = new JsonArray() };
+        PortraitRank.Remap(g, kept);
+        Assert.Null(g["portrait"]); Assert.True((bool)g["pickCode"]!);   // the model kept the code pick: it stands
+        Assert.Equal(4, (g["pickCands"] as JsonArray)!.Count);
+    }
+
+    [Fact]
+    public void The_reduced_sheet_has_one_tile_per_kept_candidate_in_rank_order()
+    {
+        byte[] Tile(byte v) { var im = Rgb.Blank(320, 400, v); return Imaging.EncodeJpeg(im, 90); }
+        var jpg = PortraitRank.Sheet([Tile(10), Tile(120), Tile(240), Tile(60), Tile(200)], ["0", "1 C", "2", "3", "4"], 10000);
+        var im = Imaging.DecodeJpeg(jpg);
+        Assert.Equal(4 * 160 + 5 * 4, im.W); Assert.Equal(2 * 200 + 3 * 4, im.H);   // 5 tiles: 4 columns, 2 rows
+        int Px(int x, int y) => im.Data[(y * im.W + x) * 3];
+        Assert.InRange(Px(168 + 80, 4 + 150), 100, 140);      // tile 1 (second) where the sheet says 1
+        Assert.InRange(Px(4 + 80, 208 + 150), 180, 220);      // tile 4 starts row 2
+        Assert.True(Imaging.DecodeJpeg(PortraitRank.Sheet([Tile(1), Tile(2)], ["0", "1"], 300)).W <= 300);
+    }
+
+    [Fact]
+    public void Inputs_score_each_candidate_against_its_centroid()
+    {
+        const int dim = 4;
+        float[][] v = [[1, 0, 0, 0], [0.6f, 0.8f, 0, 0], [0, 1, 0, 0]];
+        var f16 = new byte[v.Length * dim * 2]; for (int i = 0; i < v.Length; i++) for (int d = 0; d < dim; d++) BitConverter.TryWriteBytes(f16.AsSpan((i * dim + d) * 2, 2), (Half)v[i][d]);
+        var faces = JsonNode.Parse("""{"dim":4,"faces":[{"t":1,"box":[0,0,10,10],"cluster":0,"quality":0.9,"masked":false},{"t":2,"box":[0,0,10,10],"cluster":0,"quality":0.5,"masked":false},{"t":3,"box":[0,0,10,10],"cluster":0,"quality":0.4,"masked":false}]}""")!.AsObject();
+        var cl = JsonNode.Parse("""{"clusters":[{"id":0,"main":true,"centroid":[1,0,0,0]}]}""")!.AsObject();
+        var cand = JsonNode.Parse("""[{"k":0,"t":3,"box":[0,0,10,10]},{"k":1,"t":2,"box":[0,0,10,10]}]""")!.AsArray();
+        var r = PortraitRank.Inputs(cl, faces, f16, _ => cand)[0];
+        var (cs, code) = PortraitRank.Parse(r);
+        Assert.Equal(0.0, cs[0].Item2, 3); Assert.Equal(0.6, cs[1].Item2, 3);
+        Assert.Equal((PortraitRank.CodeOnly, 1.0), (code!.Value.K, Math.Round(code.Value.Cos, 3)));   // the best-quality face (t=1) is not a candidate
+    }
+}
