@@ -5,7 +5,8 @@ namespace IndexNode;
 /// <summary>
 /// P2 (owner 2026-12-08): code decides WHO, the model decides WHICH SHOT. A face's 12 portrait candidates are ranked by the cosine of each candidate's own face vector
 /// (cast/faces.f16, buffalo_s w600k_mbf, one per detected face) to that face cluster's centroid (cast/clusters.json); candidates under <see cref="DefaultFloor"/> are dropped and at
-/// most <see cref="MaxShown"/> are sent. The cast step's own pick (portrait_&lt;face&gt;.jpg) is always among them when it passes the floor, marked "C".
+/// most <see cref="MaxShown"/> are sent. The cast step's own pick (portrait_&lt;face&gt;.jpg) is always among them when it passes the floor. Blind pick (owner 2026-12-09):
+/// the sheet shows them in drama-time order with plain numbers; no mark, rank or score reaches the model (pickCode and pickCands are kept in faces.json for us).
 /// The vectors are mbf, not the actor index's r50: its 0.75 does not carry over (on stored dramas mbf candidates of one person spread 0.55..0.90), so the floor is a setting.
 /// </summary>
 public static class PortraitRank
@@ -27,8 +28,15 @@ public static class PortraitRank
         return kept;
     }
 
-    /// <summary>The sheet's tile labels: the sheet number, "C" after it for the code pick ("3C").</summary>
-    public static List<string> Labels(IReadOnlyList<Cand> kept) => kept.Select((c, i) => c.Code ? $"{i}C" : i.ToString()).ToList();
+    /// <summary>Blind pick (owner 2026-12-09): the sheet's tile labels are plain numbers 0..n-1; nothing marks the code pick or the rank.</summary>
+    public static List<string> Labels(IReadOnlyList<Cand> kept) => kept.Select((c, i) => i.ToString()).ToList();
+
+    /// <summary>Blind pick (owner 2026-12-09): the kept tiles in drama-time order (earliest first; unknown time last, then by k), so the sheet order says nothing of the cosine rank.</summary>
+    /// <summary>The sheet numbers of a time-ordered sheet, best cosine first: the guard's fallback order (never shown to the model).</summary>
+    public static List<int> Preference(IReadOnlyList<Cand> sheet) => sheet.Select((c, i) => (c, i)).OrderByDescending(x => x.c.Cos).ThenBy(x => x.c.K).Select(x => x.i).ToList();
+
+    public static List<Cand> ByTime(IReadOnlyList<Cand> kept, Func<int, double?> timeOf) =>
+        kept.OrderBy(c => timeOf(c.K) ?? double.MaxValue).ThenBy(c => c.K).ToList();
 
     /// <summary>0.13.171 P2: the sheet's columns for n tiles, so a tile stays about 130 px or wider at the default 400 px: 1 for one, 2 for up to 4, else 3.</summary>
     public static int Cols(int n) => n <= 1 ? 1 : n <= 4 ? 2 : 3;

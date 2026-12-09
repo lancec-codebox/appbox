@@ -29,7 +29,7 @@ public class PortraitRankTests
     {
         var kept = PortraitRank.Rank(C(0.9, 0.89, 0.88, 0.87, 0.86, 0.85, 0.84, 0.83, 0.82, 0.81, 0.80, 0.70), (11, 0.70), 0.65);
         Assert.Equal(8, kept.Count); Assert.Contains(kept, c => c.K == 11 && c.Code); Assert.DoesNotContain(kept, c => c.K == 7);
-        Assert.Equal("7C", PortraitRank.Labels(kept)[7]);
+        Assert.Equal("7", PortraitRank.Labels(kept)[7]);
     }
 
     [Fact]
@@ -37,7 +37,7 @@ public class PortraitRankTests
     {
         var kept = PortraitRank.Rank(C(0.7, 0.8), (PortraitRank.CodeOnly, 0.75), 0.65);
         Assert.Equal([1, PortraitRank.CodeOnly, 0], kept.Select(c => c.K));
-        Assert.Equal(["0", "1C", "2"], PortraitRank.Labels(kept));
+        Assert.Equal(["0", "1", "2"], PortraitRank.Labels(kept));
     }
 
     [Fact]
@@ -92,14 +92,30 @@ public class PortraitRankTests
     }
 
     [Fact]
-    public void Faces_instruction_grades_the_face_not_the_tile()
-    {   // owner 2026-12-09: a covered or blurred face is unfit; a hand or shoulder at the edge is a small flaw; clearest, most complete face wins
+    public void Faces_instruction_states_the_portrait_criteria()
+    {   // owner 2026-12-09: blind pick by the stated criteria, number plus a one-line why
         var h = Windowed.IFacesHead;
-        Assert.Contains("clearest, most complete face", h);
-        Assert.Contains("head, hair or body in front of or across this face makes the tile unfit", h);
-        Assert.Contains("so does a blurred face", h);
-        Assert.Contains("Small flaws do NOT make a tile unfit: another person's hand, arm or shoulder at the edge of the tile, not over the face", h);
-        Assert.Contains("beats a face that is blurred or partly covered, whatever its number", h);
+        Assert.Contains("eyes open, face toward the camera, in focus", h);
+        Assert.Contains("not ill, hurt, crying, asleep, drunk or in a heavy-makeup or disguise scene", h);
+        Assert.Contains("no hands, objects or subtitles over it", h);
+        Assert.Contains("the character's usual appearance", h);
+        Assert.Contains("look like a different person", h);
+        Assert.Contains("portraitWhy = one line", h);
+    }
+
+    [Fact]
+    public void The_sheet_and_prompt_carry_no_hint_of_rank_score_or_code_pick()
+    {
+        var kept = PortraitRank.Rank(C(0.70, 0.90, 0.80), (PortraitRank.CodeOnly, 0.85), 0.65);
+        double?[] t = [300, 100, 200]; var sheet = PortraitRank.ByTime(kept, k => k == PortraitRank.CodeOnly ? 50 : t[k]);
+        Assert.Equal([PortraitRank.CodeOnly, 1, 2, 0], sheet.Select(c => c.K));   // time order, not cosine order
+        var labels = PortraitRank.Labels(sheet);
+        Assert.Equal(["0", "1", "2", "3"], labels);
+        Assert.All(labels, l => Assert.Matches("^[0-9]+$", l));
+        var h = Windowed.IFacesHead;
+        Assert.DoesNotMatch(@"\bC\b", h); Assert.DoesNotContain("cast step's own pick", h);
+        foreach (var w in new[] { "cosine", "score", "quality", "rank", "face match", "preferred", "our pick" }) Assert.DoesNotContain(w, h, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal([1, 0, 2, 3], PortraitRank.Preference(sheet));   // the hidden fallback order stays with us
     }
 
     [Fact]

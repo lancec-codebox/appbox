@@ -373,7 +373,7 @@ public static class Windowed
     public static bool HasListTags(JsonNode? tags) => (tags?["tropes"] as JsonArray ?? []).OfType<JsonObject>().Any(t => PyStr(t["id"]) is { Length: > 0 });
     public const string NoTagsRetry = "\nYour previous answer had no tag from the list (no row was yes). Go through the list again: nearly every drama has several of them. Answer again with record_tags.\n";
 
-    public const string IFacesHead = "\n# F: the face frames are the images above; each face's stills follow a line \"Face fN: k stills\". Answer ONE row per face, face = N (the face's own number, not an image number). Each row also gives looks: gender (woman, man or unclear), age (child, teen, 20s, 30s, 40s, 50s, 60+) and one short phrase (hair, dress: period or modern); mixed: true when the stills of that face show different people. After a face's stills may come one sheet of its candidate head shots, numbered in each tile's corner (C marks the cast step's own pick). All of them are this person by our face check, so judge only the picture: portrait = the number of the tile with the clearest, most complete face, null when none qualifies; unfit = the numbers of tiles whose face is not usable (may be empty). Judge the FACE: it must be sharp and unobstructed, with eyes, nose, mouth and chin visible and little or no subtitle over it. Another person's head, hair or body in front of or across this face makes the tile unfit, and so does a blurred face. Small flaws do NOT make a tile unfit: another person's hand, arm or shoulder at the edge of the tile, not over the face; eyes half closed or mid-blink; mouth open in speech; a slight turn of the head. A sharp, unobstructed face with small flaws beats a face that is blurred or partly covered, whatever its number. Among faces equally clear, one with nobody else in the tile wins. The numbers are in order of face match, not of quality. Keep C when it is as good as any.\n# I.faces\n";
+    public const string IFacesHead = "\n# F: the face frames are the images above; each face's stills follow a line \"Face fN: k stills\". Answer ONE row per face, face = N (the face's own number, not an image number). Each row also gives looks: gender (woman, man or unclear), age (child, teen, 20s, 30s, 40s, 50s, 60+) and one short phrase (hair, dress: period or modern); mixed: true when the stills of that face show different people. After a face's stills may come one sheet of candidate head shots of that face, numbered 0, 1, 2... in each tile's corner, in story order. Choose the best portrait of this character by these criteria: eyes open, face toward the camera, in focus; a neutral or pleasant expression, not ill, hurt, crying, asleep, drunk or in a heavy-makeup or disguise scene; the face alone and unobstructed, with no hands, objects or subtitles over it; looks like the character's usual appearance. portrait = the number of the best tile, null when none qualifies; portraitWhy = one line on why that tile (what it shows against the criteria); unfit = the numbers of tiles whose face is not usable: blurred, covered by another person's head, hair or body, or that look like a different person (may be empty).\n# I.faces\n";
 
     /// <summary>0.13.171 fold fix: the face number of each image block of faces/prompt.json (file name fN_k), in order.</summary>
     public static List<int> FaceOfImages(JsonArray blocks) => blocks.Where(b => PyStr(b?["type"]) == "image").Select(b => int.Parse(Regex.Match(PyStr(b?["path"]), @"f(\d+)_").Groups[1].Value)).ToList();
@@ -453,6 +453,7 @@ public static class Windowed
                 ["looks"] = vs.Select(a => a["looks"]).FirstOrDefault(l => l is JsonObject)?.DeepClone(),
                 ["mixed"] = vs.Any(a => a["mixed"] is JsonValue mv && mv.TryGetValue<bool>(out var mb) && mb),
                 ["portrait"] = vs.Select(a => a["portrait"]).FirstOrDefault(p => p is JsonValue)?.DeepClone(),
+                ["portraitWhy"] = vs.Select(a => a["portraitWhy"]).FirstOrDefault(p => p is JsonValue)?.DeepClone(),
                 ["unfit"] = new JsonArray(vs.SelectMany(a => a["unfit"] as JsonArray ?? []).OfType<JsonValue>().Select(x => x.TryGetValue<int>(out var u) ? (int?)u : null).OfType<int>().Distinct().OrderBy(x => x).Select(x => (JsonNode?)x).ToArray()),
             });
         }
@@ -463,7 +464,7 @@ public static class Windowed
     /// 0.13.174 portrait pick guards, by code, on the folded faces: n[face] = that face's candidate count (no entry: no sheet was sent, the pick is dropped). A number outside 0..n-1 is dropped;
     /// a portrait also in unfit is dropped. Each face gets pickAsked and, when something was dropped, pickDropped (why). Returns one note per drop.
     /// </summary>
-    public static List<string> GuardPicks(JsonObject fold, IReadOnlyDictionary<int, int> n)
+    public static List<string> GuardPicks(JsonObject fold, IReadOnlyDictionary<int, int> n, IReadOnlyDictionary<int, IReadOnlyList<int>>? pref = null)
     {
         var notes = new List<string>();
         foreach (var f in (fold["faces"] as JsonArray ?? []).OfType<JsonObject>())
@@ -481,7 +482,7 @@ public static class Windowed
                 else if (p < 0 || p >= cnt) { why.Add($"portrait {p} outside 0..{cnt - 1}"); f["portrait"] = null; }
                 else if (keep.Contains(p))
                 {   // 0.13.171 guard (owner 2026-12-09): a pick in unfit while some tile is not -> the best-scoring tile that is not unfit (sheet numbers run in face-match order)
-                    var alt = Enumerable.Range(0, cnt).FirstOrDefault(i => !keep.Contains(i), -1);
+                    var alt = (pref != null && pref.TryGetValue(face, out var po) ? po : Enumerable.Range(0, cnt).ToList()).FirstOrDefault(i => i >= 0 && i < cnt && !keep.Contains(i), -1);
                     if (alt >= 0) { why.Add($"portrait {p} is also unfit; took {alt}, the best-matching tile not unfit"); f["portrait"] = alt; }
                     else { why.Add($"portrait {p} is also unfit"); f["portrait"] = null; }
                 }
