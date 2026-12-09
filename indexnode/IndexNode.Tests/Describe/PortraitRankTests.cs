@@ -92,12 +92,14 @@ public class PortraitRankTests
     }
 
     [Fact]
-    public void Faces_instruction_makes_another_persons_body_unfit_and_a_clean_tile_win()
-    {
+    public void Faces_instruction_grades_the_face_not_the_tile()
+    {   // owner 2026-12-09: a covered or blurred face is unfit; a hand or shoulder at the edge is a small flaw; clearest, most complete face wins
         var h = Windowed.IFacesHead;
-        Assert.Contains("ANY part of another person in the tile makes it unfit", h);
-        foreach (var w in new[] { "an arm", "hands", "another head", "a shoulder" }) Assert.Contains(w, h);
-        Assert.Contains("only this person beats any tile with someone else in it", h);
+        Assert.Contains("clearest, most complete face", h);
+        Assert.Contains("head, hair or body in front of or across this face makes the tile unfit", h);
+        Assert.Contains("so does a blurred face", h);
+        Assert.Contains("Small flaws do NOT make a tile unfit: another person's hand, arm or shoulder at the edge of the tile, not over the face", h);
+        Assert.Contains("beats a face that is blurred or partly covered, whatever its number", h);
     }
 
     [Fact]

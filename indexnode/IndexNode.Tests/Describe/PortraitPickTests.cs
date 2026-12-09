@@ -36,10 +36,21 @@ public class PortraitPickTests
     }
 
     [Fact]
-    public void A_pick_that_is_also_unfit_is_dropped()
+    public void A_pick_that_is_also_unfit_moves_to_the_best_tile_not_unfit()
+    {   // 0.13.171 (owner, lIh1mz4qH-M face 8): portrait 2, unfit [0,1,3] of 4 -> 2 is fine; portrait 2 with unfit [1,2,3] -> 0
+        var f = Fold("""[{"face":5,"c":"c2","portrait":2,"unfit":[1,2,3]}]""");
+        var notes = Windowed.GuardPicks(f, new Dictionary<int, int> { [5] = 4 });
+        var r = (JsonObject)f["faces"]![0]!;
+        Assert.Equal(0, (int)r["portrait"]!);
+        Assert.Contains("took 0", (string)r["pickDropped"]!);
+        Assert.Single(notes);
+    }
+
+    [Fact]
+    public void A_pick_that_is_also_unfit_is_dropped_when_every_tile_is_unfit()
     {
-        var f = Fold("""[{"face":5,"c":"c2","portrait":4,"unfit":[4,9]}]""");
-        Windowed.GuardPicks(f, Twelve);
+        var f = Fold("""[{"face":5,"c":"c2","portrait":4,"unfit":[0,1,2,3,4]}]""");
+        Windowed.GuardPicks(f, new Dictionary<int, int> { [5] = 5 });
         var r = (JsonObject)f["faces"]![0]!;
         Assert.Null(r["portrait"]);
         Assert.Contains("also unfit", (string)r["pickDropped"]!);
