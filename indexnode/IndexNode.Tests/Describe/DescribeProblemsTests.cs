@@ -46,6 +46,48 @@ public class DescribeProblemsTests
     static string ToolAnswer(string args) => new JsonObject { ["choices"] = new JsonArray(new JsonObject { ["message"] = new JsonObject { ["role"] = "assistant", ["tool_calls"] = new JsonArray(new JsonObject { ["type"] = "function", ["function"] = new JsonObject { ["name"] = "record_repairs", ["arguments"] = args } }) } }), ["usage"] = new JsonObject { ["prompt_tokens"] = 900, ["completion_tokens"] = 80 } }.ToJsonString();
     static DescribeRunConfig Cfg(bool critic = false) => DescribeRunConfig.Resolve(null, new AiConfig(), k => k switch { "fixup-base-url" => "http://fixup.test/v1", "critic" => critic ? "on" : null, _ => null }, _ => null);
 
+    /// <summary>X1: Run() with a third character c3 (minor) no claim names, and c4 (minor) a claim does name.</summary>
+    static string RunWithExtras()
+    {
+        var d = Run();
+        void W(string rel, string json) => File.WriteAllText(Path.Combine(d, rel), json);
+        var roster = """{"v":1,"upload":"up1","characters":[{"id":"c1","zh":"林夏","en":"Lin Xia","alt":[],"who":"a bride"},{"id":"c2","zh":"周川","en":"Zhou Chuan","alt":[],"who":"the groom"},{"id":"c3","zh":"品酒师","en":"Liquor Expert","alt":[],"who":"an unnamed liquor expert"},{"id":"c4","zh":"慧秋","en":"Huiqiu","alt":[],"who":"a maid"}]}""";
+        W("roster.windowed.json", roster); W("roster.fixed.json", roster);
+        W("claims.fixed.json", """{"claims":[{"claim":"Lin Xia is reborn on her wedding day.","times":["0:00:10"]},{"claim":"Zhou Chuan waits at the altar.","times":["0:00:20"]},{"claim":"Huiqiu fetches the physician.","times":["0:00:30"]}]}""");
+        W("cast.json", """{"cast":[{"c":"c1","role":"female lead","villain":false,"actor":null,"actorEn":null,"who":"a bride"},{"c":"c2","role":"male lead","villain":false,"actor":null,"actorEn":null,"who":"the groom"},{"c":"c3","role":"minor","villain":false,"actor":null,"actorEn":null,"who":"a liquor expert"},{"c":"c4","role":"minor","villain":false,"actor":null,"actorEn":null,"who":"a maid"}]}""");
+        return d;
+    }
+
+    [Fact]
+    public void An_extra_repair_repairs_the_row_and_leaves_the_character_out_of_the_entry_cast()
+    {
+        var d = RunWithExtras();
+        var rows = Rows(d); var un = rows.Single(r => (string?)r["source"] == "check:unnamed-in-claims" && (string?)r["c"] == "c3"); int n = (int)un["n"]!;
+        Assert.Contains("cast.role", un["allow"]!.AsArray().Select(x => (string)x!));
+        var ok = DescribeProblems.Apply(d, rows, JsonNode.Parse($$"""[{"n":{{n}},"action":"repair","field":"cast.role","c":"c3","to":"Extra","why":"appears only in the Maotai sale scene"}]""")!.AsArray());
+        Assert.True((bool)ok[0]!["applied"]!); Assert.Equal("extra", (string)ok[0]!["to"]!); Assert.Equal("minor", (string)ok[0]!["from"]!);
+        var after = Rows(d, ok);
+        Assert.DoesNotContain(after, r => (string?)r["source"] == "check:unnamed-in-claims" && (string?)r["c"] == "c3");
+        var (plan, _) = WindowedEntry.Plan(d, "up1", "2026-12-08T00:00:00Z", Work(), false, problems: [], repairs: ok);
+        var cast = JsonNode.Parse((string)plan!.Upload.Row["entryCast"]!)!.AsArray().Select(x => (string)x!["character"]!["en"]!).ToList();
+        Assert.DoesNotContain("Liquor Expert", cast); Assert.Contains("Huiqiu", cast); Assert.Contains("Lin Xia", cast);
+        Assert.Contains(JsonNode.Parse(File.ReadAllText(Path.Combine(d, "roster.fixed.json")))!["characters"]!.AsArray(), x => (string?)x!["id"] == "c3");   // still in the roster
+    }
+
+    [Fact]
+    public void An_extra_repair_on_a_lead_or_a_named_character_is_refused()
+    {
+        var d = RunWithExtras();
+        Assert.Contains("never made an extra", DescribeProblems.ExtraRefused(d, "c1"));   // lead
+        Assert.Contains("a claim names c4", DescribeProblems.ExtraRefused(d, "c4"));     // Huiqiu is in a claim
+        Assert.Null(DescribeProblems.ExtraRefused(d, "c3"));
+        var rows = Rows(d); var nl = rows.FirstOrDefault(r => ((JsonArray?)r["allow"] ?? []).Any(x => (string?)x == "cast.role") && (string?)r["c"] == "c1");
+        var fake = new JsonObject { ["n"] = 99, ["source"] = "check:x", ["c"] = "c1", ["allow"] = new JsonArray("cast.role"), ["status"] = "open" };
+        var res = DescribeProblems.Apply(d, [.. rows, fake], JsonNode.Parse("""[{"n":99,"action":"repair","field":"cast.role","c":"c1","to":"extra","why":"x"}]""")!.AsArray());
+        Assert.False((bool)res[0]!["applied"]!); Assert.Contains("lead or main", (string)res[0]!["dropped"]!);
+        var bad = DescribeProblems.Apply(d, [.. rows, fake], JsonNode.Parse("""[{"n":99,"action":"repair","field":"cast.role","c":"c1","to":"walk-on","why":"x"}]""")!.AsArray());
+        Assert.Contains("is not one of", (string)bad[0]!["dropped"]!);
+    }
     [Fact]
     public void No_list_tag_is_a_problem_row_a_tags_repair_sets_them_and_a_bad_one_is_refused()
     {

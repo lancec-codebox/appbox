@@ -12,6 +12,8 @@ namespace IndexNode;
 public static class Cast
 {
     public const string Folder = "cast";
+    /// <summary>X1: a repair-only role: the character stays in the roster and the claims but is left out of the entry's cast list (entryCast).</summary>
+    public const string Extra = "extra";
     public static readonly string[] Roles = ["female lead", "male lead", "second female lead", "second male lead", "main", "supporting", "minor"];
 
     /// <summary>

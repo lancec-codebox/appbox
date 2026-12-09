@@ -325,6 +325,7 @@ public static class Entry
         foreach (var c in ((JsonArray?)cast!["cast"] ?? []).OfType<JsonObject>())
         {
             var id = (string)c["c"]!; if (!chars.TryGetValue(id, out var ch)) { Find($"cast: {id} is not in the roster", "cast", "cast", "cast-roster", id); continue; }
+            if ((string?)c["role"] == Cast.Extra) continue;   // X1: an extra (by repair) stays in the roster and claims, not in the entry's cast list
             var fs = ((JsonArray?)c["faces"] ?? []).Select(f => (int)f!).ToList();
             castIds.Add(id);
             castOut.Add(new JsonObject

@@ -117,13 +117,15 @@ public static class DescribeProblems
                 else if (S(row["c"]) is { } rc && c != rc) not = $"problem {n} is about {rc}, not {c}";
                 else if (field == "cast.face" && (I(JsonValue.Create(to)) is not { } fid || !faceIds.Contains(fid))) not = $"face '{to}' is not one the faces step knows";
                 else if (field == "cast.face" && faces.Any(f => I(f["face"]) == I(JsonValue.Create(to)) && S(f["c"]) is { Length: > 0 } oc && oc != "?" && oc != c && castIds.Contains(oc))) not = $"face {to} is paired with another character (one character per face; answer cast.same when they are one person)";
+                else if (field == "cast.role" && string.Equals(to, Cast.Extra, StringComparison.OrdinalIgnoreCase) && ExtraRefused(dir, c!) is { } xwhy) not = xwhy;
+                else if (field == "cast.role" && !string.Equals(to, Cast.Extra, StringComparison.OrdinalIgnoreCase) && !Cast.Roles.Contains(to)) not = $"role '{to}' is not one of {string.Join(", ", Cast.Roles)}, {Cast.Extra}";
                 else if (field == "cast.villain" && to is not ("true" or "false")) not = "villain must be true or false";
                 else if (field == "cast.same" && (!castIds.Contains(to!) || to == c)) not = $"'{to}' is not another cast member (cast.same names the id {c} is the same person as)";
                 else if (field == "cast.same" && string.IsNullOrWhiteSpace(S(a["why"]))) not = "no why";
                 else if (field == "cast.name" && NameTaken(dir, c!, to!) is { } other) not = $"'{to}' is {other}'s name";
                 else if (field == "tags" && TagList(to!) is not { Count: > 0 }) not = "tags must be list ids, comma separated, each optionally :central (e.g. \"revenge, hidden-identity:central\")";
                 else if (field == "tags" && string.IsNullOrWhiteSpace(S(a["why"]))) not = "no why";
-                else { rec["c"] = c; rec["to"] = to; rec["from"] = Before(dir, field, c); }
+                else { if (field == "cast.role" && string.Equals(to, Cast.Extra, StringComparison.OrdinalIgnoreCase)) to = Cast.Extra; rec["c"] = c; rec["to"] = to; rec["from"] = Before(dir, field, c); }
             }
             if (not != null) { rec["applied"] = false; rec["dropped"] = not; } else rec["applied"] = true;
         }
@@ -200,6 +202,18 @@ public static class DescribeProblems
         return rows;
     }
 
+    /// <summary>X1: the code guard on a repair of c's role to "extra": refused (the reason) when c is a lead or main, or a claim names c (any of its roster names); null when allowed.</summary>
+    public static string? ExtraRefused(string dir, string c)
+    {
+        var m = (Load(Path.Combine(dir, "cast.json"))?["cast"] as JsonArray ?? []).OfType<JsonObject>().FirstOrDefault(x => S(x["c"]) == c);
+        var role = S(m?["role"]) ?? "";
+        if (role is "female lead" or "male lead" or "second female lead" or "second male lead" or "main") return $"{c} is {role}: a lead or main is never made an extra";
+        var ch = RosterChars(dir).FirstOrDefault(x => S(x["id"]) == c);
+        var names = (ch?["alt"] as JsonArray ?? []).Select(x => S(x) ?? "").Append(S(ch?["en"]) ?? "").Append(S(ch?["zh"]) ?? "").Where(x => x.Length > 1).ToList();
+        var text = string.Join("\n", (First(dir, "claims.fixed.json", "claims.windowed.json")?["claims"] as JsonArray ?? []).Select(x => S(x?["claim"])));
+        if (names.FirstOrDefault(n => text.Contains(n, StringComparison.OrdinalIgnoreCase)) is { } named) return $"a claim names {c} ('{named}'): a character the story names is never made an extra";
+        return null;
+    }
     /// <summary>A field's value before the repair (the report's before/after text).</summary>
     public static string? Before(string dir, string field, string? c)
     {
