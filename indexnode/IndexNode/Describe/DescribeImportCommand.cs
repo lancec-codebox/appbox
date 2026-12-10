@@ -25,7 +25,7 @@ public static class DescribeImportCommand
         var only = a.Get("only")?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToHashSet(StringComparer.Ordinal);
         Console.WriteLine($"describe import: {(dry ? "DRY RUN (store and table read-only)" : "WRITE")}; roots {string.Join(", ", roots)}; entryVersion {Entry.EntryVersion}");
         var groups = await EntryDrama.LoadAsync(store, paths, CancellationToken.None);
-        Console.WriteLine(groups == null ? "describe import: no drama groups in the store: every upload is keyed by itself" : $"describe import: drama groups v{groups.IndexVersion}: {groups.Groups.Count} group(s)");
+        Console.WriteLine($"describe import: drama groups v{groups.IndexVersion}: {groups.Groups.Count} group(s)");
         var items = await DescribeImport.RunAsync(store, table, paths, roots, det, dry, work, a.Get("covers"), only,
             it => Console.WriteLine($"{it.Upload}: {it.Action} ({it.Why}); {it.Blobs.Count} blob(s) {it.Blobs.Sum(b => (long)b.Bytes)} bytes; ops store {it.Reads}r/{it.Writes}w table {it.TableReads}r/{it.TableWrites}w; cover [{it.CoverCast}]"),
             CancellationToken.None, groups);

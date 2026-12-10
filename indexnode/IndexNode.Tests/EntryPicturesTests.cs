@@ -74,28 +74,39 @@ public class EntryDramaTests
 {
     static GroupSet Set(string? canonical, params string[] members) => new() { Groups = [new DramaGroup { Id = "g1", Canonical = canonical, Members = members.Select(m => new GroupMember { Upload = m }).ToList() }] };
 
-    [Fact] public void Only_the_canonical_writes_keyed_by_the_group()
-    {
-        var d = EntryDrama.For(Set("A", "A", "B"), "A");
-        Assert.True(d.Write); Assert.Equal("g1", d.DramaKey);
-    }
-
-    [Fact] public void A_duplicate_writes_nothing_and_names_the_canonical()
+    [Fact] public void A_described_non_canonical_is_the_groups_entry()
     {
         var d = EntryDrama.For(Set("A", "A", "B"), "B");
-        Assert.False(d.Write); Assert.Equal("A", d.Canonical); Assert.Contains("duplicate", d.Why);
+        Assert.Equal("g1", d.DramaKey); Assert.Equal("A", d.Canonical);
     }
 
-    [Fact] public void A_group_without_a_canonical_writes_nothing()
+    [Fact] public void A_group_without_a_canonical_still_gets_its_entry() => Assert.Equal("g1", EntryDrama.For(Set(null, "A"), "A").DramaKey);
+
+    [Fact] public void An_upload_in_no_group_is_keyed_by_itself() => Assert.Equal("Z", EntryDrama.For(Set("A", "A"), "Z").DramaKey);
+
+    [Fact] public void Only_the_canonical_is_picked_to_describe()
     {
-        var d = EntryDrama.For(Set(null, "A"), "A");
-        Assert.False(d.Write); Assert.Null(d.Canonical);
+        Assert.True(EntryDrama.ShouldDescribe(Set("A", "A", "B"), "A", out _));
+        Assert.False(EntryDrama.ShouldDescribe(Set("A", "A", "B"), "B", out _));
+        Assert.True(EntryDrama.ShouldDescribe(Set(null, "A", "B"), "B", out _));
     }
 
-    [Fact] public void An_upload_in_no_group_is_keyed_by_itself()
+    [Fact] public void Two_described_in_one_group_prefer_the_canonical()
     {
-        var d = EntryDrama.For(null, "Z");
-        Assert.True(d.Write); Assert.Equal("Z", d.DramaKey);
+        var l = EntryDrama.Winners(Set("A", "A", "B"), new Dictionary<string, double> { ["A"] = 1, ["B"] = 99 });
+        Assert.Equal("A", l["B"]); Assert.False(l.ContainsKey("A"));
+    }
+
+    [Fact] public void Two_described_without_the_canonical_prefer_more_screen_time()
+    {
+        var l = EntryDrama.Winners(Set("C", "A", "B", "C"), new Dictionary<string, double> { ["A"] = 10, ["B"] = 30 });
+        Assert.Equal("B", l["A"]); Assert.Single(l);
+    }
+
+    [Fact] public async Task No_groups_in_the_store_is_an_error()
+    {
+        var store = new FakeStore();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => EntryDrama.LoadAsync(store, new Paths("index/"), CancellationToken.None));
     }
 }
 

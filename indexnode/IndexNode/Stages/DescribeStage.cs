@@ -37,6 +37,9 @@ public sealed class DescribeStage(HttpClient http, DescribeRunConfig cfg, Descri
         var id = ctx.BlobName; var ct = ctx.Token; var dir = WorkDir(id); var src = Path.Combine(dir, "src"); var run = Path.Combine(dir, "run");
         if (held.TryRemove(id, out _)) Interlocked.Decrement(ref backlog);
         string from = "gate";
+        // 0.13.174 (owner): the entry belongs to the drama group; when none of the group is described yet, the canonical is the one to describe
+        var groups = await EntryDrama.LoadAsync(ctx.Store, ctx.Paths, ct);
+        if (!EntryDrama.ShouldDescribe(groups, id, out var notMe)) { Log.Info($"describe {id}: not described: {notMe}"); ctx.StepVersion = StepVersions.DescribeWindowed; return; }
         var prev = Directory.Exists(src) && File.Exists(Path.Combine(run, "claims.windowed.json")) && File.Exists(Path.Combine(run, "result.json")) ? JsonNode.Parse(File.ReadAllText(Path.Combine(run, "result.json"))) as JsonObject : null;
         if ((string?)prev?["state"] == "held") from = (string?)prev["repair"] == "held" ? "critic" : "fixup";   // an earlier held run: the fix-up again from the writer's files, or (0.13.171) only the repair
         else
@@ -62,17 +65,16 @@ public sealed class DescribeStage(HttpClient http, DescribeRunConfig cfg, Descri
         if (!fixedUp) Interlocked.Increment(ref notFixedUp);
         if (!fixedUp && cfg.AllowUnfixed != true) throw new InvalidOperationException($"describe {id}: not fixed up ({res["fixup"]}); no entry written (allow-unfixed is off)");
         // 0.13.171: no content finding refuses: the entry carries the settled problem record; only a missing input is a failure (Transient)
-        // 0.13.174 (owner): one drama, one entry: only the group's canonical writes, keyed by the group
-        var pick = EntryDrama.For(await EntryDrama.LoadAsync(ctx.Store, ctx.Paths, ct), id);
-        if (!pick.Write) { Log.Info($"describe {id}: no entry: {pick.Why}"); ctx.StepVersion = StepVersions.DescribeWindowed; return; }
+        // 0.13.174 (owner): the described upload's output is the group's entry, keyed by the group
+        var pick = EntryDrama.For(groups, id);
         var (plan, bad) = WindowedEntry.Plan(run, id, Protocol.NowUtc(), Path.Combine(dir, "entry"), cfg.AllowUnfixed == true, dramaKey: pick.DramaKey, problems: []);
         if (plan == null) throw new InvalidOperationException($"describe {id}: missing input for the entry: {string.Join("; ", bad)}");
         var pr = res["problems"] as JsonObject; int pf = (int?)pr?["found"] ?? 0, prp = (int?)pr?["repaired"] ?? 0, pst = (int?)pr?["standing"] ?? 0, pop = (int?)pr?["open"] ?? 0;
         var table = MediaTables.For(ctx.Store) ?? throw new InvalidOperationException("describe: no media table attached");
         plan.Upload.Row["entryVersion"] = Entry.EntryVersion;
-        // 0.13.174 (owner): the same version check as describe import: one get of the row; skip when it already has this entryVersion and entrySource
-        if (DescribeImport.Current(await table.GetAsync(MediaTables.Upload, id, Entry.VersionFields, ct), plan.Upload.Row))
-        { Log.Info($"describe {id}: skip: the row already has entryVersion {Entry.EntryVersion} from this source"); ctx.StepVersion = StepVersions.DescribeWindowed; return; }
+        // 0.13.174 (owner): the same version check as describe import: one get of the group's drama row; skip when it already has this entryVersion and entrySource
+        if (DescribeImport.Current(await table.GetAsync(Entry.DramaPartition, pick.DramaKey, Entry.VersionFields, ct), plan.DramaRow))
+        { Log.Info($"describe {id}: skip: drama {pick.DramaKey} already has entryVersion {Entry.EntryVersion} from this source"); ctx.StepVersion = StepVersions.DescribeWindowed; return; }
         using (StageZipStore.OnlyZips("cast.zip"))
             foreach (var n in (await EntryPictures.AddAsync(plan.Upload, new StoreJob(StageZipStore.Wrap(ctx.Store), ctx.Paths, id), DescribeImport.Screen(run), Detector, ct)).Notes) Log.Info($"describe {id}: {n}");
         var ops = await Entry.WriteV3CountedAsync(ctx.Store, ctx.Paths, table, plan, ct);
