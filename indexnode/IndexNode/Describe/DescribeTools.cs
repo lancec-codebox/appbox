@@ -84,6 +84,9 @@ public static class DescribeTools
     /// <summary>An extra step's tool alone, strict, in the Chat Completions shape; null when it is not one.</summary>
     public static JsonArray? ExtraChat(string tool) => Extra.Where(s => s.Step == tool || s.Name == tool).Select(s => new JsonArray(new JsonObject { ["type"] = "function", ["function"] = new JsonObject { ["name"] = s.Name, ["description"] = s.Description, ["parameters"] = s.Parameters(), ["strict"] = true } })).FirstOrDefault();
 
+    /// <summary>0.13.177: an extra step's tool alone, strict, in the Responses shape (the fix-up and repair on Foundry); null when it is not one.</summary>
+    public static JsonArray? ExtraResponses(string tool) => Extra.Where(s => s.Step == tool || s.Name == tool).Select(s => new JsonArray(new JsonObject { ["type"] = "function", ["name"] = s.Name, ["description"] = s.Description, ["parameters"] = s.Parameters(), ["strict"] = true })).FirstOrDefault();
+
     /// <summary>The full list in the Chat Completions shape.</summary>
     public static JsonArray Chat() => new(Steps.Select(s => (JsonNode?)new JsonObject { ["type"] = "function", ["function"] = new JsonObject { ["name"] = s.Name, ["description"] = s.Description, ["parameters"] = s.Parameters(), ["strict"] = true } }).ToArray());
 }

@@ -28,6 +28,14 @@ public sealed class DescribeRunConfig
     public string? FixupKey { get; set; }
     public string? FixupModel { get; set; }
     public string? FixupEffort { get; set; }
+    /// <summary>0.13.177: the ordered reviewer endpoints (config file "fixupEndpoints"; see <see cref="ReviewerEndpoints"/>). Unset: an explicit fix-up base URL is a one-entry list, else the default list.</summary>
+    public List<ReviewerEndpoint>? FixupEndpoints { get; set; }
+    /// <summary>0.13.177: the list the fix-up call walks.</summary>
+    public IReadOnlyList<ReviewerEndpoint> FixupList() => FixupEndpoints is { Count: > 0 } l ? l
+        : !string.IsNullOrWhiteSpace(FixupBaseUrl) ? [ReviewerEndpoints.Single(FixupBaseUrl!, FixupModel ?? DefaultFixupModel, !string.IsNullOrEmpty(FixupKey))] : ReviewerEndpoints.Default();
+    /// <summary>0.13.177: the list the repair call walks (an explicit repair URL or model: one entry; else the fix-up's).</summary>
+    public IReadOnlyList<ReviewerEndpoint> RepairList() => !string.IsNullOrWhiteSpace(RepairBaseUrl) && (RepairBaseUrl != FixupBaseUrl || RepairModel != FixupModel || RepairKey != FixupKey)
+        ? [ReviewerEndpoints.Single(RepairBaseUrl!, RepairModel ?? DefaultFixupModel, !string.IsNullOrEmpty(RepairKey))] : FixupList();
     /// <summary>0.13.170: a local rules file (describe_rules.py build); when unset the stage reads index/data/describe/rules.json once at start.</summary>
     public string? RulesFile { get; set; }
     /// <summary>0.13.170: uploads that may wait for a fix-up (writer done, fix-up held by a usage limit) before the stage stops claiming; default 20.</summary>
@@ -55,7 +63,9 @@ public sealed class DescribeRunConfig
     public string? RepairEffort { get; set; }
 
     public const int DefaultFixupBacklog = 20;
-    public const string DefaultWriterModel = "gpt-6-luna", DefaultFixupModel = "opus", DefaultEffort = "high";
+    /// <summary>0.13.177 (owner 2026-12-09): the fix-up reviewer is gpt-6.2-sol-1 on Azure OpenAI wupeter3, called directly with an Entra token (<see cref="FoundryAuth"/>). Choices kept:
+    /// Foundry 6.1 (--fixup-base-url https://dakhalif-test.services.ai.azure.com/openai/v1 --fixup-model gpt-6.1-sol) and Opus via claude-serve (--fixup-model opus --fixup-base-url http://127.0.0.1:8795/v1).</summary>
+    public const string DefaultWriterModel = "gpt-6-luna", DefaultFixupModel = "gpt-6.2-sol-1", DefaultEffort = "high";
 
     public static DescribeRunConfig Resolve(DescribeRunConfig? file, AiConfig ai, Func<string, string?> flag, Func<string, string?> env)
     {
@@ -74,6 +84,7 @@ public sealed class DescribeRunConfig
             WriterFallbackKey = F("writer-fallback-key", "WRITER_FALLBACK_KEY", file?.WriterFallbackKey),
             Fixup = fx is "on" or "true" or "1" or "yes",
             FixupBaseUrl = F("fixup-base-url", "FIXUP_BASE_URL", file?.FixupBaseUrl),
+            FixupEndpoints = file?.FixupEndpoints,
             FixupKey = F("fixup-key", "FIXUP_KEY", file?.FixupKey),
             FixupModel = Pick(F("fixup-model", "FIXUP_MODEL", file?.FixupModel), DefaultFixupModel),
             FixupEffort = Pick(F("fixup-effort", "FIXUP_EFFORT", file?.FixupEffort), DefaultEffort),
@@ -96,7 +107,7 @@ public sealed class DescribeRunConfig
     }
 
     /// <summary>One line without keys.</summary>
-    public string Describe() => $"writer={WriterModel} effort={WriterEffort} api={WriterApi} {(CopilotWriter ? "provider=copilot endpoint=copilot-direct (api.githubcopilot.com; no base URL, no fallback)" : $"base-url={Endpoint(WriterBaseUrl)} fallback={Endpoint(WriterFallbackBaseUrl)}")}; fixup={(Fixup == true ? "on" : "off")} model={FixupModel} effort={FixupEffort} base-url={Endpoint(FixupBaseUrl)}; rules={RulesFile ?? "(store)"} backlog={FixupBacklog} allow-unfixed={(AllowUnfixed == true ? "on" : "off")}; critic={(Critic == true ? "on" : "off")}; roster={Roster ?? "windowed"}; repair model={RepairModel} base-url={Endpoint(RepairBaseUrl)}";
+    public string Describe() => $"writer={WriterModel} effort={WriterEffort} api={WriterApi} {(CopilotWriter ? "provider=copilot endpoint=copilot-direct (api.githubcopilot.com; no base URL, no fallback)" : $"base-url={Endpoint(WriterBaseUrl)} fallback={Endpoint(WriterFallbackBaseUrl)}")}; fixup={(Fixup == true ? "on" : "off")} effort={FixupEffort} endpoints=[{string.Join(", ", FixupList())}]; rules={RulesFile ?? "(store)"} backlog={FixupBacklog} allow-unfixed={(AllowUnfixed == true ? "on" : "off")}; critic={(Critic == true ? "on" : "off")}; roster={Roster ?? "windowed"}; repair endpoints=[{string.Join(", ", RepairList())}]";
     static string Endpoint(string? u) => WindowedRun.Endpoint(u);
 }
 
@@ -231,19 +242,33 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
     /// <summary>0.13.170: the rules file's hash, written to result.json ("rules").</summary>
     public string? RulesHash { get; init; }
 
-    /// <summary>The fix-up call: one chat-completions call through AiClient, tool record_fixes forced, to the fix-up base URL. (fixes, null) or (null, why it was skipped).</summary>
+    /// <summary>0.13.177: tests set the environment the endpoint list reads (credential variables); default the process's.</summary>
+    public Func<string, string?> Env { get; init; } = Environment.GetEnvironmentVariable;
+
+    /// <summary>0.13.177: one pass of the reviewer list; the answer or the error (a 429 on the last tried entry sets <see cref="LimitHold"/>), the client that answered, its entry and the skipped entries.</summary>
+    async Task<((JsonObject? Answer, string? Error) A, AiClient? Client, ReviewerEndpoint? By, List<string> Tried)> ReviewAsync(IReadOnlyList<ReviewerEndpoint> list, string? key, string? effort, string prompt, string tool, CancellationToken ct)
+    {
+        try
+        {
+            var r = await ReviewerEndpoints.CallAsync(list, http, effort, key, Env, prompt, tool, ct, CopilotHttp);
+            if (r.Answer != null) { Console.Error.WriteLine($"describe {tool}: answered by {r.By!.Name} ({r.By.Model}){(r.Tried.Count > 0 ? "; skipped " + string.Join("; ", r.Tried) : "")}"); return ((r.Answer, null), r.Client, r.By, r.Tried); }
+            if (r.Last is AiRateLimitException rl) LimitHold = rl.RetryAfter is { } ra && ra > TimeSpan.Zero ? ra : DefaultHold;
+            var m = "no reviewer endpoint answered: " + string.Join("; ", r.Tried);
+            return ((null, r.Last is AiRateLimitException ? "usage limit: " + m : (m.Length > 300 ? m[..300] : m)), null, null, r.Tried);
+        }
+        catch (Exception e) when (!ct.IsCancellationRequested) { return ((null, e.Message.Length > 300 ? e.Message[..300] : e.Message), null, null, []); }
+    }
+
+    /// <summary>The fix-up call: one call through AiClient, tool record_fixes forced, to the fix-up base URL (Foundry: Responses; claude-serve: chat). (fixes, null) or (null, why it was skipped).</summary>
     public async Task<(JsonArray? Fixes, string? Skipped, JsonArray? Roster)> FixupCallAsync(string prompt, CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(cfg.FixupBaseUrl)) return (null, "no fix-up base URL", null);
-        var client = new AiClient(http, new AiConfig { BaseUrl = cfg.FixupBaseUrl, Key = cfg.FixupKey, Api = AiConfig.ApiChat, Effort = cfg.FixupEffort });
         var sw = Stopwatch.StartNew(); string? err = null; JsonObject? ans = null; LimitHold = null;
-        try { ans = await client.JsonAsync(cfg.FixupModel!, JsonValue.Create(prompt), "fixup", ct); }
-        catch (AiRateLimitException e) when (!ct.IsCancellationRequested) { err = "usage limit: " + (e.Message.Length > 280 ? e.Message[..280] : e.Message); LimitHold = e.RetryAfter is { } ra && ra > TimeSpan.Zero ? ra : DefaultHold; }
-        catch (Exception e) when (!ct.IsCancellationRequested) { err = e.Message.Length > 300 ? e.Message[..300] : e.Message; }
-        var u = client.LastUsage ?? [];
+        var (a, client, by, tried) = await ReviewAsync(cfg.FixupList(), cfg.FixupKey, cfg.FixupEffort, prompt, "fixup", ct);
+        ans = a.Answer; err = a.Error;
+        var u = client?.LastUsage ?? [];
         Log(new JsonObject
         {
-            ["drama"] = drama, ["kind"] = "fixup", ["step"] = "fixup", ["model"] = cfg.FixupModel, ["route"] = "fixup", ["status"] = err == null ? "completed" : "failed", ["error"] = err,
+            ["drama"] = drama, ["kind"] = "fixup", ["step"] = "fixup", ["model"] = by?.Model ?? cfg.FixupModel, ["endpoint"] = by?.Name, ["tried"] = tried.Count > 0 ? new JsonArray(tried.Select(t => (JsonNode?)t).ToArray()) : null, ["route"] = "fixup", ["status"] = err == null ? "completed" : "failed", ["error"] = err,
             ["in"] = L(u["prompt_tokens"] ?? u["input_tokens"]), ["cached"] = L(u["prompt_tokens_details"]?["cached_tokens"] ?? u["cache_read_input_tokens"]), ["out"] = L(u["completion_tokens"] ?? u["output_tokens"]),
             ["reasoning"] = L(u["completion_tokens_details"]?["reasoning_tokens"]), ["seconds"] = Math.Round(sw.Elapsed.TotalSeconds, 1), ["sharedChars"] = prompt.Length, ["at"] = DateTime.Now.ToString("yyyy-MM-ddTHH:mm:ss"),
         });
@@ -255,16 +280,13 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
     /// <summary>0.13.171 the repair call: one chat call, tool record_repairs forced, to the repair endpoint (default the fix-up's). (repairs, null, usage) or (null, why, null); a 429 sets <see cref="LimitHold"/>.</summary>
     public async Task<(JsonArray? Repairs, string? Skipped, JsonObject? Call)> RepairCallAsync(string prompt, CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(cfg.RepairBaseUrl)) return (null, "no repair base URL", null);
-        var client = new AiClient(http, new AiConfig { BaseUrl = cfg.RepairBaseUrl, Key = cfg.RepairKey, Api = AiConfig.ApiChat, Effort = cfg.RepairEffort });
         var sw = Stopwatch.StartNew(); string? err = null; JsonObject? ans = null; LimitHold = null;
-        try { ans = await client.JsonAsync(cfg.RepairModel!, JsonValue.Create(prompt), "repair", ct); }
-        catch (AiRateLimitException e) when (!ct.IsCancellationRequested) { err = "usage limit: " + (e.Message.Length > 280 ? e.Message[..280] : e.Message); LimitHold = e.RetryAfter is { } ra && ra > TimeSpan.Zero ? ra : DefaultHold; }
-        catch (Exception e) when (!ct.IsCancellationRequested) { err = e.Message.Length > 300 ? e.Message[..300] : e.Message; }
-        var u = client.LastUsage ?? [];
+        var (a, client, by, tried) = await ReviewAsync(cfg.RepairList(), cfg.RepairKey, cfg.RepairEffort, prompt, "repair", ct);
+        ans = a.Answer; err = a.Error;
+        var u = client?.LastUsage ?? [];
         var rec = new JsonObject
         {
-            ["drama"] = drama, ["kind"] = "repair", ["step"] = "repair", ["model"] = cfg.RepairModel, ["route"] = "repair", ["status"] = err == null ? "completed" : "failed", ["error"] = err,
+            ["drama"] = drama, ["kind"] = "repair", ["step"] = "repair", ["model"] = by?.Model ?? cfg.RepairModel, ["endpoint"] = by?.Name, ["tried"] = tried.Count > 0 ? new JsonArray(tried.Select(t => (JsonNode?)t).ToArray()) : null, ["route"] = "repair", ["status"] = err == null ? "completed" : "failed", ["error"] = err,
             ["in"] = L(u["prompt_tokens"] ?? u["input_tokens"]), ["cached"] = L(u["prompt_tokens_details"]?["cached_tokens"] ?? u["cache_read_input_tokens"]), ["out"] = L(u["completion_tokens"] ?? u["output_tokens"]),
             ["seconds"] = Math.Round(sw.Elapsed.TotalSeconds, 1), ["sharedChars"] = prompt.Length, ["at"] = DateTime.Now.ToString("yyyy-MM-ddTHH:mm:ss"),
         };
@@ -463,7 +485,7 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
             if (fixes == null)
             {   // not silent (owner 2026-12-08): the entry is marked not fixed up, with the model, the endpoint and why, and the command prints an ERROR line
                 res["fixup"] = "skipped: " + skipped; res["fixedUp"] = false;
-                res["fixupError"] = new JsonObject { ["model"] = cfg.FixupModel, ["endpoint"] = Endpoint(cfg.FixupBaseUrl), ["why"] = skipped };
+                res["fixupError"] = new JsonObject { ["model"] = cfg.FixupModel, ["endpoint"] = string.Join(", ", cfg.FixupList().Select(e => e.Name + " " + Endpoint(e.BaseUrl))), ["why"] = skipped };
                 errorLine(FixupErrorLine(res)!);
             }
             else

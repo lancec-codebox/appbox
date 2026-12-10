@@ -44,7 +44,7 @@ public class DescribeProblemsTests
         }
     }
     static string ToolAnswer(string args) => new JsonObject { ["choices"] = new JsonArray(new JsonObject { ["message"] = new JsonObject { ["role"] = "assistant", ["tool_calls"] = new JsonArray(new JsonObject { ["type"] = "function", ["function"] = new JsonObject { ["name"] = "record_repairs", ["arguments"] = args } }) } }), ["usage"] = new JsonObject { ["prompt_tokens"] = 900, ["completion_tokens"] = 80 } }.ToJsonString();
-    static DescribeRunConfig Cfg(bool critic = false) => DescribeRunConfig.Resolve(null, new AiConfig(), k => k switch { "fixup-base-url" => "http://fixup.test/v1", "critic" => critic ? "on" : null, _ => null }, _ => null);
+    static DescribeRunConfig Cfg(bool critic = false) => DescribeRunConfig.Resolve(null, new AiConfig(), k => k switch { "fixup-base-url" => "http://fixup.test/v1", "fixup-model" => "opus", "critic" => critic ? "on" : null, _ => null }, _ => null);
 
     /// <summary>X1: Run() with a third character c3 (minor) no claim names, and c4 (minor) a claim does name.</summary>
     static string RunWithExtras()

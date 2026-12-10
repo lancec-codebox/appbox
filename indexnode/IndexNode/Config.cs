@@ -231,8 +231,12 @@ public sealed class AiConfig
     public string? Api { get; set; }
     /// <summary>Sent as x-session-id, so a gateway that groups calls into sessions (hexad) keeps a whole run in one session instead of one per conversation.</summary>
     public string? SessionId { get; set; }
-    /// <summary>0.13.166: reasoning_effort sent on chat calls (the describe fix-up); null: none.</summary>
+    /// <summary>0.13.166: reasoning_effort sent on chat calls (the describe fix-up); null: none. 0.13.177: also sent as reasoning.effort on Responses tool calls.</summary>
     public string? Effort { get; set; }
+    /// <summary>0.13.177: a bearer token fetched per call (Entra for Foundry, <see cref="FoundryAuth"/>); used when <see cref="Key"/> is empty. Never logged.</summary>
+    [System.Text.Json.Serialization.JsonIgnore] public Func<CancellationToken, ValueTask<string>>? KeyProvider { get; set; }
+    /// <summary>0.13.177: send Key in this header (e.g. "api-key" for Azure OpenAI) instead of Authorization: Bearer.</summary>
+    [System.Text.Json.Serialization.JsonIgnore] public string? KeyHeader { get; set; }
 
     public const string ApiChat = "chat", ApiResponses = "responses", ApiAuto = "auto";
     public const string DefaultModel = "wupeter/gpt-6-luna";

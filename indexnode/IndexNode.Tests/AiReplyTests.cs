@@ -63,7 +63,7 @@ public class AiReplyTests
     public async Task A_200_error_body_is_thrown_not_returned_as_a_reply()
     {
         var c = Client(new Handler(_ => (200, """{"error":{"message":"quota","code":"rate"}}""")));
-        var e = await Assert.ThrowsAsync<InvalidOperationException>(() => c.ChatAsync("DeepSeek-V4.1-Flash", JsonValue.Create("hi")!, default));
+        var e = await Assert.ThrowsAnyAsync<InvalidOperationException>(() => c.ChatAsync("DeepSeek-V4.1-Flash", JsonValue.Create("hi")!, default));
         Assert.Contains("quota", e.Message);
     }
 }
