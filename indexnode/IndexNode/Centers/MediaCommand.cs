@@ -10,6 +10,7 @@ public static class MediaCommand
         if (a.Positional.FirstOrDefault() == "reflat") return await ReflatAsync(a);
         if (a.Positional.FirstOrDefault() == "youtube-repair") return await YoutubeRepairAsync(a);
         if (a.Positional.FirstOrDefault() == "backfill") return await BackfillAsync(a);
+        if (a.Positional.FirstOrDefault() == "partial") return await PartialAsync(a);
         if (a.Positional.FirstOrDefault() != "import") throw new ArgumentException("media import [--out-local <dir> | --from-local <dir>] | media selftest | media verify [--limit N] | media reflat --section ai [--dry-run]");
         var (_, store, paths, http) = Commands.Open(a); using var _h = http;
         var table = MediaTables.For(store);
@@ -45,6 +46,22 @@ public static class MediaCommand
         if (a.Get("out-local") is { } dir) { MediaImport.WriteLocal(rows, MediaImport.Plan(rows, rep.Planned), dir); Console.WriteLine($"planned rows written to {dir} (local only)"); }
         if (!dry) { int b = 0; for (int i = 0; i < rows.Count; i += MediaImport.BatchSize) { await pacer.WaitAsync(default); await table.BatchInsertOrMergeAsync(MediaTables.Upload, rows.Skip(i).Take(MediaImport.BatchSize).ToList(), default); b++; } Console.WriteLine($"applied {b} batch(es) for {rows.Count} row(s)"); }
         Console.WriteLine($"store ops {StoreMeter.Current.Total - ops0} (pacer waits {pacer.Waits})");
+        return 0;
+    }
+
+    /// <summary>2026-12-10 "media partial": one query of the upload rows; the rows that are not full, counted by the properties they have (names only), their docRev/inBlob, writer and month. Read only.</summary>
+    static async Task<int> PartialAsync(Args a)
+    {
+        var (_, store, _, http) = Commands.Open(a); using var _h = http;
+        var table = MediaTables.For(store) ?? throw new InvalidOperationException("media partial needs the media table");
+        var rows = (await table.QueryAsync($"PartitionKey eq '{MediaTables.Upload}'", null, default)).Where(r => !MediaRecords.IsFull(r)).ToList();
+        Console.WriteLine($"rows not full: {rows.Count}; with docRev {rows.Count(r => r.Num(MediaRecords.DocRev) != null)}, with inBlob {rows.Count(r => !string.IsNullOrEmpty(r.Str(MediaRecords.InBlob)))}, with a section {rows.Count(r => r.Props.Any(p => p.Key.StartsWith(MediaRecords.SectionPrefix)))}");
+        void Tally(string title, Func<TableRow, string> key) { Console.WriteLine(title); foreach (var g in rows.GroupBy(key).OrderByDescending(g => g.Count()).Take(15)) Console.WriteLine($"  {g.Count(),6}  {g.Key}"); }
+        Tally("by property names:", r => string.Join(',', r.Props.Select(p => p.Key).OrderBy(k => k, StringComparer.Ordinal)));
+        Tally("by month written (row Timestamp):", r => r.Timestamp is { Length: >= 7 } t ? t[..7] : "?");
+        Tally("by day written:", r => r.Timestamp is { Length: >= 10 } t ? t[..10] : "?");
+        foreach (var k in new[] { "unavailableFrom", "unavailableReason", "checkDecision", "aiFlag", "eligible", "data" }) if (rows.Any(r => r.Props[k] != null)) Tally($"by {k}:", r => r.Props[k]?.ToString() is { } v ? (v.Length > 60 ? v[..60] : v) : "(none)");
+        Console.WriteLine($"store ops {StoreMeter.Current.Total}");
         return 0;
     }
 

@@ -286,6 +286,9 @@ public static class Commands
 
     public static string VersionString => typeof(Program).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "0.1.0";
 
+    /// <summary>2026-12-10: the stages that write upload records through VideoJson.UpdateAsync (and so need the media table).</summary>
+    public static readonly HashSet<string> RecordStages = new(StringComparer.Ordinal) { "sample", "check", "download", "process", "group" };   // DownloadStage, SampleStage, ProcessStage, PreCheckStage, GroupStage
+
     public static async Task<int> RunAsync(Args a)
     {
         var (cfg, store, paths, http) = Open(a);
@@ -318,6 +321,11 @@ public static class Commands
         if (!a.Has("shadow") && a.Multi.GetValueOrDefault("set") is { Count: > 0 } liveSets && liveSets.FirstOrDefault(s => !WhatIf.IsLocalStageSet(s)) is { } badSet)
         {   // 0.13.89: versions.*, mode and the rest change what the node WRITES: shadow only
             Console.Error.WriteLine($"indexnode: --set {badSet}: a live node takes only stage.<stage>=stop|drain (its own stage switches); anything else needs --shadow"); return 2;
+        }
+        // 2026-12-10 (owner): a node that writes upload records (video.json) without the media table left rows behind the blob (3,155 rows backfilled). It fails here, at start, not mid-write.
+        if (!a.Has("shadow") && MediaTables.For(store) == null && stages.FirstOrDefault(s => RecordStages.Contains(s)) is { } recStage)
+        {
+            Console.Error.WriteLine($"indexnode: stage {recStage} writes upload records, and this node has no media table: 'indexnode config set-media-table-sas <url>' or INDEXNODE_MEDIA_TABLE_SAS_URL"); return 2;
         }
         TimeSpan? exitIdle = a.Get("exit-when-idle") is { } ew ? RefreshStage.ParseEvery(ew) : null;
         foreach (var old in new[] { "jobs", "max-heavy", "workers", "batch", "batch-hours" }) if (a.Get(old) != null) Console.Error.WriteLine($"indexnode: --{old} is ignored since 0.13.0 (one video per claim; --lanes N runs more claims at once)");
