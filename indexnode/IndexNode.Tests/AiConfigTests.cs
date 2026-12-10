@@ -141,7 +141,7 @@ public class AiConfigTests
         Assert.Equal(2, f2.Seen.Count); Assert.Contains("max_completion_tokens", f2.Seen[1].Body);
         await c.TextAsync(default); Assert.Equal(3, f2.Seen.Count); // remembered
         var f3 = new Fake((_, b) => (400, "{\"error\":{\"message\":\"bad max_tokens\"}}"));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => new AiClient(new HttpClient(f3), new AiConfig { BaseUrl = "http://gw/v1", Api = "chat", TextModel = "other" }).TextAsync(default));
+        await Assert.ThrowsAnyAsync<InvalidOperationException>(() => new AiClient(new HttpClient(f3), new AiConfig { BaseUrl = "http://gw/v1", Api = "chat", TextModel = "other" }).TextAsync(default));
         Assert.Equal(2, f3.Seen.Count);
     }
 
@@ -150,7 +150,7 @@ public class AiConfigTests
     {
         var f1 = new Fake(LunaServer);
         var chat = new AiClient(new HttpClient(f1), new AiConfig { BaseUrl = "http://gw/v1", VisionModel = "gpt-6-luna", Api = "chat" });
-        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => chat.VisionAsync(default));
+        var ex = await Assert.ThrowsAnyAsync<InvalidOperationException>(() => chat.VisionAsync(default));
         Assert.Contains("unsupported_api_for_model", ex.Message); Assert.Single(f1.Seen);
         var f2 = new Fake(LunaServer);
         var resp = new AiClient(new HttpClient(f2), new AiConfig { BaseUrl = "http://gw/v1", VisionModel = "gpt-6-luna", Api = "responses" });
@@ -163,7 +163,7 @@ public class AiConfigTests
     {
         var f = new Fake((_, _) => (400, "{\"error\":{\"message\":\"Could not process image\"}}"));
         var c = new AiClient(new HttpClient(f), new AiConfig { BaseUrl = "http://gw/v1", VisionModel = "v" });
-        await Assert.ThrowsAsync<InvalidOperationException>(() => c.VisionAsync(default));
+        await Assert.ThrowsAnyAsync<InvalidOperationException>(() => c.VisionAsync(default));
         Assert.Single(f.Seen);
     }
 

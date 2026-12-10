@@ -12,7 +12,13 @@ namespace IndexNode;
 /// Responses, and the choice is remembered per model for the life of the client.
 /// </summary>
 /// <summary>0.13.170: the endpoint answered 429 (a usage limit); <see cref="RetryAfter"/> is its Retry-After as a wait from the answer, null when it sent none.</summary>
-public sealed class AiRateLimitException(string message, TimeSpan? retryAfter) : InvalidOperationException(message)
+/// <summary>0.13.177: an HTTP error from the AI endpoint with its status (the reviewer list falls back on auth, not-found, 429 and 5xx).</summary>
+public class AiHttpException(string message, int status) : InvalidOperationException(message)
+{
+    public int Status { get; } = status;
+}
+
+public sealed class AiRateLimitException(string message, TimeSpan? retryAfter) : AiHttpException(message, 429)
 {
     public TimeSpan? RetryAfter { get; } = retryAfter;
 }
@@ -44,7 +50,9 @@ public sealed class AiClient(HttpClient http, AiConfig cfg) : IChat
     private async Task<Reply> PostAsync(string path, JsonObject body, CancellationToken ct)
     {
         using var req = new HttpRequestMessage(HttpMethod.Post, Endpoint(path)) { Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json") };
-        if (!string.IsNullOrEmpty(cfg.Key)) req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", cfg.Key);
+        if (!string.IsNullOrEmpty(cfg.Key) && !string.IsNullOrEmpty(cfg.KeyHeader)) req.Headers.TryAddWithoutValidation(cfg.KeyHeader, cfg.Key);
+        else if (!string.IsNullOrEmpty(cfg.Key)) req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", cfg.Key);
+        else if (cfg.KeyProvider is { } kp) req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", await kp(ct));
         if (!string.IsNullOrEmpty(cfg.SessionId)) req.Headers.TryAddWithoutValidation("x-session-id", cfg.SessionId);
         Counters.Add(Traffic.AiOut, req.Content!.Headers.ContentLength ?? 0);
         using var res = await http.SendAsync(req, ct);
@@ -91,9 +99,9 @@ public sealed class AiClient(HttpClient http, AiConfig cfg) : IChat
         catch (Exception e) when (e is JsonException or ArgumentException) { return null; } // ArgumentException: a repeated key in the body ("An item with the same key has already been added")
     }
 
-    private static InvalidOperationException Fail(Reply r) => r.Status == 429
+    private static AiHttpException Fail(Reply r) => r.Status == 429
         ? new AiRateLimitException($"429 from the AI endpoint: {Redact.Sas(r.Body.Length > 300 ? r.Body[..300] : r.Body)}", r.RetryAfter)
-        : new InvalidOperationException($"{r.Status} from the AI endpoint: {Redact.Sas(r.Body.Length > 300 ? r.Body[..300] : r.Body)}");
+        : new AiHttpException($"{r.Status} from the AI endpoint: {Redact.Sas(r.Body.Length > 300 ? r.Body[..300] : r.Body)}", r.Status);
 
     /// <summary>True for the gateway's "model X is not accessible via the /chat/completions endpoint" (code unsupported_api_for_model).</summary>
     public static bool IsUnsupportedApi(string body)
@@ -215,9 +223,10 @@ public sealed class AiClient(HttpClient http, AiConfig cfg) : IChat
                 ["model"] = model, ["max_output_tokens"] = MaxOutputTokens,
                 ["input"] = new JsonArray(new JsonObject { ["role"] = "user", ["content"] = ToResponsesContent(content) }),
                 // a describe step (DescribeTools): the same full strict list on every call, tool_choice picks the step's tool; any other tool keeps the one open-schema function
-                ["tools"] = DescribeTools.NameOf(tool) is { } dn ? DescribeTools.Responses() : new JsonArray(new JsonObject { ["type"] = "function", ["name"] = tool, ["description"] = ToolNote, ["parameters"] = Params() }),
-                ["tool_choice"] = new JsonObject { ["type"] = "function", ["name"] = DescribeTools.NameOf(tool) ?? tool },
+                ["tools"] = DescribeTools.NameOf(tool) is { } dn ? DescribeTools.Responses() : DescribeTools.ExtraResponses(tool) ?? new JsonArray(new JsonObject { ["type"] = "function", ["name"] = tool, ["description"] = ToolNote, ["parameters"] = Params() }),
+                ["tool_choice"] = new JsonObject { ["type"] = "function", ["name"] = DescribeTools.NameOf(tool) ?? DescribeTools.ExtraName(tool) ?? tool },
             };
+            if (cfg.Effort is { Length: > 0 } ef) body["reasoning"] = new JsonObject { ["effort"] = ef };   // 0.13.177: the describe fix-up on Foundry gpt-6.1-sol (chat refuses tools with effort)
             var r = await PostAsync("/responses", body, ct);
             if (!r.Ok || ErrorMessage(r.Body) != null) { if (ToolsRefused(r.Body)) throw new ToolsUnsupportedException(Head(r.Body)); throw Fail(r); }
             var root = JsonNode.Parse(r.Body); var text = new StringBuilder();

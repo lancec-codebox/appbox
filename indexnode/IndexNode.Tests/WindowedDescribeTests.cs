@@ -97,7 +97,7 @@ public class WindowedDescribeTests
 
     static DescribeRunConfig Cfg(string? writer = null) => DescribeRunConfig.Resolve(null, new AiConfig(), k => k switch
     {
-        "writer-base-url" => "http://writer.test/v1", "writer-model" => writer, "fixup" => "on", "fixup-base-url" => "http://fixup.test/v1", _ => null,
+        "writer-base-url" => "http://writer.test/v1", "writer-model" => writer, "fixup" => "on", "fixup-base-url" => "http://fixup.test/v1", "fixup-model" => "opus", _ => null,
     }, _ => null);
 
     [Fact]
