@@ -158,6 +158,7 @@ public static class SiteCommands
     public static async Task<int> DescribeAsync(Args a)
     {
         if (a.Positional.FirstOrDefault() == "ending") return await DescribeEndingAsync(a);
+        if (a.Positional.FirstOrDefault() == "import") return await DescribeImportCommand.RunAsync(a);
         if (a.Positional.FirstOrDefault() is "export" or "ingest") return await EntryAsync(a);
         if (a.Positional.FirstOrDefault() == "roster") return RosterCheck(a);
         if (a.Positional.FirstOrDefault() == "run") return await DescribeRunAsync(a);

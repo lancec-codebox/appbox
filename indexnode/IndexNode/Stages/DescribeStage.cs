@@ -29,6 +29,8 @@ public sealed class DescribeStage(HttpClient http, DescribeRunConfig cfg, Descri
     public string WorkDir(string id) => Path.Combine(workRoot, id);
     /// <summary>The node's describe stage (the engine asks it whether to claim).</summary>
     public static DescribeStage? Current { get; set; }
+    /// <summary>0.13.174: the face detector for the cover crop (null: the candidate's stored box).</summary>
+    public IFaceDetector? Detector { get; set; }
 
     public async Task RunAsync(JobContext ctx)
     {
@@ -60,10 +62,19 @@ public sealed class DescribeStage(HttpClient http, DescribeRunConfig cfg, Descri
         if (!fixedUp) Interlocked.Increment(ref notFixedUp);
         if (!fixedUp && cfg.AllowUnfixed != true) throw new InvalidOperationException($"describe {id}: not fixed up ({res["fixup"]}); no entry written (allow-unfixed is off)");
         // 0.13.171: no content finding refuses: the entry carries the settled problem record; only a missing input is a failure (Transient)
-        var (plan, bad) = WindowedEntry.Plan(run, id, Protocol.NowUtc(), Path.Combine(dir, "entry"), cfg.AllowUnfixed == true, problems: []);
+        // 0.13.174 (owner): one drama, one entry: only the group's canonical writes, keyed by the group
+        var pick = EntryDrama.For(await EntryDrama.LoadAsync(ctx.Store, ctx.Paths, ct), id);
+        if (!pick.Write) { Log.Info($"describe {id}: no entry: {pick.Why}"); ctx.StepVersion = StepVersions.DescribeWindowed; return; }
+        var (plan, bad) = WindowedEntry.Plan(run, id, Protocol.NowUtc(), Path.Combine(dir, "entry"), cfg.AllowUnfixed == true, dramaKey: pick.DramaKey, problems: []);
         if (plan == null) throw new InvalidOperationException($"describe {id}: missing input for the entry: {string.Join("; ", bad)}");
         var pr = res["problems"] as JsonObject; int pf = (int?)pr?["found"] ?? 0, prp = (int?)pr?["repaired"] ?? 0, pst = (int?)pr?["standing"] ?? 0, pop = (int?)pr?["open"] ?? 0;
         var table = MediaTables.For(ctx.Store) ?? throw new InvalidOperationException("describe: no media table attached");
+        plan.Upload.Row["entryVersion"] = Entry.EntryVersion;
+        // 0.13.174 (owner): the same version check as describe import: one get of the row; skip when it already has this entryVersion and entrySource
+        if (DescribeImport.Current(await table.GetAsync(MediaTables.Upload, id, Entry.VersionFields, ct), plan.Upload.Row))
+        { Log.Info($"describe {id}: skip: the row already has entryVersion {Entry.EntryVersion} from this source"); ctx.StepVersion = StepVersions.DescribeWindowed; return; }
+        using (StageZipStore.OnlyZips("cast.zip"))
+            foreach (var n in (await EntryPictures.AddAsync(plan.Upload, new StoreJob(StageZipStore.Wrap(ctx.Store), ctx.Paths, id), DescribeImport.Screen(run), Detector, ct)).Notes) Log.Info($"describe {id}: {n}");
         var ops = await Entry.WriteV3CountedAsync(ctx.Store, ctx.Paths, table, plan, ct);
         Interlocked.Increment(ref written);
         Interlocked.Add(ref found, pf); Interlocked.Add(ref repaired, prp); Interlocked.Add(ref standing, pst); Interlocked.Add(ref open, pop);
