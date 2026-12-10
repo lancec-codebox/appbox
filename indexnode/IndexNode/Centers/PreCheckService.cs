@@ -120,7 +120,9 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
         // 0.13.141 (owner 2026-12-03: "whatever youtube derived data should be in the video.json and table entry"): the sample node wrote the youtube section into video.json but not the row
         // (runners hold no table credential), so a duplicate that is never downloaded never had it in the table: it goes in with the check's record (one small read of video.json)
         JsonObject doc = new() { ["precheck"] = rec.DeepClone() }; var names = new List<string> { "precheck" };
-        try { if ((paths == null ? null : await VideoJson.ReadBlobAsync(store, paths, id, ct, fresh: true))?.Root["youtube"] is JsonObject y && y["title"] != null) { doc["youtube"] = y.DeepClone(); names.Add("youtube"); } }
+        // 2026-12-10: the row's own s_youtube first (one point read, $select); video.json only when the row lacks it: a runner's sample node writes youtube to the blob alone (it holds no table credential), so the blob is the only source then
+        bool rowHas = false; if (paths != null) try { rowHas = (string?)(await table.GetAsync(MediaTables.Upload, id, [MediaRecords.Prop("youtube")], ct))?.Props[MediaRecords.Prop("youtube")] is { Length: > 0 }; } catch (Exception e) when (e is not OperationCanceledException) { }
+        if (!rowHas) try { if ((paths == null ? null : await VideoJson.ReadBlobAsync(store, paths, id, ct, fresh: true))?.Root["youtube"] is JsonObject y && y["title"] != null) { doc["youtube"] = y.DeepClone(); names.Add("youtube"); } }
         catch (Exception e) when (e is not OperationCanceledException) { Log.Info($"serve: check {id}: video.json not read for the youtube section ({Redact.Sas(e.Message)})"); }
         try { await table.MergeAsync(MediaTables.Upload, id, MediaRecords.Props(doc, names), ct); }
         catch (Exception e) when (e is not OperationCanceledException) { Log.Info($"serve: check {id}: the media table row was not updated ({Redact.Sas(e.Message)})"); }

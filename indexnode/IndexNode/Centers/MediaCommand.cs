@@ -9,6 +9,7 @@ public static class MediaCommand
         if (a.Positional.FirstOrDefault() == "verify") return await VerifyAsync(a);
         if (a.Positional.FirstOrDefault() == "reflat") return await ReflatAsync(a);
         if (a.Positional.FirstOrDefault() == "youtube-repair") return await YoutubeRepairAsync(a);
+        if (a.Positional.FirstOrDefault() == "backfill") return await BackfillAsync(a);
         if (a.Positional.FirstOrDefault() != "import") throw new ArgumentException("media import [--out-local <dir> | --from-local <dir>] | media selftest | media verify [--limit N] | media reflat --section ai [--dry-run]");
         var (_, store, paths, http) = Commands.Open(a); using var _h = http;
         var table = MediaTables.For(store);
@@ -23,6 +24,27 @@ public static class MediaCommand
         }
         if (table == null) throw new InvalidOperationException("no table SAS: 'indexnode config set-table-sas <url>' (or --out-local to plan only)");
         Console.WriteLine($"applied {await MediaImport.ApplyAsync(table, rows, default)} batch(es) for {rows.Count} row(s)");
+        return 0;
+    }
+
+    /// <summary>0.13.177 "media backfill --dry-run [--limit N] [--out-local DIR] | --confirm": every upload row made full from its video.json (see <see cref="MediaBackfill"/>). Paced under the store breaker; without --dry-run it needs --confirm.</summary>
+    static async Task<int> BackfillAsync(Args a)
+    {
+        bool dry = a.Has("dry-run");
+        if (!dry && !a.Has("confirm")) throw new ArgumentException("media backfill --dry-run [--limit N] (report only) | media backfill --confirm (writes rows)");
+        var (_, store, paths, http) = Commands.Open(a); using var _h = http;
+        var table = MediaTables.For(store) ?? throw new InvalidOperationException("media backfill needs the media table (config set-media-table-sas or INDEXNODE_MEDIA_TABLE_SAS_URL)");
+        int? limit = a.Get("limit") is { } l ? int.Parse(l) : null;
+        var pacer = new OpPacer(() => StoreMeter.Current.Total, () => StoreMeter.Current.Limits.MaxPerMin, 0.5);
+        if (a.Get("max-per-min") is { } mx) { StoreMeter.Current.Limits.MaxPerMin = int.Parse(mx); StoreMeter.Current.Limits.MaxFailuresPerMin = int.Parse(mx); }   // owner: the storage limit is not for repairs; this process only
+        int perMin = a.Get("per-min") is { } pm ? int.Parse(pm) : 100; var gap = TimeSpan.FromMinutes(1.0 / perMin); var next = DateTime.UtcNow;
+        async Task Pace(CancellationToken ct) { var w = next - DateTime.UtcNow; if (w > TimeSpan.Zero) await Task.Delay(w, ct); next = DateTime.UtcNow + gap; }
+        long ops0 = StoreMeter.Current.Total;
+        var (rep, rows) = await MediaBackfill.PlanAsync(table, store, paths, limit, Pace, default);
+        Console.Write(MediaBackfill.Text(rep, dry));
+        if (a.Get("out-local") is { } dir) { MediaImport.WriteLocal(rows, MediaImport.Plan(rows, rep.Planned), dir); Console.WriteLine($"planned rows written to {dir} (local only)"); }
+        if (!dry) { int b = 0; for (int i = 0; i < rows.Count; i += MediaImport.BatchSize) { await pacer.WaitAsync(default); await table.BatchInsertOrMergeAsync(MediaTables.Upload, rows.Skip(i).Take(MediaImport.BatchSize).ToList(), default); b++; } Console.WriteLine($"applied {b} batch(es) for {rows.Count} row(s)"); }
+        Console.WriteLine($"store ops {StoreMeter.Current.Total - ops0} (pacer waits {pacer.Waits})");
         return 0;
     }
 

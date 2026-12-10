@@ -28,6 +28,8 @@ public static class ActorsCommandSupport
 
 public static class ActorsCommand
 {
+    /// <summary>2026-12-10: what the AI check of the actors indexes reads from the rows (Verdict and the probe flag both live in s_ai).</summary>
+    static readonly string[] AiSelect = [MediaRecords.Prop("ai")];
     const string Use = "actors build --ids <file> --out-local <dir> [...]  |  actors add <id>... [--dry-run]  |  actors run <id>... [--dry-run] [--out-local <dir>] [--prefix <p>] [--manual] [--preds all|listed]  |  actors index [--dry-run] [--out-local <dir>] [--prefix <p>]  |  actors who <image>... [--people-lookup] [--top 5] [--input-local <dir>]  |  actors people [--dry-run] [--out-local <dir>] [--again] [--from-scratch] [--rows] [--threads <n>]  |  actors rows [--dry-run]   (0.13.38: the actor count of the published index, and one row per actor into the media table)   (shared: [--child-probe <file>] [--tiebreak-cut 0.64] [--threads N])";
 
     /// <summary>0.13.32: the cast step's repair mode for the claimed upload: the repaired cast state under index/actors/; false when its grouping record is not there yet (the step then records v1).</summary>
@@ -86,7 +88,7 @@ public static class ActorsCommand
         var io = new ActorsIO(store, paths, dry, outLocal);
         if (sub == "people")
         {   // 0.13.145: the people index (the new actor index, built beside the old one from its head: uploads.json + r50.f16); AI uploads are left out by their video.json (the aggregate, read once)
-            Dictionary<string, VideoJson.Doc?>? aiDocs = null; int pth = a.Get("threads") is { } pt ? int.Parse(pt) : 0;
+            Dictionary<string, VideoJson.Doc?>? aiDocs = null; int pth = a.Get("threads") is { } pt ? int.Parse(pt) : 0;   // 2026-12-10: with the table, ONE query ($select ai, aiFlag) covers every upload; an id it lacks has no record (no per-upload read) int pth = a.Get("threads") is { } pt ? int.Parse(pt) : 0;
             if (a.Has("rows"))
             {   // 0.13.146: every identity of the published people index gets (or refreshes) its row; nothing is built. With --dry-run or no table only the counts are printed
                 var (px, _) = await PeopleIndex.LoadAsync(new ActorsIO(store, paths), ct, vec: false);
@@ -97,7 +99,7 @@ public static class ActorsCommand
                 int preqs = await PeopleRows.WriteAsync(ptable, prows, ct);
                 Console.WriteLine($"{prows.Count} identity rows written to partition '{PeopleRows.Partition}' ({preqs} table requests); store ops {StoreMeter.Current.Total - ops0}"); return 0;
             }
-            var rep = await PeopleIndex.BuildAsync(io, ct, async id => { aiDocs ??= await VideoJson.ReadManyAsync(store, paths, new List<string>(), ct, all: true); return ActorsStage.AiFlag((aiDocs.TryGetValue(id, out var d) ? d : await VideoJson.ReadAsync(store, paths, id, ct))?.Root); }, null, pth, 2, a.Has("again"), a.Has("from-scratch"));
+            var rep = await PeopleIndex.BuildAsync(io, ct, async id => { aiDocs ??= await VideoJson.ReadManyAsync(store, paths, new List<string>(), ct, all: true, select: AiSelect); return ActorsStage.AiFlag((aiDocs.TryGetValue(id, out var d) ? d : MediaTables.ForRead(store) != null ? null : await VideoJson.ReadAsync(store, paths, id, ct))?.Root); }, null, pth, 2, a.Has("again"), a.Has("from-scratch"));
             Console.WriteLine(rep.Note); foreach (var l in io.Log) Console.WriteLine("  " + l);
             Console.WriteLine($"{(dry ? "dry run, nothing written; " : outLocal != null ? $"written under {outLocal}, the store was only read; " : "")}store ops {StoreMeter.Current.Total - ops0}"); return 0;
         }
@@ -125,7 +127,7 @@ public static class ActorsCommand
         if (sub == "index")
         {
             Dictionary<string, VideoJson.Doc?>? aiDocs = null;   // the whole aggregate, read once on the first check (no per-upload reads for the uploads it holds)
-            var rep = await ActorsIndex.BuildAsync(io, ct, async id => { aiDocs ??= await VideoJson.ReadManyAsync(store, paths, new List<string>(), ct, all: true); return ActorsStage.AiFlag((aiDocs.TryGetValue(id, out var d) ? d : await VideoJson.ReadAsync(store, paths, id, ct))?.Root); }, 2);
+            var rep = await ActorsIndex.BuildAsync(io, ct, async id => { aiDocs ??= await VideoJson.ReadManyAsync(store, paths, new List<string>(), ct, all: true, select: AiSelect); return ActorsStage.AiFlag((aiDocs.TryGetValue(id, out var d) ? d : MediaTables.ForRead(store) != null ? null : await VideoJson.ReadAsync(store, paths, id, ct))?.Root); }, 2);
             Console.WriteLine(rep.Note); foreach (var l in io.Log) Console.WriteLine("  " + l);
             // 0.13.75: a build by hand announces its version in the processing queue too (the stage's done line does it for the stage): an unannounced build left v217 announced until it was pruned (2026-11-26)
             if (!a.Has("dry-run") && a.Get("out-local") == null && await store.GetAsync(paths.Prefix + "actors/head.json", ct) is { } hj && (int?)System.Text.Json.Nodes.JsonNode.Parse(hj.Data)?["version"] is int built and > 0)

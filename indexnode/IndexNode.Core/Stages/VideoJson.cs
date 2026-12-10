@@ -129,6 +129,8 @@ public static class VideoJson
         throw new IOException($"{id}: video.json kept changing (is another node writing it without the lease?)");
     }
 
+    static bool HasSections(TableRow r) => r.Props.Any(p => p.Key.StartsWith(MediaRecords.SectionPrefix, StringComparison.Ordinal));
+
     public static string StretchesName(Paths p, string id) => p.Video(id, "stretches.json");
     public static bool HasStretches(JsonNode? st) => st is JsonArray { Count: > 0 };
     static string? StretchesOf(JsonObject root) => (root["grouping"] as JsonObject)?["stretches"] is JsonNode s ? s.ToJsonString() : null;
@@ -147,8 +149,14 @@ public static class VideoJson
         {   // 0.13.37: ONE query of the table ($select: just the fields the caller reads); the aggregate is not read. An upload with no row yet is read from its blob (a pre-import upload).
             var rows = await QueryUploadsAsync(table, all ? null : ids, null, select, ct);
             var got = new Dictionary<string, Doc?>(StringComparer.Ordinal);
-            foreach (var row in rows.Where(MediaRecords.IsFull)) got[row.RowKey] = new Doc(row.Timestamp, MediaRecords.DocOf(row));
-            if (!all) foreach (var id in ids.Distinct(StringComparer.Ordinal).Where(i => !got.ContainsKey(i)).ToList()) { try { got[id] = await ReadBlobAsync(store, paths, id, ct, false); } catch (InvalidDataException) { } }
+            // 2026-12-10 (owner: scans read the table, never a blob per upload): every row the query returns is used; a full row is the document, a partial row (no docRev) gives
+            // the sections it has. The blob is read only for a row that keeps a section there (inBlob, a section over the property limit). An id with no row has no record: left out.
+            foreach (var row in rows)
+            {
+                if (MediaRecords.IsFull(row)) { got[row.RowKey] = new Doc(VideoAggregate.RowEtag(row), MediaRecords.DocOf(row), (long)(row.Num(MediaRecords.DocRev) ?? 0)); continue; }
+                // named ids: any row that is not full (a stage mark alone, a gap) is read from its blob, as before; the all-uploads scan only for inBlob (a section over the property limit) or a partial row with sections (a writer without the table left a gap; the backfill of 2026-12-10 closed every one): the blob is the document
+                if (!all || !string.IsNullOrEmpty(row.Str(MediaRecords.InBlob)) || HasSections(row)) { try { got[row.RowKey] = await ReadBlobAsync(store, paths, row.RowKey, ct, false); } catch (InvalidDataException) { } }
+            }
             return got;
         }
         if (all) { var whole = await VideoAggregate.ReadManyAsync(store, paths, null, ct); return whole == null ? new() : whole.ToDictionary(kv => kv.Key, kv => (Doc?)kv.Value, StringComparer.Ordinal); }
@@ -182,6 +190,12 @@ public static class VideoJson
     public static async Task<Doc?> ReadViaAsync(VideoAggregate.AggView? view, IStore store, Paths paths, string id, CancellationToken ct)
     {
         if (view != null && view.Has(id) && await view.DocAsync(id, ct) is { } d) return d;
+        if (view is { FromTable: true } && MediaTables.ForRead(store) is { } table)
+        {   // 2026-12-10 (owner: scans read the table, not video.json): an upload the table view lacks is one row read; the blob only when the row keeps a section there (inBlob)
+            var row = await table.GetAsync(MediaTables.Upload, id, null, ct);
+            if (row == null || MediaRecords.IsFull(row)) return row == null ? null : new Doc(VideoAggregate.RowEtag(row), MediaRecords.DocOf(row), (long)(row.Num(MediaRecords.DocRev) ?? 0));
+            return !string.IsNullOrEmpty(row.Str(MediaRecords.InBlob)) || HasSections(row) ? await ReadBlobAsync(store, paths, id, ct, false) : null;   // inBlob or a gap row: the blob; a row with no section has no document
+        }
         return await ReadAsync(store, paths, id, ct);
     }
 
