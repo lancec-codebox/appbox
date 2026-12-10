@@ -200,6 +200,7 @@ public sealed class StoreMeter
     /// </summary>
     public void Failed(string site, string op, string? name, int status)
     {
+        if (status == 404 && expectAbsent.Value > 0) { lock (gate) { Count(total, site, op + "?404", name, false); if (step.Value is { } sc0) Count(sc0.Cells, site, op + "?404", name, false); } return; }   // 0.13.174: an expected absence: shown as "op?404", never a failure
         var sc = step.Value;
         lock (gate)
         {
@@ -210,6 +211,11 @@ public sealed class StoreMeter
             if (trippedAt == null && winFails >= Limits.MaxFailuresPerMin) { var wr = WindowRows(); Trip($"{winFails} failed store ops in the last minute (max-failures-per-min {Limits.MaxFailuresPerMin}; 304 not-modified answers are not failures); failing sites: {Top(wr.Where(r => r.Op.Contains('!')).ToList(), 5, true)}", wr.Where(r => r.Op.Contains('!')).ToList()); }
         }
     }
+
+    static readonly AsyncLocal<int> expectAbsent = new();
+    /// <summary>0.13.174: inside this scope a 404 is an expected absence (a probe for a file that may well not exist, e.g. a predecessor's actor units file): it is listed as "op?404" and never counts toward the failure breaker.</summary>
+    public static IDisposable ExpectAbsent() { expectAbsent.Value++; return new Scope(); }
+    sealed class Scope : IDisposable { bool done; public void Dispose() { if (!done) { done = true; expectAbsent.Value--; } } }
 
     void Sample(string site)
     {
@@ -247,7 +253,7 @@ public sealed class StoreMeter
     public bool Tripped { get { lock (gate) { Roll(Minute()); if (stepHaltAt is { } sh && now() - sh >= Limits.Cooldown) { stepHaltAt = null; stepHaltMessage = null; } if (stepHaltAt != null) return true; if (trippedAt is { } t && now() - t >= Limits.Cooldown) { trippedAt = null; tripMessage = null; window.Clear(); winOps = winFails = 0; Log.Info($"storage: the breaker closed after {Limits.Cooldown.TotalMinutes:0.#} min"); } return trippedAt != null; } } }
     public string? TripMessage { get { lock (gate) return tripMessage ?? stepHaltMessage; } }
     public long OpsLastMinute { get { lock (gate) { Roll(Minute()); return winOps; } } }
-    public long Total => total.Where(kv => !kv.Key.Op.Contains('!')).Sum(kv => kv.Value.Count);   // the "op!404" rows are failures of ops already counted
+    public long Total => total.Where(kv => !kv.Key.Op.Contains('!') && !kv.Key.Op.Contains('?')).Sum(kv => kv.Value.Count);   // the "op!404" rows are failures of ops already counted
     public long TotalFailed => total.Values.Sum(c => c.Failed);
     /// <summary>Conditional reads answered 304: successes, kept out of <see cref="TotalFailed"/> and the failure breaker.</summary>
     public long TotalNotModified => total.Values.Sum(c => c.NotModified);

@@ -70,11 +70,14 @@ public sealed class ActorsStage(IStore store, ActorsBuild.Probe? probe = null, d
 
     /// <summary>0.13.29: what a predecessor can have, from the queue state alone (no store call): Skip = it can never have units (AI held, failed, a catalog-only upload with no cast, or its process step not finished: nothing to read yet); Compute = its process step is done but its actors step is not (in flight on another lane, or not claimed yet): built from its cast files, no units-file probe; UnitsFile = its actors step is done, so its units file exists (written by whichever node ran it).</summary>
     public enum PredKind { Skip, Compute, UnitsFile }
+    /// <summary>0.13.174: another upload's units or r50 file, which may well be absent: a 404 here is an expected absence, not a failed op (it never opens the storage breaker).</summary>
+    static async Task<BlobContent?> GetExpectAbsentAsync(ActorsIO io, string name, CancellationToken ct) { using (StoreMeter.ExpectAbsent()) return await io.GetAsync(name, ct); }
     public static PredKind PredKindOf(QueueState st, string up)
     {
         var s = st.Get(up); if (s == null) return PredKind.Skip;
         if (s.Data != "full" || s.Entries.GetValueOrDefault("process") is not { State: "done" } || s.Entries.Values.Any(e => e.Hold == "ai")) return PredKind.Skip;   // 0.13.29: only fully processed, non-AI uploads are predecessors
-        if (s.VerOf("cast") >= StepVersions.CastRepaired || s.Entries.GetValueOrDefault("actors") is { State: "done" }) return PredKind.UnitsFile;   // 0.13.32: its repaired units file (or, before its repair, the one its old actors run wrote)
+        var grouped = s.Entries.GetValueOrDefault("group") is not { } g || g.State == "done";   // 0.13.174: a group entry that is not done means no grouping record, so no units file: its cast repair was skipped, yet recorded cast v2 (the version assignment sat inside a comment in ProcessStage), and ~100 such 404 reads a job opened the storage breaker
+        if ((grouped && s.VerOf("cast") >= StepVersions.CastRepaired) || s.Entries.GetValueOrDefault("actors") is { State: "done" }) return PredKind.UnitsFile;   // 0.13.32: its repaired units file (or, before its repair, the one its old actors run wrote)
         if (s.Entries.Values.Any(e => e.State == "failed" || e.Hold == "ai")) return PredKind.Skip;
         if (s.Data != "full" || s.Entries.GetValueOrDefault("process") is not { State: "done" }) return PredKind.Skip;
         return PredKind.Compute;
@@ -198,7 +201,7 @@ public sealed class ActorsStage(IStore store, ActorsBuild.Probe? probe = null, d
         var manualIds = new HashSet<string>(StringComparer.Ordinal);   // 0.13.27: no units/ listing per job; a predecessor is checked for "added by hand" only when its video.json is AI-flagged (below), from its own unit doc
         var aiCache = new Dictionary<string, bool>(StringComparer.Ordinal);
         var qmode = queueAi != null; var predDocs = qmode ? new Dictionary<string, VideoJson.Doc?>(StringComparer.Ordinal) : await VideoJson.ReadManyAsync(io.Store, paths, (preds ?? []).Where(p => p != id).Distinct(StringComparer.Ordinal).ToList(), ct);   // the aggregate: one block-list + one GET for every predecessor's video.json, no per-upload reads
-        async Task<bool> Ai(string up) { if (manualIds.Contains(up)) return false; if (!aiCache.TryGetValue(up, out var f)) { aiCache[up] = f = qmode ? queueAi!(up) : AiFlag((predDocs.TryGetValue(up, out var pd) ? pd : await VideoJson.ReadAsync(io.Store, paths, up, ct))?.Root); if (f) { var puf0 = ActorsData.UnitFile(paths, up); var pc0 = seenUnits.TryGetValue(SeenKey(io, puf0), out var sd0) ? sd0 : await io.GetAsync(puf0, ct) is { } c0 ? UnitDoc.FromBytes(c0.Data, puf0) : null; if (pc0?.Manual == true) { manualIds.Add(up); aiCache[up] = f = false; } } } return f; }
+        async Task<bool> Ai(string up) { if (manualIds.Contains(up)) return false; if (!aiCache.TryGetValue(up, out var f)) { aiCache[up] = f = qmode ? queueAi!(up) : AiFlag((predDocs.TryGetValue(up, out var pd) ? pd : await VideoJson.ReadAsync(io.Store, paths, up, ct))?.Root); if (f) { var puf0 = ActorsData.UnitFile(paths, up); var pc0 = seenUnits.TryGetValue(SeenKey(io, puf0), out var sd0) ? sd0 : await GetExpectAbsentAsync(io, puf0, ct) is { } c0 ? UnitDoc.FromBytes(c0.Data, puf0) : null; if (pc0?.Manual == true) { manualIds.Add(up); aiCache[up] = f = false; } } } return f; }
         var pend = new List<(string Id, string Prod, List<UnitRec> Units)>(); int aiSkipped = 0, missing = 0;
         foreach (var up in (preds ?? []).Where(p => p != id && !indexed.Contains(p)).Distinct(StringComparer.Ordinal))
         {
@@ -211,7 +214,7 @@ public sealed class ActorsStage(IStore store, ActorsBuild.Probe? probe = null, d
             {
                 var puf = ActorsData.UnitFile(paths, up);   // 1) its units file, when its own run (or an earlier run of ours) wrote it: a cache with the same keys, never a wait
                 if (seenUnits.TryGetValue(SeenKey(io, puf), out var sd)) { pend.Add((up, sd.Prod, sd.Units)); predCached++; continue; }   // 0.13.27: a units file this process has read or written is not read again
-                if (pk != PredKind.Compute && await io.GetAsync(puf, ct) is { } pc) { var pdoc2 = UnitDoc.FromBytes(pc.Data, puf); if (pdoc2.Gen >= UnitDoc.CurrentGen) Remember(io, puf, pdoc2); pend.Add((up, pdoc2.Prod, pdoc2.Units)); predReused++; continue; }   // only a repaired file is final: an older one is replaced by its cast-repair
+                if (pk != PredKind.Compute && await GetExpectAbsentAsync(io, puf, ct) is { } pc) { var pdoc2 = UnitDoc.FromBytes(pc.Data, puf); if (pdoc2.Gen >= UnitDoc.CurrentGen) Remember(io, puf, pdoc2); pend.Add((up, pdoc2.Prod, pdoc2.Units)); predReused++; continue; }   // only a repaired file is final: an older one is replaced by its cast-repair
                 if (prec == null && (prec = (await VideoJson.ReadAsync(io.Store, paths, up, ct))?.Root["grouping"] as JsonObject) == null) { missing++; continue; }   // queue mode: the predecessor's own video.json, only when its units are not already at hand
                 var ckey = System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(io.Store) + "|" + up + "|" + prec.ToJsonString().GetHashCode();
                 if (unitCache.TryGetValue(ckey, out var hit)) { pend.Add((up, hit.Prod, hit.Units)); predCached++; continue; }   // 2) computed earlier in this process
@@ -254,7 +257,7 @@ public sealed class ActorsStage(IStore store, ActorsBuild.Probe? probe = null, d
             float[]? pv = c.IUp >= 0 ? idx!.R50Of(c.IUp, c.IUnit) : null;   // 1) the actor index
             if (pv == null)
             {   // 2) the partner's repaired r50 file
-                if (!partnerFiles.TryGetValue(c.Id, out var pd)) { var rfp = ActorsData.R50File(paths, c.Id); partnerFiles[c.Id] = pd = await io.GetAsync(rfp, ct) is { } pcn ? R50Doc.FromBytes(pcn.Data, rfp) : null; }
+                if (!partnerFiles.TryGetValue(c.Id, out var pd)) { var rfp = ActorsData.R50File(paths, c.Id); partnerFiles[c.Id] = pd = await GetExpectAbsentAsync(io, rfp, ct) is { } pcn ? R50Doc.FromBytes(pcn.Data, rfp) : null; }
                 if (pd != null && pd.Units.TryGetValue(c.Key, out var pv2)) pv = pv2;
             }
             partner[(c.Id, c.Key)] = pv;

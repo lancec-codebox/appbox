@@ -201,7 +201,7 @@ public sealed class RestStore : IStore
                 var sent = req.Content?.Headers.ContentLength ?? 0;
                 var resp = await http.SendAsync(req, opt, ct);
                 if (req.Method == HttpMethod.Put && resp.IsSuccessStatusCode) Negative.Exists(cnt.Name);   // a write says the name exists now
-                if (resp.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Conflict or HttpStatusCode.PreconditionFailed or HttpStatusCode.NotModified) Meter.Failed(cnt.Site, cnt.Op, cnt.Name, (int)resp.StatusCode);
+                if (resp.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Conflict or HttpStatusCode.PreconditionFailed or HttpStatusCode.NotModified) Meter.Failed(cnt.Site, resp.StatusCode == HttpStatusCode.Conflict && ErrorCode(resp) is { Length: > 0 } ec ? cnt.Op + "[" + ec + "]" : cnt.Op, cnt.Name, (int)resp.StatusCode);   // 0.13.174: a 409 names its storage error code (put[BlobAlreadyExists]!409, lease conflicts, ...)
                 Counters.Add(Traffic.StorageWrite, sent);
                 Counters.Add(Traffic.StorageRead, resp.Content.Headers.ContentLength ?? 0);
                 if ((int)resp.StatusCode >= 500 || resp.StatusCode == HttpStatusCode.TooManyRequests)
