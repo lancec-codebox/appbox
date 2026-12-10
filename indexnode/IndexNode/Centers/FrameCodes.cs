@@ -583,20 +583,34 @@ public static class FrameCodeSearch
     {
         var idx = view.Index; var q = (float[])query.Clone(); Vec.Normalize(q);
         var sw = Stopwatch.StartNew();
-        var near = view.Nearest(FrameCodes.Code(q, idx.Mean), k, scanThreads, skip);
-        double scanMs = sw.Elapsed.TotalMilliseconds; sw.Restart();
-        // an upload stands where its nearest frame stands
-        var byUpload = near.Where(h => skip == null || !skip(idx.Uploads[h.Upload].Id)).GroupBy(h => h.Upload)   /* 0.13.164: an upload marked AI leaves before the cut */.Select((g, i) => (Upload: g.Key, Rows: g.Select(h => h.Row).ToList(), Rank: i + 1)).ToList();
+        var near = view.Nearest(FrameCodes.Code(q, idx.Mean), k, scanThreads, skip).Select(h => new CodeHit(h.Upload, h.Row, h.Dist, view.Uploads[h.Upload]!.Offset(h.Row), view.Uploads[h.Upload]!.Time(h.Row))).ToList();
+        return await ScoreAsync(raw, paths, idx, q, near, sw.Elapsed.TotalMilliseconds, top, threads, ct, ranged, skip);
+    }
+
+    /// <summary>0.13.181: the same search with the codes streamed from the store: the query joins the next scan's batch (<see cref="StreamedCodesScan"/>).</summary>
+    public static async Task<(List<Hit> Hits, QueryTimings Timings, CodesScanInfo Scan)> QueryStreamedAsync(IStore raw, Paths paths, StreamedCodesScan scan, SearchData idx, float[] query, int k, int top, int threads, CancellationToken ct, bool ranged = true, Func<string, bool>? skip = null)
+    {
+        var q = (float[])query.Clone(); Vec.Normalize(q);
+        var (near, info) = await scan.NearestAsync(idx, [FrameCodes.Code(q, idx.Mean)], k, ct, -1, skip);
+        var (hits, tm) = await ScoreAsync(raw, paths, idx, q, near[0], info.ScanMs, top, threads, ct, ranged, skip);
+        return (hits, tm, info);
+    }
+
+    /// <summary>0.13.181: after the scan, the same for both scans: an upload stands where its nearest frame stands; the frames read exactly, cosine.</summary>
+    public static async Task<(List<Hit> Hits, QueryTimings Timings)> ScoreAsync(IStore raw, Paths paths, SearchData idx, float[] q, List<CodeHit> near, double scanMs, int top, int threads, CancellationToken ct, bool ranged, Func<string, bool>? skip)
+    {
+        var sw = Stopwatch.StartNew();
+        var byUpload = near.Where(h => skip == null || !skip(idx.Uploads[h.Upload].Id)).GroupBy(h => h.Upload)   /* 0.13.164: an upload marked AI leaves before the cut */.Select((g, i) => (Upload: g.Key, Rows: g.ToList(), Rank: i + 1)).ToList();
         long bytes = 0; int requests = 0; var scored = new List<Hit>[byUpload.Count];
         await Parallel.ForEachAsync(Enumerable.Range(0, byUpload.Count), new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Math.Min(32, threads * 4)), CancellationToken = ct }, async (g, t) =>
         {
-            var (ui, rows, rank) = byUpload[g]; var up = idx.Uploads[ui]; var fu = view.Uploads[ui]!;
+            var (ui, rows, rank) = byUpload[g]; var up = idx.Uploads[ui];
             for (int attempt = 0; ; attempt++)
             {
                 try
                 {
                     var z = await FramesReader.ForAsync(raw, paths, up, attempt, t, whole: !ranged);
-                    var want = rows.Select(r => (Row: r, Off: (long)fu.Offset(r))).OrderBy(x => x.Off).ToList();
+                    var want = rows.Select(h => (h.Row, Off: (long)h.Offset, h.Time)).OrderBy(x => x.Off).ToList();
                     var res = new List<Hit>(); var vec = new float[CentersFile.Dim];
                     for (int i = 0; i < want.Count;)
                     {
@@ -606,7 +620,7 @@ public static class FrameCodeSearch
                         for (int m = i; m <= j; m++)
                         {
                             Vec.FromHalf(buf.AsSpan((int)(want[m].Off - start), FrameCodes.VectorBytes), vec);
-                            res.Add(new Hit(up.Id, fu.Time(want[m].Row), want[m].Row, Vec.Dot(q, vec), -1, rank, rows.Count));
+                            res.Add(new Hit(up.Id, want[m].Time, want[m].Row, Vec.Dot(q, vec), -1, rank, rows.Count));
                         }
                         i = j + 1;
                     }

@@ -161,7 +161,11 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
     public double? ReadyAfterSeconds;
     public const int StartingRetryAfterSeconds = 5;
 
+    /// <summary>0.13.181: what a request saw of its streamed codes scan (null: the local copy).</summary>
+    public static JsonObject? ScanJson(CodesScanInfo? s) => s == null ? null : new JsonObject { ["scan"] = s.Scan, ["queueMs"] = Math.Round(s.QueueMs, 1), ["scanMs"] = Math.Round(s.ScanMs, 1), ["batch"] = s.Batch, ["reads"] = s.Reads, ["bytes"] = s.Bytes, ["length"] = s.Length, ["parts"] = s.Parts, ["missing"] = s.Missing };
+
     public JsonObject Health()
+
     {
         var b = blocks.Stats();
         return new JsonObject
@@ -169,7 +173,7 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
             ["ready"] = Ready, ["readyAfterSeconds"] = ReadyAfterSeconds == null ? null : Math.Round(ReadyAfterSeconds.Value, 1),
             ["ok"] = true, ["name"] = "indexnode", ["version"] = version, ["pid"] = Environment.ProcessId, ["indexVersion"] = indexVersion < 0 ? null : indexVersion, ["models"] = new JsonArray(analyzer.Loaded.Select(m => (JsonNode?)m).ToArray()),
             ["uptimeSeconds"] = Math.Round((DateTimeOffset.UtcNow - started).TotalSeconds, 1), ["threads"] = threads, ["requests"] = Interlocked.Read(ref requests), ["searches"] = Interlocked.Read(ref searches), ["failures"] = Interlocked.Read(ref failures),
-            ["framesCache"] = FramesCache.Current?.Stats(), ["captures"] = Capture?.Counters(), ["export"] = export?.Counters(),
+            ["framesCache"] = FramesCache.Current?.Stats(), ["codesScan"] = StreamedCodesScan.Current?.Health(), ["captures"] = Capture?.Counters(), ["export"] = export?.Counters(),
             ["workingSetMB"] = Process.GetCurrentProcess().WorkingSet64 / (1024 * 1024),
             ["blockCache"] = new JsonObject { ["entries"] = b.Entries, ["mb"] = b.Bytes / (1024 * 1024), ["maxMb"] = b.MaxBytes / (1024 * 1024), ["hits"] = b.Hits, ["misses"] = b.Misses },
         };
@@ -264,13 +268,21 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
         if (topCenters <= 0) topCenters = Math.Clamp((int)Math.Round(idx.Bits.Length / SearchData.CodeBytes * settings.SearchCentersShare), 300, 5000);   // 0.13.62: grows with the index
         route = PreCheckSettings.ResolveRoute(route is { Length: > 0 } ? route : settings.SearchRoute, idx.CodesMissing);
         if (route is not ("centers" or "frames")) throw new ArgumentException("route: centers or frames");
-        int codesMissing = -1; long codesFrames = 0;
+        int codesMissing = -1; long codesFrames = 0; CodesScanInfo? scanInfo = null;
         using (var scope = meter.BeginStep(meter.Limits.StepLimitFor("search"), null))
         {
             if (route == "frames")
             {   // 0.13.69: a code of every frame, the best SearchFrames read exactly (the first search of a version brings the local codes up to date)
-                var view = await Codes.ViewAsync(store, paths, idx, ct); codesMissing = view.Missing; codesFrames = view.Frames;
-                (hits, tm) = await FrameCodeSearch.QueryAsync(store, paths, view, q, settings.SearchFrames, top, threads, ct, ranged ?? settings.SearchRanged, skip: Excluded.Skip());
+                if (StreamedCodesScan.Current is { } scan)
+                {   // 0.13.181: the codes streamed from the store, the search joins the next scan's batch (no local copy)
+                    (hits, tm, scanInfo) = await FrameCodeSearch.QueryStreamedAsync(store, paths, scan, idx, q, settings.SearchFrames, top, threads, ct, ranged ?? settings.SearchRanged, Excluded.Skip());
+                    codesMissing = scanInfo.Missing;
+                }
+                else
+                {
+                    var view = await Codes.ViewAsync(store, paths, idx, ct); codesMissing = view.Missing; codesFrames = view.Frames;
+                    (hits, tm) = await FrameCodeSearch.QueryAsync(store, paths, view, q, settings.SearchFrames, top, threads, ct, ranged ?? settings.SearchRanged, skip: Excluded.Skip());
+                }
             }
             else (hits, tm) = await CenterSearch.QueryAsync(store, paths, idx, q, topCenters, top, threads, ct, maxUploads, ranged ?? settings.SearchRanged, Excluded.Skip());
             ops = meter.StepOps;
@@ -281,7 +293,7 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
             ["indexVersion"] = idx.Version,
             ["query"] = new JsonObject { ["kind"] = kind, ["trim"] = trim, ["crop"] = trim && kind == "image" ? new JsonObject { ["top"] = crop.Top, ["bottom"] = crop.Bottom, ["left"] = crop.Left, ["right"] = crop.Right } : null, ["route"] = route, ["topCenters"] = route == "centers" ? topCenters : null, ["frames"] = route == "frames" ? settings.SearchFrames : null, ["top"] = top, ["maxUploads"] = maxUploads, ["ranged"] = ranged ?? settings.SearchRanged, ["codesFrames"] = route == "frames" ? codesFrames : null, ["codesMissing"] = route == "frames" ? codesMissing : null },
             ["hits"] = new JsonArray(hits.Select(h => (JsonNode?)new JsonObject { ["upload"] = h.Upload, ["time"] = Math.Round(h.Time, 2), ["timestamp"] = Clip.Stamp(h.Time), ["score"] = Math.Round(h.Score, 4), ["row"] = h.Row, ["center"] = h.Center, ["voteRank"] = h.Vote, ["voteCenters"] = h.VoteCenters }).ToArray()),
-            ["timings"] = new JsonObject { ["embedMs"] = Math.Round(embedMs, 1), ["scanMs"] = Math.Round(tm.ScanMs, 1), ["readMs"] = Math.Round(tm.ReadMs, 1), ["scoreMs"] = Math.Round(tm.ScoreMs, 1), ["uploads"] = tm.Uploads, ["uploadsOpened"] = tm.Opened, ["storeOps"] = ops, ["requests"] = tm.Requests, ["bytes"] = tm.Bytes, ["totalMs"] = Math.Round(sw.Elapsed.TotalMilliseconds, 1) },
+            ["timings"] = new JsonObject { ["embedMs"] = Math.Round(embedMs, 1), ["scanMs"] = Math.Round(tm.ScanMs, 1), ["readMs"] = Math.Round(tm.ReadMs, 1), ["scoreMs"] = Math.Round(tm.ScoreMs, 1), ["uploads"] = tm.Uploads, ["uploadsOpened"] = tm.Opened, ["storeOps"] = ops, ["requests"] = tm.Requests, ["bytes"] = tm.Bytes, ["codesScan"] = ScanJson(scanInfo), ["totalMs"] = Math.Round(sw.Elapsed.TotalMilliseconds, 1) },
         };
     }
 
@@ -566,7 +578,14 @@ public static class ServeCommand
         var tools = new Tools(http, cfg);
         var cache = new SearchIndexCache(Path.Combine(NodeConfig.ConfigDir(), "search-cache"), TimeSpan.FromMinutes(5));
         var blocks = new BlockCache((a.Get("block-cache-mb") is { } m ? long.Parse(m) : 512) * 1024 * 1024);
+        // 0.13.181 (owner 2026-12-10): the frame codes are streamed from the store, one batched scan at a time, no local copy of the log; --codes-local keeps the memory-mapped local copy (dev runs)
+        if (!a.Has("codes-local"))
+        {
+            StreamedCodesScan.Current = new StreamedCodesScan(store, paths) { ChunkBytes = (a.Get("codes-chunk-mb") is { } cm ? int.Parse(cm) : 64) << 20, InFlight = a.Get("codes-in-flight") is { } ci ? int.Parse(ci) : 4, Threads = threads };
+            Console.WriteLine($"serve: frame codes streamed from the store ({StreamedCodesScan.Current.ChunkBytes >> 20} MB ranges, {StreamedCodesScan.Current.InFlight} in flight, one scan at a time); --codes-local for the local copy");
+        }
         var analyzer = new PreCheckAnalyzer(tools, cfg, http, store, paths, cache) { Blocks = blocks, InProcess = true };
+
         var server = new PreCheckServer(analyzer, cache, store, paths, blocks, st, threads, Commands.VersionString, a.Get("concurrency") is { } c ? int.Parse(c) : 2) { ImageConfig = cfg, ImageHttp = http, Tools = tools, Look = new LookServer(store, paths, tools, http, cache, threads) { People = a.Has("people-lookup") || cfg.ActorsPeopleLookup == true }, SearchToken = Environment.GetEnvironmentVariable("INDEXNODE_SEARCH_TOKEN") is { Length: > 0 } stok ? stok.Trim() : null, Token = Environment.GetEnvironmentVariable("INDEXNODE_SERVE_TOKEN") is { Length: > 0 } et ? et.Trim() : cfg.Serve?.Token };
         if (string.IsNullOrEmpty(server.Token)) Console.WriteLine("serve: no serve.token / INDEXNODE_SERVE_TOKEN: POST /v1/check answers 401 to everyone");
         using var cts = new CancellationTokenSource();
