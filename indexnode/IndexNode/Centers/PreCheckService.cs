@@ -558,6 +558,7 @@ public static class ServeCommand
         else if (a.Get("out-local") != null) throw new ArgumentException("--out-local goes with --shadow (serve writes to the store it reads unless it runs in shadow)");
         // 0.13.113: the serve attaches the media table too (before, only the `run` path did, so a serve given the table SAS wrote no row). Not in shadow, not on a local folder.
         if (store is RestStore && !string.IsNullOrWhiteSpace(cfg.MediaTableSas) && !a.Has("no-table")) { MediaTables.Attach(store, new RestMediaTable(http, cfg.MediaTableSas)); Console.WriteLine("serve: media table attached (writes; reads follow control media-table-read)"); }
+        else if (store is ShadowStore sh && !string.IsNullOrWhiteSpace(cfg.MediaTableSas) && !a.Has("no-table")) { MediaTables.Attach(store, new ShadowMediaTable(new RestMediaTable(http, cfg.MediaTableSas), sh.Dir)); Console.WriteLine($"serve: SHADOW media table: reads the real one, writes under {sh.Dir}"); }   // 2026-12-10: a shadow serve answers POST /v1/records without touching a row
         store = StageZipStore.Wrap(store, zips);
         if (inL != null) store = new MeteredStore(store);   // a RestStore meters itself; a local folder is counted here, so /v1/check reports its ops either way
         int threads = Math.Max(1, a.Get("threads") is { } t ? int.Parse(t) : cfg.EffectiveThreads); int port = a.Get("port") is { } p ? int.Parse(p) : 8080;
