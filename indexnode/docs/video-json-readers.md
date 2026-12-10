@@ -40,3 +40,7 @@ Callers already on one table query (ReadManyAsync / ReadViaAsync with a table vi
 - group step MSQPw7JQOjQ --dry-run: before (a11e5cd) 17 ops, after 22 ops; 0 video.json gets in both. The 5 extra ops are table point reads of candidates' grouping (each one replaces a ReadAsync).
 - search-index update --shadow: before 11,068 ops (508 s), after 11,097 ops; 0 video.json gets in both; listings 171 -> 115 (the video.json ETag listings are gone). The after run built everything (groups, catalog) and stopped at publish: the live node had published the next version during the run.
 - Most of either run is the frames download (~2,000 head+get per 100 new uploads), unchanged.
+
+## Writers (0.13.179)
+
+Every stage still writes video.json first (`VideoJson.UpdateAsync`, conditional on the blob's ETag): it stays the source of truth, and the runners keep writing it. The table copy then goes either straight to the table (nodes with the SAS: T4, the check server) or, for the runner downloaders with no table key, through the check server's `POST /v1/records` (see media-table.md). Blob only, never in the table: the downloaded media, `info.json` / raw yt-dlp metadata, sample files, frames, thumbnails, and any section over the property limit (named in `inBlob`).

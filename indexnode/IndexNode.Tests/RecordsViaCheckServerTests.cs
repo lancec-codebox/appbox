@@ -23,6 +23,18 @@ public class RecordsViaCheckServerTests
         return s;
     }
 
+    [Theory]   // MediaRecords.CaughtBy: the inline check's record carries node precheck-service, the node's own check stage source "sample"; processing's stored-video stays preprocess
+    [InlineData("{\"decision\":\"duplicate\",\"matchUpload\":\"m1\",\"at\":\"2026-12-10T09:00:01Z\",\"node\":\"precheck-service\"}", "sample")]
+    [InlineData("{\"decision\":\"duplicate\",\"matchUpload\":\"m1\",\"at\":\"2026-12-10T09:00:01Z\",\"node\":\"dl-1\",\"source\":\"sample\"}", "sample")]
+    [InlineData("{\"decision\":\"subset\",\"matchUpload\":\"m1\",\"at\":\"2026-12-10T09:00:01Z\",\"node\":\"t4-1\",\"source\":\"stored-video\"}", "preprocess")]
+    public async Task A_runner_sample_duplicate_keeps_its_dupAt_through_the_endpoint(string precheck, string dupAt)
+    {
+        await using var s = await Start();
+        var node = new FakeStore(); MediaTables.Attach(node, new CheckServerMediaTable(new HttpClient(), s.Url, Token, "dl-1"));
+        await InlineCheckClient.RecordAsync(node, P, "vidD123", JsonNode.Parse(precheck)!.AsObject(), default);
+        var row = (await s.Table.GetAsync("upload", "vidD123", null, default))!.Props;
+        Assert.Equal(dupAt, (string?)row[MediaRecords.DupAt]); Assert.Equal("m1", (string?)row[MediaRecords.DupOf]);
+    }
     [Fact]
     public async Task A_runner_video_json_write_reaches_the_row_with_the_same_props_a_table_node_writes()
     {

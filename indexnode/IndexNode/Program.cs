@@ -11,7 +11,7 @@ public sealed class Args
     public Dictionary<string, string?> Options { get; } = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>0.13.32: every value of a repeated option (--set a=1 --set b=2).</summary>
     public Dictionary<string, List<string>> Multi { get; } = new(StringComparer.OrdinalIgnoreCase);
-    private static readonly HashSet<string> Flags = new(StringComparer.OrdinalIgnoreCase) { "ids", "once", "keep-sample", "exclude-self", "help", "gpu", "follow-channels", "dry", "qr", "no-sas", "local-analyzer", "force", "json", "delete-loose", "split", "fp32", "download", "shadow", "repair-only", "no-table", "warm", "download-service", "people-lookup", "again", "from-scratch", "rows", "capture-searches", "all" };
+    private static readonly HashSet<string> Flags = new(StringComparer.OrdinalIgnoreCase) { "ids", "shadow-records-to-check", "once", "keep-sample", "exclude-self", "help", "gpu", "follow-channels", "dry", "qr", "no-sas", "local-analyzer", "force", "json", "delete-loose", "split", "fp32", "download", "shadow", "repair-only", "no-table", "warm", "download-service", "people-lookup", "again", "from-scratch", "rows", "capture-searches", "all" };
 
     public static Args Parse(IEnumerable<string> argv)
     {
@@ -50,7 +50,7 @@ public sealed class Args
 public static class Program
 {
     public const string Usage = """
-        indexnode run [--shadow --out-local <dir> [--set versions.cast=2]... [--with-import process,group]] [--set stage.check=stop]... (0.13.89: a live node's own stage switches, stop|drain only) [--step-device precheck=cpu,frames=cpu,sscd=cuda] (0.13.96: per-step device on a CUDA node; these two are the defaults) [--no-precheck] [--stages download,process,comments] [--no-refresh] [--gpu] [--device cpu|cuda] [--exit-when-idle 10m] [--exit-when-drained] (0.13.160: leave once control drains or stops this node and nothing runs) [--list-allowance N] (0.13.160: listing jobs this run may start; 0 = none) [--allow-out-of-region] [--lanes 1] [--ai-stages] [--gpu-fallback 30m|off] [--once] [--max-jobs N] [--jobs process=2,download=1] [--threads N] [--node-name N]
+        indexnode run [--shadow --out-local <dir> [--shadow-records-to-check (a node with no table key: records go to the check server, itself a serve --shadow)] [--set versions.cast=2]... [--with-import process,group]] [--set stage.check=stop]... (0.13.89: a live node's own stage switches, stop|drain only) [--step-device precheck=cpu,frames=cpu,sscd=cuda] (0.13.96: per-step device on a CUDA node; these two are the defaults) [--no-precheck] [--stages download,process,comments] [--no-refresh] [--gpu] [--device cpu|cuda] [--exit-when-idle 10m] [--exit-when-drained] (0.13.160: leave once control drains or stops this node and nothing runs) [--list-allowance N] (0.13.160: listing jobs this run may start; 0 = none) [--allow-out-of-region] [--lanes 1] [--ai-stages] [--gpu-fallback 30m|off] [--once] [--max-jobs N] [--jobs process=2,download=1] [--threads N] [--node-name N]
                       [--status-out <file> [--status-every 60s]] [--budget N] [--schedule "<cron>" --window 3h] [--ai-base-url U --ai-key K --ai-text-model M --ai-vision-model M --ai-api chat|responses|auto --ai-session-id S]
         indexnode cast recluster <id>|--ids <file> [--merge-at D] [--split [--split-sim S] [--split-min N]] [--threshold T] [--min-faces N] [--local <root>] [--out-local <dir>]   (0.13.23: re-clusters a drama's stored faces (cast.zip), read-only; old against new groups, merges with distances, proposed splits)
         indexnode cast reembed <id>|--ids <file> --rec w600k_mbf|w600k_r50|glintr100 [--rec-path <file.onnx>] [--decoder libjpeg|ffmpeg] [--fp32] [--out-local <dir>] [--threads N] [--local <root>]   (0.13.23, a dev tool; --fp32 also writes faces_<model>.f32, unrounded: re-embeds a drama's stored faces from the stored frames and landmarks with another recognizer; writes faces_<model>.f16 + json locally, read-only on the store)
@@ -296,7 +296,8 @@ public static class Commands
         else if (!a.Has("no-table") && cfg.Downloader() is { HasCheck: true } ds && !string.IsNullOrEmpty(ds.CheckToken))
         {   // 2026-12-10 (owner): a node with no table key (the runner downloaders) writes its records through the check server (POST /v1/records), which holds the key
             IMediaTable table = new CheckServerMediaTable(http, ds.CheckUrl!.Trim(), ds.CheckToken, cfg.NodeName ?? Environment.MachineName);
-            if (Shadow != null) MediaTables.Attach(Shadow, new ShadowMediaTable(new ReadOnlyMediaTable(table), Shadow.Dir));
+            if (Shadow != null && a.Has("shadow-records-to-check")) { MediaTables.Attach(Shadow, table); Console.Error.WriteLine("indexnode: SHADOW run sends its records to the check server (that server should be a serve --shadow)"); }   // the local proof of POST /v1/records
+            else if (Shadow != null) MediaTables.Attach(Shadow, new ShadowMediaTable(new ReadOnlyMediaTable(table), Shadow.Dir));
             else if (a.Has("out-local")) MediaTables.Attach(rest, new ReadOnlyMediaTable(table));
             else MediaTables.Attach(rest, table);
         }
