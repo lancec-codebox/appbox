@@ -17,9 +17,23 @@ public sealed class FramesCache(string dir, long maxBytes)
     /// <summary>Eviction never deletes a file used in the last this-many seconds (a check's own files are in use while it reads them).</summary>
     public int ProtectSeconds = 60;
     public int Evicted; public Action<string>? OnEvicted, OnAdded;
-    public JsonObject Stats() => new() { ["files"] = Directory.Exists(Dir) ? Directory.GetFiles(Dir, "*.bin").Length : 0, ["maxMb"] = MaxBytes / (1024 * 1024), ["hits"] = Hits, ["downloads"] = Downloads, ["evicted"] = Evicted, ["mirrorHits"] = MirrorHits, ["mirrorUploads"] = MirrorUploads };
+    public JsonObject Stats() => new() { ["files"] = Directory.Exists(Dir) ? Directory.GetFiles(Dir, "*.bin").Length : 0, ["maxMb"] = MaxBytes / (1024 * 1024), ["hits"] = Hits, ["downloads"] = Downloads, ["evicted"] = Evicted, ["mirrorHits"] = MirrorHits, ["mirrorUploads"] = MirrorUploads, ["mirrorRejected"] = MirrorRejected };
     /// <summary>0.13.91: files taken from the cache mirror instead of the store, and files uploaded to it.</summary>
     public int MirrorHits, MirrorUploads;
+    /// <summary>0.13.180: mirror copies thrown away because their header was not a frames/centers header.</summary>
+    public int MirrorRejected;
+    static int mirrorBadWarned;
+
+    /// <summary>True when the file starts with a frames ("IXFR") or centers ("IXCT") magic.</summary>
+    public static bool HasHeader(string path)
+    {
+        try
+        {
+            using var fh = File.OpenHandle(path); Span<byte> m = stackalloc byte[4];
+            return RandomAccess.Read(fh, m, 0) == 4 && (m.SequenceEqual(CentersFile.FramesMagic) || m.SequenceEqual(CentersFile.Magic));
+        }
+        catch (IOException) { return false; }
+    }
     /// <summary>0.13.91: this cache's mirror (null: the process's, <see cref="CacheMirror.Current"/>).</summary>
     public ICacheMirror? Mirror { get; set; }
     static readonly SemaphoreSlim mirrorUploadGate = new(4, 4);
@@ -66,7 +80,11 @@ public sealed class FramesCache(string dir, long maxBytes)
             try
             {
                 if (await mirror.DownloadAsync(mrel, tmp, CancellationToken.None) && (size <= 0 || new FileInfo(tmp).Length == size))
-                { Mark(path); File.Move(tmp, path, true); Interlocked.Increment(ref MirrorHits); OnAdded?.Invoke(path); Evict(path); return path; }
+                {
+                    // 0.13.180: a copy whose header is not a frames/centers header (zeros from a cut-off upload) is not used: the store is read and the copy uploaded again
+                    if (!HasHeader(tmp)) { Interlocked.Increment(ref MirrorRejected); if (Interlocked.Exchange(ref mirrorBadWarned, 1) == 0) Log.Info($"frames cache: the cache mirror's copy {mrel} has no frames header (a cut-off upload); the store is read and the copy written again"); }
+                    else { Mark(path); File.Move(tmp, path, true); Interlocked.Increment(ref MirrorHits); OnAdded?.Invoke(path); Evict(path); return path; }
+                }
             }
             catch (Exception e) when (e is IOException or HttpRequestException or TaskCanceledException) { if (Interlocked.Exchange(ref mirrorWarned, 1) == 0) Log.Info($"frames cache: the cache mirror did not answer ({e.Message}); the store is read"); }
             finally { try { if (File.Exists(tmp)) File.Delete(tmp); } catch { } }

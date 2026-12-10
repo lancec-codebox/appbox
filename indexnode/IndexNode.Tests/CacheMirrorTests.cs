@@ -75,7 +75,7 @@ public class CacheMirrorTests
     [Fact]
     public async Task A_frames_file_from_the_store_is_uploaded_and_a_new_cache_takes_it_from_the_mirror()
     {
-        var s = new FakeStore(); var data = Enumerable.Range(0, 5000).Select(i => (byte)i).ToArray();
+        var s = new FakeStore(); var data = FramesBytes(5000);
         await s.PutAsync("index/search/frames/abc.bin", data, null, null, true, default);
         var m = new FakeMirror(); string a = Tmp(), b = Tmp();
         try
@@ -90,5 +90,59 @@ public class CacheMirrorTests
             Assert.Equal(0, c2.Downloads); Assert.Equal(1, c2.MirrorHits);   // from the share, not the store
         }
         finally { foreach (var d in new[] { a, b }) try { Directory.Delete(d, true); } catch { } }
+    }
+
+    /// <summary>Bytes that start like a frames file ("IXFR"), then a pattern.</summary>
+    static byte[] FramesBytes(int n) { var d = Enumerable.Range(0, n).Select(i => (byte)(i * 7 + 3)).ToArray(); CentersFile.FramesMagic.CopyTo(d, 0); return d; }
+
+    [Fact]
+    public async Task A_zero_filled_mirror_copy_is_not_used_the_store_is_read_and_the_copy_is_written_again()
+    {
+        // 2026-12-10: copies of the right size that were all zeros (cut-off uploads) were taken from the share; every scene search failed with "bad magic"
+        var s = new FakeStore(); var data = FramesBytes(9000);
+        await s.PutAsync("index/search/frames/abc.bin", data, null, null, true, default);
+        var m = new FakeMirror(); string a = Tmp();
+        var c = new FramesCache(a, 1 << 20) { Mirror = m };
+        var rel = "frames-cache/" + Path.GetFileName(c.PathOf("index/search/frames/abc.bin", "sha1234567890", data.Length));
+        m.Files[rel] = new byte[data.Length];
+        try
+        {
+            var p = await c.EnsureAsync(s, "index/search/frames/abc.bin", "sha1234567890", data.Length, default);
+            Assert.Equal(data, File.ReadAllBytes(p));
+            Assert.Equal(0, c.MirrorHits); Assert.Equal(1, c.MirrorRejected); Assert.Equal(1, c.Downloads);
+            for (int i = 0; i < 100 && c.MirrorUploads == 0; i++) await Task.Delay(20);
+            Assert.Equal(data, m.Files[rel]);   // repaired on the share
+        }
+        finally { try { Directory.Delete(a, true); } catch { } }
+    }
+
+    [Fact]
+    public async Task An_upload_cut_off_after_the_first_write_leaves_a_copy_the_reader_rejects()
+    {
+        var a = Tmp(); var path = Path.Combine(a, "x.bin"); var data = FramesBytes(CacheMirror.HeadBytes * 3);
+        await File.WriteAllBytesAsync(path, data);
+        var m = new CutOffMirror(writesAllowed: 1);
+        try
+        {
+            await Assert.ThrowsAsync<IOException>(() => CacheMirror.UploadAsync(m, "f.bin", path, default));
+            Assert.Equal(data.Length, m.Files["f.bin"].Length);   // the size is already right...
+            Assert.All(m.Files["f.bin"].Take(4), x => Assert.Equal(0, x));   // ...but the header is not written yet
+            var back = Path.Combine(a, "back.bin"); await m.DownloadAsync("f.bin", back, default);
+            Assert.False(FramesCache.HasHeader(back));
+            Assert.True(FramesCache.HasHeader(path));
+        }
+        finally { try { Directory.Delete(a, true); } catch { } }
+    }
+
+    /// <summary>A mirror whose writes fail after the first few (a share answering 503, or a restart, mid-upload).</summary>
+    sealed class CutOffMirror(int writesAllowed) : ICacheMirror
+    {
+        readonly FakeMirror inner = new();
+        public ConcurrentDictionary<string, byte[]> Files => inner.Files;
+        public Task<long?> LengthAsync(string rel, CancellationToken ct) => inner.LengthAsync(rel, ct);
+        public Task<bool> DownloadAsync(string rel, string localPath, CancellationToken ct) => inner.DownloadAsync(rel, localPath, ct);
+        public Task SetLengthAsync(string rel, long length, CancellationToken ct) => inner.SetLengthAsync(rel, length, ct);
+        public Task WriteAsync(string rel, long offset, ReadOnlyMemory<byte> data, CancellationToken ct)
+            => inner.Writes >= writesAllowed ? throw new IOException("cache mirror: HTTP 503 The server is busy.") : inner.WriteAsync(rel, offset, data, ct);
     }
 }

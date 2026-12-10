@@ -36,13 +36,21 @@ public static class CacheMirror
         return new AzureFilesMirror(new HttpClient { Timeout = TimeSpan.FromMinutes(10) }, url.Trim(), prefix.Trim('/'));
     }
 
-    /// <summary>A whole local file into the mirror (set the length, then the bytes in ranges).</summary>
+    /// <summary>The first bytes of a file, written last by <see cref="UploadAsync"/>.</summary>
+    public const int HeadBytes = 4096;
+
+    /// <summary>A whole local file into the mirror (set the length, then the bytes in ranges). 0.13.180: the first <see cref="HeadBytes"/> go LAST.
+    /// Setting the length makes a file of zeros at the final size; an upload cut off after that (a restart, the share answering 503) left a copy of the
+    /// right size that was zeros, and the frames cache took it because the size matched (2026-12-10: 11, then 51 such copies; every scene search failed
+    /// with "not a centers file (bad magic)"). With the header written last, a cut-off copy has a zero header, which the reader rejects.</summary>
     public static async Task UploadAsync(ICacheMirror m, string rel, string localPath, CancellationToken ct)
     {
         await using var fs = new FileStream(localPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1 << 20, true);
         await m.SetLengthAsync(rel, fs.Length, ct);
-        var buf = new byte[AzureFilesMirror.Batch]; long at = 0; int n;   // big reads; WriteAsync sends them as parallel 4 MiB ranges
+        var head = new byte[(int)Math.Min(HeadBytes, fs.Length)]; await fs.ReadExactlyAsync(head, ct);
+        var buf = new byte[AzureFilesMirror.Batch]; long at = head.Length; int n;   // big reads; WriteAsync sends them as parallel 4 MiB ranges
         while ((n = await fs.ReadAsync(buf, ct)) > 0) { await m.WriteAsync(rel, at, buf.AsMemory(0, n), ct); at += n; }
+        if (head.Length > 0) await m.WriteAsync(rel, 0, head, ct);
     }
 }
 
