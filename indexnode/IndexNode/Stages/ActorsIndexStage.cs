@@ -13,6 +13,7 @@ public sealed class ActorsIndexStage(IStore store) : IStageHandler
         var q = ctx.Queue;
         var rep = await ActorsIndex.BuildAsync(io, ct, id => Task.FromResult(q != null && q.Read(st => st.Entry(id, "actors")?.Hold == "ai" || st.Entry(id, "process")?.Hold == "ai")), 2);   // 0.13.30: queue state only, no video.json read per upload
         Last = rep; if (!rep.UpToDate) ctx.PublishedVersion = rep.Version; Log.Info("actors-index: " + rep.Note);
+        if (!rep.UpToDate) await IndexStats.WriteAsync(store, ctx.Paths, q, ct);   // 0.13.177: the phone's index counts, once per publish
         if (!People) return;
         try { var pr = await PeopleIndex.BuildAsync(io, ct, id => Task.FromResult(q != null && q.Read(st => st.Entry(id, "actors")?.Hold == "ai" || st.Entry(id, "process")?.Hold == "ai")), null, Math.Max(1, ctx.ThreadShare())); Log.Info("people-index: " + pr.Note); }
         catch (OperationCanceledException) { throw; }

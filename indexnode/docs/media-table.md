@@ -41,6 +41,7 @@ A section over 32,000 characters is not written; its name goes into `inBlob` and
 | `seq`, `kind`, `joinUpload` | grouping | 0.13.37 |
 | `groupedAt` | grouping | 0.13.111 |
 | `checkDecision`, `checkMatch`, `checkGroup`, `checkAt` | precheck | 0.13.111 |
+| `dupAt`, `dupOf`, `dupFoundAt` | precheck, grouping | 0.13.177: where a duplicate was caught (`sample`: a check of the sample, record `source` = `sample`; `preprocess`: processing's precheck on the downloaded video, record `source` = `stored-video`; records without a source: node `serve`/`precheck-service` = sample, else preprocess; `group`: the group step joined it to a drama), the upload it matched (`dupOf`), and when (`dupFoundAt`). Only on duplicates. |
 | `aiFlag`, `aiScore` | ai | 0.13.37 |
 | `aiVerdict`, `aiVerdictBy`, `aiVerdictAt` | ai | 0.13.115 |
 | `aiVerdictReason` | ai | 0.13.116 |

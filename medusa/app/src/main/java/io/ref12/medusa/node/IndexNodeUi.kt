@@ -217,6 +217,18 @@ object IndexNodeUi {
         crashRow.addView(Ui.button(a, "Clear crash", danger = true) { CrashLog.clear(a.filesDir); crashLine.visibility = android.view.View.GONE; crashRow.visibility = android.view.View.GONE }, Ui.lp(-2, -2, 0f, 0, 4, 0, 0, a))
         card.addView(crashLine, Ui.lp(-1, -2, 0f, 0, 6, 0, 0, a)); card.addView(crashRow)
         card.addView(Ui.button(a, "Index node settings") { a.go(io.ref12.medusa.Dest.INDEX_SETTINGS) }, Ui.lp(-2, -2, 0f, 0, 4, 0, 0, a))
+        card.addView(Ui.header(a, "Index"), Ui.lp(-1, -2, 0f, 0, 12, 0, 0, a))
+        val indexStats = Ui.muted(a, "", 13f).apply { tag = "node-index-stats" }
+        card.addView(indexStats)
+        var statsAt = 0L
+        fun loadStats() {   // 0.13.177: index/stats.json, one blob read, at most every 10 minutes
+            val now = System.currentTimeMillis(); if (now - statsAt < 600_000L) return; statsAt = now
+            val sas = s.vault.load() ?: run { indexStats.text = "Save a SAS to see the index"; return }
+            Thread {
+                val t = try { val r = BlobClient(sas).get(IndexStatsText.PATH); if (r.status == 200) IndexStatsText.text(r.text) else "No index stats yet (the next index publish writes them)" } catch (e: Exception) { "Could not read the index stats: " + (e.message ?: e.javaClass.simpleName) }
+                a.runOnUiThread { indexStats.text = t }
+            }.start()
+        }
         card.addView(Ui.header(a, "Last runs"), Ui.lp(-1, -2, 0f, 0, 12, 0, 0, a))
         val runs = Ui.muted(a, "", 13f).apply { tag = "node-recent" }
         card.addView(runs)
@@ -224,6 +236,7 @@ object IndexNodeUi {
         fun refresh() {
             val now = System.currentTimeMillis()
             line.text = StatusNotifier.statusText(a, s)
+            loadStats()
             clearBackoff.visibility = if (s.enabled && !NodeWorker.isRunning && s.backoffUntil() > now) android.view.View.VISIBLE else android.view.View.GONE
             val crash = CrashLog.read(a.filesDir)
             crashLine.text = crash?.line() ?: ""; crashLine.visibility = if (crash != null) android.view.View.VISIBLE else android.view.View.GONE; crashRow.visibility = crashLine.visibility

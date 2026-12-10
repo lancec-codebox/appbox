@@ -48,6 +48,22 @@ public static class MediaRecords
         return p;
     }
 
+    /// <summary>
+    /// 0.13.177 (owner 2026-12-09: "each duplicate should record where it is caught"): the flat fields every duplicate finder writes with its section.
+    /// dupAt: sample (a check of the sample, record source "sample"), preprocess (processing's precheck on the downloaded video, record source "stored-video"), group (the group step joined it to a drama);
+    /// dupOf: the upload (or drama group) it matched; dupFoundAt: when. Only written for a duplicate (a precheck duplicate/subset, a group join).
+    /// </summary>
+    public const string DupAt = "dupAt", DupOf = "dupOf", DupFoundAt = "dupFoundAt";
+    public const string Sample = "sample", Preprocess = "preprocess", Group = "group";
+    public const string CheckServerNode = "precheck-service";
+    /// <summary>The record's source says which check wrote it: "sample" (the sample's segments: the check server, or a node's check stage) or "stored-video" (processing's precheck on the downloaded video). Records without a source fall back to the node: the check server writes "precheck-service" / "serve".</summary>
+    public static string CaughtBy(string? source, string? node) => source switch
+    {
+        "sample" => Sample,
+        "stored-video" => Preprocess,
+        _ => node is CheckServerNode or "serve" ? Sample : Preprocess,
+    };
+
     static string? Join(JsonNode? n) => n is JsonArray a && a.Count > 0 ? string.Join(',', a.Select(x => (string?)x).Where(x => !string.IsNullOrEmpty(x))) : null;
 
     /// <summary>The flat query fields a section owns (null values left out: a merge never erases a field the section does not say).</summary>
@@ -69,9 +85,11 @@ public static class MediaRecords
             case "grouping":
                 Put("seq", sec["seq"]); var prop = sec["proposal"] as JsonObject; Put("kind", prop?["kind"]); Put("joinUpload", prop?["joinUpload"]);
                 Put("groupedAt", sec["at"]);   // 0.13.111: when the group step decided (new drama, or joined to joinUpload's)
+                if ((string?)prop?["kind"] == GroupProposal.JoinKind) { f[DupAt] = Group; Put(DupOf, prop?["joinUpload"]); Put(DupFoundAt, sec["at"]); }   // 0.13.177: a join is a duplicate the group step caught
                 break;
             case "precheck":   // 0.13.111 (owner 2026-11-29): the sample check's duplicate decision, what it matched and WHEN, as query fields
                 Put("checkDecision", sec["decision"]); Put("checkMatch", sec["matchUpload"]); Put("checkGroup", sec["groupId"]); Put("checkAt", sec["at"]);
+                if (PreCheckDecision.IsSkip((string?)sec["decision"])) { f[DupAt] = CaughtBy((string?)sec["source"], (string?)sec["node"]); Put(DupOf, sec["matchUpload"] ?? sec["groupId"]); Put(DupFoundAt, sec["at"]); }   // 0.13.177: where the duplicate was caught
                 break;
             case "ai":
                 Put("aiFlag", sec["flag"]); Put("aiScore", sec["score"]);
@@ -98,8 +116,8 @@ public static class MediaRecords
     public static readonly IReadOnlyDictionary<string, string[]> FlatNames = new Dictionary<string, string[]>(StringComparer.Ordinal)
     {
         ["youtube"] = ["title", "description", "channel", "uploader", "channelId", "uploadDate", "durationSeconds", "duration", "viewCount", "likeCount", "availability", "playableInEmbed", "subtitleLanguages", "autoCaptionLanguages", "subtitleFormats", "audioLanguages", "audioLanguage"],
-        ["grouping"] = ["seq", "kind", "joinUpload", "groupedAt"],
-        ["precheck"] = ["checkDecision", "checkMatch", "checkGroup", "checkAt"],
+        ["grouping"] = ["seq", "kind", "joinUpload", "groupedAt", DupAt, DupOf, DupFoundAt],
+        ["precheck"] = ["checkDecision", "checkMatch", "checkGroup", "checkAt", DupAt, DupOf, DupFoundAt],
         ["ai"] = ["aiFlag", "aiScore", "aiVerdict", "aiVerdictBy", "aiVerdictAt", "aiVerdictReason", "aiReview"],
         ["speech"] = ["speechLanguage"],
     };

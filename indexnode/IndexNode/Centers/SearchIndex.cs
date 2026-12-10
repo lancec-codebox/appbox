@@ -264,7 +264,7 @@ public sealed class SearchData
         return (version, meanVersion, meanFrames, ups);
     }
 
-    public static byte[] HeadYaml(int version, string dir) => Encoding.UTF8.GetBytes($"version: {version}\npath: {dir}\n");
+    public static byte[] HeadYaml(int version, string dir, DateTimeOffset? builtAt = null, int? uploads = null) => Encoding.UTF8.GetBytes($"version: {version}\npath: {dir}\n" + (builtAt is { } b ? $"builtAt: {Protocol.Utc(b)}\n" : "") + (uploads is { } u ? $"uploads: {u}\n" : ""));   // 0.13.177: builtAt and uploads in the head (the phone's stats, no uploads.yaml read)
     public static int ParseHead(byte[] b) { foreach (var l in Encoding.UTF8.GetString(b).Split('\n')) if (l.StartsWith("version:")) return int.Parse(l[8..].Trim(), CultureInfo.InvariantCulture); throw new InvalidDataException("head.yaml has no version"); }
 
     /// <summary>0.13.1: after head.yaml moved to vN, deletes index/search/vK/ (every file) for K &lt; N - keep. Versions are derived data; nothing else is touched. Returns the versions removed.</summary>
@@ -330,7 +330,7 @@ public sealed class SearchData
         await Put("mean.f32", MeanBytes(Mean), "application/octet-stream"); await Put("bits.bin", Bits, "application/octet-stream"); await Put("refs.bin", RefsBytes(), "application/octet-stream");
         await Put("uploads.yaml", Encoding.UTF8.GetBytes(UploadsYaml()), "text/yaml");
         if (Catalog != null) { Catalog.Version = Version; await Put(IndexNode.Catalog.File, Catalog.ToGzip(), "application/gzip"); }   // both written before head.yaml moves
-        var head = HeadName(paths); var body = HeadYaml(Version, dir);
+        var head = HeadName(paths); var body = HeadYaml(Version, dir, BuiltAt, Uploads.Count);
         var cur = await store.GetAsync(head, ct);
         if (cur == null) { if (!await store.PutAsync(head, body, null, null, true, ct, "text/yaml")) throw new InvalidOperationException("head.yaml was created meanwhile: run again"); return; }
         if (ParseHead(cur.Data) >= Version) throw new InvalidOperationException($"head.yaml is at version {ParseHead(cur.Data)}, not below {Version}");

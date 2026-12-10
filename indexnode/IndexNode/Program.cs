@@ -222,6 +222,7 @@ public static class Program
                 "groups" => await GroupsCommand.RunAsync(a),
                 "seq" when a.Positional.FirstOrDefault() == "renumber" => await MediaCommand.RenumberAsync(a),
                 "media" => await MediaCommand.RunAsync(a),
+            "index-stats" => await Commands.IndexStatsCommandAsync(a),
                 "seq" => await SeqCommand.RunAsync(a),
                 "queue" => await QueueCommand.RunAsync(a),
                 "frames" => await FramesCommand.RunAsync(a),
@@ -266,6 +267,17 @@ public static class Commands
 
     /// <summary>The shadow store of a --shadow run (its append overlay is saved at the end).</summary>
     internal static ShadowStore? Shadow;
+
+    /// <summary>0.13.177: `indexnode index-stats [--shadow --out-local DIR]`: writes index/stats.json now (what the index jobs write after a publish), from the heads, the queue and one table query.</summary>
+    internal static async Task<int> IndexStatsCommandAsync(Args a)
+    {
+        var (_, store, paths, _) = Open(a);
+        var q = new JobQueue(store, paths, "index-stats"); await q.LoadAsync(default);
+        await IndexStats.WriteAsync(store, paths, q, default);
+        if (Shadow != null) Shadow.Flush();
+        Console.WriteLine(System.Text.Encoding.UTF8.GetString((await store.GetAsync(IndexStats.File(paths), default))?.Data ?? []));
+        return 0;
+    }
     internal static (NodeConfig Cfg, IStore Store, Paths Paths, HttpClient Http) Open(Args a)
     {
         var cfg = NodeConfig.Load();

@@ -64,6 +64,8 @@ public static class MediaCommand
         var table = MediaTables.For(store) ?? throw new InvalidOperationException("media reflat needs the media table (config set-media-table-sas or INDEXNODE_MEDIA_TABLE_SAS_URL)");
         var (rows, changes, batches) = await ReflatRunAsync(table, section, names, a.Has("dry-run"), default);
         foreach (var (id, p) in changes.Take(10)) Console.WriteLine($"{id}  {p.ToJsonString()}");
+        Console.WriteLine("  fields changed: " + string.Join(", ", changes.SelectMany(c => c.Props.Select(kv => kv.Key)).GroupBy(k => k).OrderBy(g => g.Key).Select(g => $"{g.Key} ({g.Count()})")));   // 0.13.177: which flat fields the write touches
+        foreach (var g in changes.Where(c => c.Props[MediaRecords.DupAt] != null).GroupBy(c => (string?)c.Props[MediaRecords.DupAt]).OrderBy(g => g.Key)) Console.WriteLine($"  dupAt={g.Key}: {g.Count()}");   // 0.13.177: the duplicate split the backfill writes
         Console.WriteLine($"reflat {section}: {rows} row(s) read, {changes.Count} to update{(a.Has("dry-run") ? " (dry run: nothing written)" : $", {batches} batch(es) written")}");
         return 0;
     }
