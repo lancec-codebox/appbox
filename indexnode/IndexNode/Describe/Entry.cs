@@ -21,6 +21,7 @@ public static class Entry
     public const int EntryVersion = 4;
     /// <summary>0.13.174: what a writer reads first (one point get) to skip an upload whose entry is already this version from this source.</summary>
     public static readonly string[] VersionFields = ["entryVersion", "entrySource"];
+    public const string DramaPartition = "drama";
     public static readonly string[] UploadFields = ["entryTitle", "entryTitleZh", "entryName", "entryNameZh", "entryDescription", "entryPlotOutline", "entryPlotBlob", "entryCast", "entryCuesBlob", "entryClaimsBlob", "entrySource", "entryAt", "entryVersion"];
     /// <summary>A table string property holds at most 32,767 characters; a plot outline over this goes to a blob (entry/plot.en.txt) instead.</summary>
     public const int TableTextMax = 32000;
@@ -489,7 +490,7 @@ public static class Entry
         var portraits = JsonNode.Parse((string)row["entryCast"]!)!.AsArray().OfType<JsonObject>().SelectMany(c => ((JsonArray?)c["faces"] ?? []).Select(x => (int?)x)).OfType<int>().Distinct()
             .Select(f => picked.TryGetValue(f, out var hs) ? hs : $"cast/portrait_{f}.jpg").ToList();
         var key = dramaKey ?? upload;
-        var drama = new JsonObject { ["describedUpload"] = upload, ["exemplar"] = upload, ["describedAt"] = nowUtc };
+        var drama = new JsonObject { ["describedUpload"] = upload, ["exemplar"] = upload, ["describedAt"] = nowUtc, ["entryVersion"] = EntryVersion, ["entrySource"] = (string?)row["entrySource"] };   // 0.13.174: the group's entry version (the skip check reads it)
         return (new PlanV3(p2, key, drama, portraits), []);
     }
 
@@ -542,7 +543,7 @@ public static class Entry
     public static async Task<WriteOps> WriteV3CountedAsync(IStore store, Paths paths, IMediaTable table, PlanV3 p, CancellationToken ct)
     {
         int n = await WriteAsync(store, paths, table, p.Upload, ct);
-        await table.MergeAsync("drama", p.DramaKey, p.DramaRow, ct);
+        await table.MergeAsync(DramaPartition, p.DramaKey, p.DramaRow, ct);
         return new WriteOps(n - 1, 1, 1, 0);
     }
 }

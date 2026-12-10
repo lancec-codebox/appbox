@@ -49,12 +49,31 @@ public static class DescribeImport
         return d;
     }
 
+    static bool Finished(string run)
+    {
+        try { return (string?)JsonNode.Parse(File.ReadAllText(Path.Combine(run, "result.json")))?["state"] is "written" or "faces"; }
+        catch (Exception e) when (e is IOException or System.Text.Json.JsonException) { return false; }
+    }
+
+    /// <summary>Seconds on screen of the faces matched to a character (v3/faces/checked.json, c set): the tie-break between two described uploads of one group.</summary>
+    public static double MatchedSeconds(string run)
+    {
+        var s = Screen(run); double t = 0;
+        try
+        {
+            if (JsonNode.Parse(File.ReadAllText(Path.Combine(run, "v3", "faces", "checked.json")))?["faces"] is JsonArray a)
+                foreach (var f in a.OfType<JsonObject>()) if ((string?)f["c"] is { Length: > 0 } c && c != "?" && f["face"] is JsonValue fv && s.TryGetValue((int)fv, out var sec)) t += sec;
+        }
+        catch (Exception e) when (e is IOException or System.Text.Json.JsonException) { }
+        return t;
+    }
+
     /// <summary>True when the row already carries this entry (same version and source): the writer skips it.</summary>
     public static bool Current(TableRow? row, JsonObject planRow) =>
         row != null && row.Num("entryVersion") is { } v && planRow["entryVersion"] is JsonValue pv && (pv.TryGetValue<int>(out var pvi) ? v == pvi : pv.TryGetValue<double>(out var pvd) && v == pvd) && row.Str("entrySource") is { } s && s == (string?)planRow["entrySource"];
 
     /// <summary>One upload. store: the counting store (read-only in a dry run); table: the media table (never written in a dry run).</summary>
-    public static async Task<Item> OneAsync(OpCountingStore store, IMediaTable table, Paths paths, string id, string run, IFaceDetector? det, bool dry, string work, string nowUtc, string? coversOut, CancellationToken ct, GroupSet? groups = null)
+    public static async Task<Item> OneAsync(OpCountingStore store, IMediaTable table, Paths paths, string id, string run, IFaceDetector? det, bool dry, string work, string nowUtc, string? coversOut, CancellationToken ct, GroupSet groups, string? loserOf = null)
     {
         int r0 = store.Reads, w0 = store.Writes, tr = 0, tw = 0; var notes = new List<string>();
         Item Done(string action, string why, List<Blob>? blobs = null, JsonObject? row = null) =>
@@ -64,15 +83,15 @@ public static class DescribeImport
         if (state == "gated") return Done("refused", "gated: " + (res?["why"]?.ToString() ?? "the gate"));
         if (state is not ("written" or "faces")) return Done("refused", $"the run ended {state}");
         if (state == "faces" && !Directory.Exists(Path.Combine(run, "faces.prev"))) return Done("refused", "result.json says faces but there is no faces.prev/ (not a re-picked finished run)");
+        if (loserOf != null) return Done("duplicate", $"same drama group as {loserOf}, which writes the group's entry ({(EntryDrama.For(groups, id).Canonical == loserOf ? "the canonical" : "more matched screen time")})");
         var pick = EntryDrama.For(groups, id);
-        if (!pick.Write) return Done(pick.Canonical != null ? "duplicate" : "refused", pick.Why);
         notes.Add("drama: " + pick.Why);
         var (plan, bad) = WindowedEntry.Plan(run, id, nowUtc, Path.Combine(work, id), false, dramaKey: pick.DramaKey, problems: []);
         if (plan == null) return Done("refused", "missing input: " + string.Join("; ", bad));
         plan.Upload.Row["entryVersion"] = Entry.EntryVersion;
         notes.AddRange(plan.Upload.Notes);
-        var cur = await table.GetAsync(MediaTables.Upload, id, Entry.VersionFields, ct); tr++;
-        if (Current(cur, plan.Upload.Row)) return Done("skip", $"the row already has entryVersion {Entry.EntryVersion} from this source");
+        var cur = await table.GetAsync(Entry.DramaPartition, pick.DramaKey, Entry.VersionFields, ct); tr++;
+        if (Current(cur, plan.DramaRow)) return Done("skip", $"drama {pick.DramaKey} already has entryVersion {Entry.EntryVersion} from this source");
         using (StageZipStore.OnlyZips("cast.zip"))
         {
             var pics = await EntryPictures.AddAsync(plan.Upload, new StoreJob(StageZipStore.Wrap(store), paths, id), Screen(run), det, ct);
@@ -80,7 +99,7 @@ public static class DescribeImport
             if (coversOut != null && pics.Blobs.TryGetValue(EntryPictures.CoverBlob, out var cv)) { Directory.CreateDirectory(coversOut); await File.WriteAllBytesAsync(Path.Combine(coversOut, id + ".jpg"), cv, ct); }
         }
         var blobs = plan.Upload.Blobs.Select(kv => new Blob(kv.Key, kv.Value.Length)).OrderBy(b => b.Name, StringComparer.Ordinal).ToList();
-        var why = cur == null ? "no row" : $"row has entryVersion {cur.Num("entryVersion")?.ToString() ?? "-"}, source {(cur.Str("entrySource") is { } s ? "'" + s + "'" : "-")}";
+        var why = cur == null ? $"no drama row {pick.DramaKey}" : $"drama {pick.DramaKey} has entryVersion {cur.Num("entryVersion")?.ToString() ?? "-"}, source {(cur.Str("entrySource") is { } s ? "'" + s + "'" : "-")}";
         if (dry)
         {
             tw = 2;   // what the write would do: the upload row merge and the drama row merge
@@ -90,14 +109,16 @@ public static class DescribeImport
         return Done("write", why, blobs, plan.Upload.Row);
     }
 
-    public static async Task<List<Item>> RunAsync(OpCountingStore store, IMediaTable table, Paths paths, IReadOnlyList<string> roots, IFaceDetector? det, bool dry, string work, string? coversOut, IReadOnlyCollection<string>? only, Action<Item>? each, CancellationToken ct, GroupSet? groups = null)
+    public static async Task<List<Item>> RunAsync(OpCountingStore store, IMediaTable table, Paths paths, IReadOnlyList<string> roots, IFaceDetector? det, bool dry, string work, string? coversOut, IReadOnlyCollection<string>? only, Action<Item>? each, CancellationToken ct, GroupSet groups)
     {
         var items = new List<Item>(); var now = Protocol.NowUtc();
-        foreach (var (id, (run, others)) in Runs(roots))
+        var runs = Runs(roots).Where(kv => only == null || only.Contains(kv.Key)).ToList();
+        // one writer per drama group among the finished (not gated) runs: the canonical, else the most matched screen time
+        var lose = EntryDrama.Winners(groups, runs.Where(kv => Finished(kv.Value.Run)).ToDictionary(kv => kv.Key, kv => MatchedSeconds(kv.Value.Run)));
+        foreach (var (id, (run, others)) in runs)
         {
-            if (only != null && !only.Contains(id)) continue;
             Item it;
-            try { it = await OneAsync(store, table, paths, id, run, det, dry, work, now, coversOut, ct, groups); }
+            try { it = await OneAsync(store, table, paths, id, run, det, dry, work, now, coversOut, ct, groups, lose.GetValueOrDefault(id)); }
             catch (Exception e) when (e is not OperationCanceledException) { it = new(id, "refused", "error: " + e.Message, run, [], 0, 0, 0, 0, null, null, []); }
             if (others.Count > 0) it.Notes.Add("also in " + string.Join(", ", others) + " (this run is used)");
             items.Add(it); each?.Invoke(it);
