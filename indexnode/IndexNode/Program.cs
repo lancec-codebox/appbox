@@ -454,7 +454,7 @@ public static class Commands
             GpuFallback = gpuFlag,
             FetchNext = DownloaderNode.FetchNext(http, downloader, nodeId),
             FetchSampled = DownloaderNode.FetchSampled(http, downloader, nodeId),
-            HeadBuiltAt = async ct => (await SearchData.LoadAsync(store, paths, null, ct))?.BuiltAt,
+            HeadBuiltAt = async ct => (await SearchData.LoadAsync(store, paths, null, ct)) is { } head && head.CodesMissing <= 0 ? head.BuiltAt : null,   // 0.13.180: a head with uploads still without frame codes is behind (v540 left 75 uncoded and no build came, as no drama changed: every search took the centers route, 2026-12-10)
             EnsureVideoJson = async (st, pa, vid, t) => { await VideosBackfill.EnsureAsync(st, pa, vid, new PreCheckSettings().AiFlag, t); },
             Kind = gpu ? "gpu" : "desktop",
             RepairOnly = a.Has("repair-only"), Shadow = a.Has("shadow"), ControlOverride = a.Multi.GetValueOrDefault("set") is { Count: > 0 } shadowSets ? (a.Has("shadow") ? (c => WhatIf.Apply(c, shadowSets)) : (c => WhatIf.ApplyLocalStages(c, shadowSets))) : null,   // 0.13.89: a live node takes stage.<stage>=stop|drain MaxJobs = a.Get("max-jobs") is { } mj ? int.Parse(mj) : null, YoutubeGapSeconds = a.Get("youtube-gap") is { } yg ? int.Parse(yg) : null, VideoCodec = a.Get("video-codec") is { } nvc ? YtDlp.NormalizeCodec(nvc) : null, Limits = limits,

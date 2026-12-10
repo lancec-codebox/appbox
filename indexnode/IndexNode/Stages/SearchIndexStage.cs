@@ -47,5 +47,8 @@ public sealed class SearchIndexStage(IStore store, int keepVersions = 3, PreChec
         // centers finished while this ran are not in the new version: the next build is due in 15 minutes
         var cut = Protocol.Utc(started);
         if (ctx.Queue != null && ctx.Queue.Read(st => st.Subjects.Values.Any(s => s.CentersAt != null && string.CompareOrdinal(s.CentersAt, cut) > 0))) ctx.NextDue = Protocol.Utc(DateTimeOffset.UtcNow + SearchIndexJobs.Delay);
+        // 0.13.180: uploads still without frame codes (a build fills at most CodesPerBuild): the next build at once, until none is left. A version with
+        // codes missing sends every search down the centers route (2026-12-10: v540 left 75 uncoded, no drama changed, so no build came for 11 hours)
+        if (next.CodesMissing > 0) { ctx.NextDue = Protocol.Utc(DateTimeOffset.UtcNow + TimeSpan.FromMinutes(1)); Log.Info($"search-index: {next.CodesMissing} upload(s) still without frame codes: the next build in 1 minute"); }
     }
 }

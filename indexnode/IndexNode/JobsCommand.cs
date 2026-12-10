@@ -72,6 +72,15 @@ public static class JobsCommand
                 Console.WriteLine($"{lines.Count} job(s) moved back to pending");
                 return 0;
             }
+            case "search-index":
+            {   // 0.13.180: queue one search index build now (the line a node adds at start when the index is behind); --dry-run prints it
+                bool dry = a.Has("dry-run"); var q = await Load(store, paths);
+                var line = q.Read(st => SearchIndexJobs.AddLine(st, DateTimeOffset.UtcNow, TimeSpan.Zero));
+                if (line == null) { Console.WriteLine("a search-index build is already pending; nothing added"); return 0; }
+                Console.WriteLine($"{(dry ? "would add" : "adding")}: {line.T} {line.Stage}/{line.S} due {line.Due}");
+                if (!dry) await q.AppendLinesAsync([line], default);
+                return 0;
+            }
             case "hold-ai":
             {
                 bool dry = a.Has("dry-run"); var q = await Load(store, paths); var ops0 = StoreMeter.Current.Total;
@@ -134,7 +143,7 @@ public static class JobsCommand
                 Console.WriteLine($"{id}: released (the next claim starts from the first unfinished step)");
                 return 0;
             }
-            default: throw new ArgumentException("jobs migrate --to log [--dry-run] | repair-steps [--dry-run] | list [--stage S] [--held ai] | priority <subject> N | retry [--stage S] [<subject>] | release <subject>");
+            default: throw new ArgumentException("jobs migrate --to log [--dry-run] | repair-steps [--dry-run] | list [--stage S] [--held ai] | priority <subject> N | retry [--stage S] [<subject>] | release <subject> | search-index [--dry-run]");
         }
     }
 
