@@ -187,10 +187,12 @@ public static class GroupBuild
         news.AddRange(placed.Select(x => x!)); full += fullN; foldedTotal = folded; hinted += hintN;
         // the uploads the pre-check short-circuited (record, no centers.zip) with a proposal in it
         var shorts = new HashSet<string>(StringComparer.Ordinal); var pre = paths.Prefix + "videos/"; var others = new Dictionary<string, OtherRec>(StringComparer.Ordinal);
-        foreach (var b in await store.ListAsync(pre, false, false, ct))
+        // 2026-12-10: with the table view the candidates are its rows (one query, no blob listing); else one listing of video.json blobs
+        var cands = view is { FromTable: true } ? view.Ids.Select(i => (Id: i, ETag: (string?)view.EtagFor(i))).ToList()
+            : (await store.ListAsync(pre, false, false, ct)).Where(b => b.Name.EndsWith("/video.json", StringComparison.Ordinal)).Select(b => (Id: b.Name[pre.Length..^"/video.json".Length], ETag: b.ETag)).ToList();
+        foreach (var b in cands)
         {
-            if (!b.Name.EndsWith("/video.json", StringComparison.Ordinal)) continue;
-            var id = b.Name[pre.Length..^"/video.json".Length]; if (id.Contains('/') || byId.ContainsKey(id)) continue;
+            var id = b.Id; if (id.Contains('/') || byId.ContainsKey(id)) continue;
             // 0.13.23: the record of a video.json that is no indexed upload is kept in uploads.yaml (others:) with its ETag, read again only when the ETag changed
             Rec r;
             if (b.ETag is { Length: > 0 } et)

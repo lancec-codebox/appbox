@@ -105,13 +105,17 @@ public static class CatalogBuild
         var etags = new Dictionary<string, string>(StringComparer.Ordinal);   // 0.13.23: the one listing's ETags: a video.json whose ETag is the one the previous catalog read is not read again
         var skipped = prev?.NotCataloged.ToDictionary(s => s.Id, s => s.VideoEtag, StringComparer.Ordinal) ?? new Dictionary<string, string>(StringComparer.Ordinal);
         var notCataloged = new System.Collections.Concurrent.ConcurrentBag<CatalogSeen>();
-        foreach (var b in await store.ListAsync(pre, false, false, ct))
+        // 2026-12-10: with the media table, ONE query of the upload rows ($select docRev) names the candidates and their carry key ("rev:" + docRev); no blob listing.
+        // A row with no docRev (no full record: e.g. the uploads that have no video.json) has no key and is not a candidate.
+        var cands = MediaTables.ForRead(store) is { } table
+            ? (await VideoJson.QueryUploadsAsync(table, null, null, [MediaRecords.DocRev], ct)).Where(r => r.Num(MediaRecords.DocRev) != null).Select(r => (Id: r.RowKey, ETag: (string?)VideoAggregate.RowEtag(r), Any: true)).ToList()
+            : (await store.ListAsync(pre, false, false, ct)).Where(b => b.Name.EndsWith("/video.json", StringComparison.Ordinal)).Select(b => (Id: b.Name[pre.Length..^"/video.json".Length], ETag: b.ETag, Any: b.Size > 0)).ToList();
+        foreach (var b in cands)
         {
-            if (!b.Name.EndsWith("/video.json", StringComparison.Ordinal)) continue;
-            var id = b.Name[pre.Length..^"/video.json".Length]; if (id.Contains('/')) continue;
+            var id = b.Id; if (id.Contains('/')) continue;
             if (b.ETag is { Length: > 0 } et0) etags[id] = et0;
             if (have.Contains(id)) continue;
-            if (b.Size > 0) metaOnly.Add(id);   // an upload with no centers.zip (the index holds only processed ones): the pre-check's short circuit, read below
+            if (b.Any) metaOnly.Add(id);   // an upload with no centers.zip (the index holds only processed ones): the pre-check's short circuit, read below
         }
         metaOnly.Sort(StringComparer.Ordinal);
         var work = processed.Select(u => (u.Id, u.SpeechLanguage, u.Dubbed, Catalog.Processed)).Concat(metaOnly.Select(i => (i, (string?)null, (bool?)null, Catalog.MetadataOnly))).ToList();

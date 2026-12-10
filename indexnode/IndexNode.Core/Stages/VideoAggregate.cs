@@ -247,6 +247,8 @@ public static partial class VideoAggregate
         public bool FromTable => preloaded != null;
         public bool Has(string id) => preloaded != null ? preloaded.ContainsKey(id) : revs.ContainsKey(id);
         public int Count => preloaded?.Count ?? revs.Count;
+        /// <summary>Every upload the view holds.</summary>
+        public IEnumerable<string> Ids => preloaded != null ? preloaded.Keys : revs.Keys;
         /// <summary>The ETag a carried record is compared by when the aggregate holds the upload (its rev), else the per-upload file's.</summary>
         public string EtagFor(string id, string? fileETag = null) => preloaded != null ? (preloaded.TryGetValue(id, out var pd) ? pd.ETag ?? "" : fileETag ?? "") : revs.TryGetValue(id, out var r) ? ETagOf(r) : fileETag ?? "";
         public Task<Dictionary<string, VideoJson.Doc>?> AllAsync(CancellationToken ct) { if (preloaded != null) return Task.FromResult<Dictionary<string, VideoJson.Doc>?>(preloaded); lock (gate) return docs ??= ReadManyAsync(store, paths, null, ct); }
@@ -260,7 +262,8 @@ public static partial class VideoAggregate
         if (MediaTables.ForRead(store) is { } table)
         {
             var rows = await VideoJson.QueryUploadsAsync(table, null, null, select ?? ViewSelect, ct);
-            return new AggView(rows.Where(MediaRecords.IsFull).ToDictionary(r => r.RowKey, r => new VideoJson.Doc(r.Timestamp, MediaRecords.DocOf(r)), StringComparer.Ordinal));
+            // 2026-12-10: a row's "etag" is its docRev (the blob rev it mirrors in full), not the row Timestamp: a carried record stays valid until the document changes
+            return new AggView(rows.Where(MediaRecords.IsFull).ToDictionary(r => r.RowKey, r => new VideoJson.Doc(RowEtag(r), MediaRecords.DocOf(r), (long)(r.Num(MediaRecords.DocRev) ?? 0)), StringComparer.Ordinal));
         }
         if (Off(store)) return null;
         try
@@ -273,6 +276,9 @@ public static partial class VideoAggregate
         }
         catch (NotSupportedException) { unsupported.AddOrUpdate(Identity(store), new object()); return null; }
     }
+
+    /// <summary>The carry-forward key of a full row: "rev:" + docRev.</summary>
+    public static string RowEtag(TableRow r) => "rev:" + (long)(r.Num(MediaRecords.DocRev) ?? 0);
 
     public static async Task<VideoJson.Doc?> ReadOneAsync(IStore store, Paths paths, string id, CancellationToken ct) => (await ReadManyAsync(store, paths, [id], ct))?.GetValueOrDefault(id);
 }

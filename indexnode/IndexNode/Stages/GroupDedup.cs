@@ -62,7 +62,11 @@ public sealed class GroupDedup(IStore store, string? cacheDir = null)
     {
         try
         {
-            var g = (await VideoJson.ReadAsync(store, paths, id, ct))?.Root["grouping"] as JsonObject; if (g == null) return (false, null);
+            JsonObject? g;
+            if (MediaTables.ForRead(store) is { } table && await table.GetAsync(MediaTables.Upload, id, [MediaRecords.Prop("grouping"), MediaRecords.InBlob], ct) is { } row && !(row.Str(MediaRecords.InBlob) ?? "").Split(',').Contains("grouping"))
+                g = (string?)row.Props[MediaRecords.Prop("grouping")] is { Length: > 0 } s ? JsonNode.Parse(s) as JsonObject : null;   // 2026-12-10: the row's s_grouping (one point read, $select), never video.json
+            else g = (await VideoJson.ReadAsync(store, paths, id, ct))?.Root["grouping"] as JsonObject;   // no table, no row, or grouping kept in the blob (inBlob)
+            if (g == null) return (false, null);
             var pr = GroupProposal.FromJson(g["proposal"] as JsonObject);
             return (true, pr is { Kind: GroupProposal.JoinKind, JoinUpload: { } ju } ? ju : null);
         }
