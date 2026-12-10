@@ -1,7 +1,8 @@
 # IndexNode fleet downloaders (0.13.160). Copy of ref12labs/webbox .github/workflows/fleet-downloaders.yml; the check server dispatches it
 # (POST /v1/fleet/downloaders, `indexnode fleet run --kind downloader --count N`). One runner = N download nodes dl-<run>-<k>, each behind its own
 # NordVPN (gluetun) container and HTTP proxy port, recipe of hexchange yt/setup-two-nodes.sh (2026-11-24).
-# Repo secrets: NORDVPN_ACCESS_TOKEN, INDEXNODE_SAS (the store SAS URL the runner download nodes use: hexad media_wus2_sas_url), INDEXNODE_MEDIA_TABLE_SAS (the media table SAS: hexad NEXIS_MEDIA_TABLE_SAS_URL; 2026-12-10, a record writer needs it), INDEXNODE_CHECK_TOKEN.
+# Repo secrets: NORDVPN_ACCESS_TOKEN, INDEXNODE_SAS (the store SAS URL the runner download nodes use: hexad media_wus2_sas_url), INDEXNODE_CHECK_TOKEN.
+# No table key on a runner (2026-12-10): the nodes write their upload records through the check server (POST /v1/records), which holds the media table SAS.
 name: fleet-downloaders
 run-name: fleet ${{ inputs.run }} (${{ inputs.nodes }} nodes, ${{ inputs.version }})
 on:
@@ -45,13 +46,12 @@ jobs:
         env:
           NORD: ${{ secrets.NORDVPN_ACCESS_TOKEN }}
           SAS: ${{ secrets.INDEXNODE_SAS }}
-          TAB: ${{ secrets.INDEXNODE_MEDIA_TABLE_SAS }}
           CHK: ${{ secrets.INDEXNODE_CHECK_TOKEN }}
         run: |
           set -euo pipefail
-          [ -n "$NORD" ] && [ -n "$SAS" ] && [ -n "$TAB" ] && [ -n "$CHK" ] || { echo "missing repo secret(s): NORDVPN_ACCESS_TOKEN, INDEXNODE_SAS, INDEXNODE_MEDIA_TABLE_SAS, INDEXNODE_CHECK_TOKEN"; exit 1; }
+          [ -n "$NORD" ] && [ -n "$SAS" ] && [ -n "$CHK" ] || { echo "missing repo secret(s): NORDVPN_ACCESS_TOKEN, INDEXNODE_SAS, INDEXNODE_CHECK_TOKEN"; exit 1; }
           umask 077; mkdir -p ~/secrets
-          printf '%s' "$SAS" > ~/secrets/sas.txt; printf '%s' "$TAB" > ~/secrets/table.txt; printf '%s' "$CHK" > ~/secrets/check.token
+          printf '%s' "$SAS" > ~/secrets/sas.txt; printf '%s' "$CHK" > ~/secrets/check.token
           printf 'user = "token:%s"\n' "$NORD" > ~/secrets/nord.curl
       - name: IndexNode release (sha256 checked)
         run: |
@@ -99,7 +99,6 @@ jobs:
             printf '#!/usr/bin/env bash\nexport PATH=$HOME/bin:$PATH\nexec $HOME/ytvenv/bin/yt-dlp --proxy http://127.0.0.1:%s "$@"\n' $port > $w; chmod +x $w
             export INDEXNODE_CONFIG_DIR=$HOME/.config/indexnode-$name; mkdir -p "$INDEXNODE_CONFIG_DIR" ~/work-$name
             indexnode config set-sas "$(cat ~/secrets/sas.txt)" >/dev/null
-          indexnode config set-media-table-sas "$(cat ~/secrets/table.txt)" >/dev/null
             indexnode config set ytdlp.command "$w" >/dev/null
             indexnode config set check.url "$CHECK_URL" >/dev/null
             indexnode config set check.token "$(cat ~/secrets/check.token)" >/dev/null

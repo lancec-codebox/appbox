@@ -490,6 +490,22 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
             catch (InvalidOperationException e) when (e.Message.StartsWith("pre-check could not run", StringComparison.Ordinal)) { Interlocked.Increment(ref failures); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: e.Message.Contains("no sample.json", StringComparison.Ordinal) ? 404 : 422); }
             catch (Exception e) { Interlocked.Increment(ref failures); Log.Info("serve: check failed: " + Redact.Sas(e.ToString())); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 500); }
         });
+        app.MapPost("/v1/records", async (HttpContext c) =>
+        {   // 2026-12-10 (owner): the record writes of nodes that hold no table key (runner sample/download nodes), written with this server's table
+            if (!TokenOk(c)) return Results.Json(new { error = "unauthorized" }, statusCode: 401);
+            if (MediaTables.For(store) is not { } table || table is IWriteOnlyMediaTable) return Results.Json(new { error = "this serve has no media table" }, statusCode: 503);
+            try
+            {
+                using var sr = new StreamReader(c.Request.Body); var body = JsonNode.Parse(await sr.ReadToEndAsync(c.RequestAborted)) as JsonObject ?? throw new ArgumentException("the body is not a JSON object");
+                var recs = body["records"] as JsonArray ?? throw new ArgumentException("records is missing");
+                var r = await RecordWrites.ApplyAsync(table, recs, c.RequestAborted);
+                return Results.Json(new { written = r.Written, skipped = r.Skipped, reads = r.Reads, writes = r.Writes });
+            }
+            catch (Exception e) when (e is ArgumentException or JsonException) { return Results.BadRequest(new { error = e.Message }); }
+            catch (OperationCanceledException) { return Results.StatusCode(499); }
+            catch (StorageBudgetExceeded e) { return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 503); }
+            catch (Exception e) { Interlocked.Increment(ref failures); Log.Info("serve: records failed: " + Redact.Sas(e.ToString())); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 500); }
+        });
         app.MapPost("/v1/search", async (HttpContext c) =>
         {
             Interlocked.Increment(ref requests);

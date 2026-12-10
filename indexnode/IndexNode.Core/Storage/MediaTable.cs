@@ -52,7 +52,7 @@ public static class MediaTables
     /// <summary>The prefix of the selftest's scratch partitions: the only partitions a delete may name (the REST client and the fake both refuse any other).</summary>
     public const string ScratchPrefix = "selftest-";
     public static void RequireScratch(string partition) { if (!partition.StartsWith(ScratchPrefix, StringComparison.Ordinal) || partition.Length <= ScratchPrefix.Length) throw new InvalidOperationException($"table delete refused: partition '{partition}' is not a {ScratchPrefix}<id> scratch partition (nothing deletes upload data)"); }
-    public static IMediaTable? ForRead(IStore store) => ReadsOn(store) ? For(store) : null;
+    public static IMediaTable? ForRead(IStore store) => ReadsOn(store) && For(store) is { } t && t is not IWriteOnlyMediaTable ? t : null;   // 2026-12-10: a node writing through the check server reads its blobs
     public static IMediaTable? For(IStore store) => Owner(store) is { } o && attached.TryGetValue(o, out var t) ? t : null;
     /// <summary>The store object the table is attached to, found from that store or from any wrapper over it.</summary>
     static IStore? Owner(IStore store)

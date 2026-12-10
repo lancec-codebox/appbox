@@ -65,7 +65,7 @@ public static class SampleFirst
             if (!ests.TryGetValue(n.Src, out var m))
             {
                 // 0.13.117: the source's members are rows of the media table (member-<source>); a process with no table falls back to the old members.json it left behind
-                if (MediaTables.For(store) is { } table) m = SourceTable.PubEstimates(await SourceTable.ReadMembersAsync(table, n.Src, ct));
+                if (MediaTables.For(store) is { } table and not IWriteOnlyMediaTable) m = SourceTable.PubEstimates(await SourceTable.ReadMembersAsync(table, n.Src, ct));
                 else
                 {
                     var doc = await SourceMembers.ReadAsync(store, paths, n.Src, ct);

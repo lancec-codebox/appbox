@@ -293,6 +293,13 @@ public static class Commands
             if (Shadow != null) { var overlay = new ShadowMediaTable(table, Shadow.Dir); MediaTables.Attach(Shadow, overlay); }   // the shadow's table: reads the real one, writes under <out-local>/table/
             else { if (a.Has("out-local")) table = new ReadOnlyMediaTable(table); MediaTables.Attach(rest, table); }          // --out-local without --shadow: local only, a table write throws
         }   // 0.13.37: per-upload facts live in the table `media`
+        else if (!a.Has("no-table") && cfg.Downloader() is { HasCheck: true } ds && !string.IsNullOrEmpty(ds.CheckToken))
+        {   // 2026-12-10 (owner): a node with no table key (the runner downloaders) writes its records through the check server (POST /v1/records), which holds the key
+            IMediaTable table = new CheckServerMediaTable(http, ds.CheckUrl!.Trim(), ds.CheckToken, cfg.NodeName ?? Environment.MachineName);
+            if (Shadow != null) MediaTables.Attach(Shadow, new ShadowMediaTable(new ReadOnlyMediaTable(table), Shadow.Dir));
+            else if (a.Has("out-local")) MediaTables.Attach(rest, new ReadOnlyMediaTable(table));
+            else MediaTables.Attach(rest, table);
+        }
         return (cfg, wrapped, new Paths(a.Get("prefix") ?? "index/"), http);
     }
 
@@ -337,7 +344,7 @@ public static class Commands
         // 2026-12-10 (owner): a node that writes upload records (video.json) without the media table left rows behind the blob (3,155 rows backfilled). It fails here, at start, not mid-write.
         if (!a.Has("shadow") && MediaTables.For(store) == null && stages.FirstOrDefault(s => RecordStages.Contains(s)) is { } recStage)
         {
-            Console.Error.WriteLine($"indexnode: stage {recStage} writes upload records, and this node has no media table: 'indexnode config set-media-table-sas <url>' or INDEXNODE_MEDIA_TABLE_SAS_URL"); return 2;
+            Console.Error.WriteLine($"indexnode: stage {recStage} writes upload records, and this node has neither a media table nor a check server to write them through: 'indexnode config set-media-table-sas <url>' (INDEXNODE_MEDIA_TABLE_SAS_URL), or check.url and check.token (INDEXNODE_CHECK_TOKEN)"); return 2;
         }
         TimeSpan? exitIdle = a.Get("exit-when-idle") is { } ew ? RefreshStage.ParseEvery(ew) : null;
         foreach (var old in new[] { "jobs", "max-heavy", "workers", "batch", "batch-hours" }) if (a.Get(old) != null) Console.Error.WriteLine($"indexnode: --{old} is ignored since 0.13.0 (one video per claim; --lanes N runs more claims at once)");
@@ -527,7 +534,7 @@ public static class Commands
     }
 
     /// <summary>0.13.117: the media table of this store, else one from the configured SAS; null when there is none.</summary>
-    static IMediaTable? SourceTableOf(NodeConfig cfg, HttpClient http, IStore store) => MediaTables.For(store) ?? (string.IsNullOrWhiteSpace(cfg.MediaTableSas) ? null : new RestMediaTable(http, cfg.MediaTableSas));
+    static IMediaTable? SourceTableOf(NodeConfig cfg, HttpClient http, IStore store) => (MediaTables.For(store) is { } t && t is not IWriteOnlyMediaTable ? t : null) ?? (string.IsNullOrWhiteSpace(cfg.MediaTableSas) ? null : new RestMediaTable(http, cfg.MediaTableSas));
 
     public static async Task<int> SourcesAsync(Args a)
     {
