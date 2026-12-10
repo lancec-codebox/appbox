@@ -137,4 +137,4 @@ jobs:
       - name: Update indexnode-latest (static URLs)
         if: steps.free.outputs.free == 'true'
         # fixed release + tag moved to this commit; binaries under version-free names, latest.json last
-        run: bash .github/scripts/indexnode-latest.sh dist "$VERSION" "$GITHUB_SHA"
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/indexnode-latest.sh" dist "$VERSION" "$GITHUB_SHA"
