@@ -21,17 +21,20 @@ public sealed class ActorsIO(IStore store, Paths paths, bool dry = false, string
     {
         if (mem.TryGetValue(name, out var m)) return new BlobContent(m.Data, m.ETag); if (gone.Contains(name)) return null;
         if (LocalBytes(name) is { } lb) return new BlobContent(lb, LocalETag(lb));
-        return await store.GetAsync(name, ct);
+        await Pace(ct); return await store.GetAsync(name, ct);
     }
+    /// <summary>0.13.175: every store read of the actors stage waits for room in the node's one-minute window (StoreMeter.PaceAsync) instead of opening the breaker: a job reads hundreds of other uploads' files.</summary>
+    static Task Pace(CancellationToken ct) => StoreMeter.Current.PaceAsync("actors reads", ct);
     /// <summary>0.13.32: a read that never comes from a cache layer (process, local-file or zip cache): a fresh GET with the blob's current ETag, for a read-modify-write that must see what another lane just wrote. The overlay of a dry or local run still wins.</summary>
     public async Task<BlobContent?> GetFreshAsync(string name, CancellationToken ct)
     {
         if (mem.ContainsKey(name) || gone.Contains(name) || LocalBytes(name) != null) return await GetAsync(name, ct);
-        var r = await store.GetIfChangedAsync(name, null, ct); return r.Exists && r.Data != null ? new BlobContent(r.Data, r.ETag) : null;
+        await Pace(ct); var r = await store.GetIfChangedAsync(name, null, ct); return r.Exists && r.Data != null ? new BlobContent(r.Data, r.ETag) : null;
     }
     /// <summary>Bytes of one blob (a vector row), from the overlay or by a ranged read that must still match the ETag (Mismatch: the file moved).</summary>
     public async Task<RangeRead> GetRangeAsync(string name, long off, int len, string? etag, CancellationToken ct)
-        => mem.TryGetValue(name, out var m) ? new RangeRead(m.Data.AsSpan((int)off, len).ToArray(), false) : LocalBytes(name) is { } lb ? new RangeRead(lb.AsSpan((int)off, len).ToArray(), false) : await store.GetRangeAsync(name, off, len, etag, ct);
+        => mem.TryGetValue(name, out var m) ? new RangeRead(m.Data.AsSpan((int)off, len).ToArray(), false) : LocalBytes(name) is { } lb ? new RangeRead(lb.AsSpan((int)off, len).ToArray(), false) : await PacedRange(name, off, len, etag, ct);
+    async Task<RangeRead> PacedRange(string name, long off, int len, string? etag, CancellationToken ct) { await Pace(ct); return await store.GetRangeAsync(name, off, len, etag, ct); }
     public async Task<List<(string Name, string ETag, bool Manual)>> ListAsync(string prefix, CancellationToken ct)
     {
         var res = (await store.ListAsync(prefix, true, false, ct)).Where(e => !gone.Contains(e.Name)).ToDictionary(e => e.Name, e => (e.Name, e.ETag ?? "", e.Tags.GetValueOrDefault("manual") == "1"), StringComparer.Ordinal);

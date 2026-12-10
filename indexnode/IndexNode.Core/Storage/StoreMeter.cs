@@ -212,6 +212,27 @@ public sealed class StoreMeter
         }
     }
 
+    /// <summary>0.13.175: waits (instead of failing) until the one-minute window has room for one more op below the warn level (75% of max-per-min), so a step that reads many files (the actors stage's predecessor and index reads) is paced under the node's limit and leaves room for the other lanes. Logs one line per wait. Returns at once when the window has room, when the step's own budget keeps it out of the window, or when the breaker is open (the call then fails as before).</summary>
+    public async Task PaceAsync(string why, CancellationToken ct)
+    {
+        bool logged = false; var t0 = now();
+        while (true)
+        {
+            TimeSpan wait;
+            lock (gate)
+            {
+                var sec = Minute(); Roll(sec);
+                if (trippedAt != null || window.Count == 0) return;
+                if (step.Value is { } sc && sc.Max >= Limits.MaxPerMinPerLane) return;
+                var room = Math.Max(1, Limits.WarnPerMin - 1);
+                if (winOps < room) return;
+                var oldest = window.Peek().Tick; wait = TimeSpan.FromSeconds(Math.Max(1, oldest + 61 - sec));
+                if (!logged) { logged = true; _ = t0; Log.Info($"storage: {why}: {winOps} ops in the last minute (pace at {room}, max-per-min {Limits.MaxPerMin}); waiting {wait.TotalSeconds:0} s for the window"); }
+            }
+            await Task.Delay(wait < TimeSpan.FromSeconds(1) ? wait : TimeSpan.FromSeconds(1), ct);   // re-check each second: the window rolls op by op
+        }
+    }
+
     static readonly AsyncLocal<int> expectAbsent = new();
     /// <summary>0.13.174: inside this scope a 404 is an expected absence (a probe for a file that may well not exist, e.g. a predecessor's actor units file): it is listed as "op?404" and never counts toward the failure breaker.</summary>
     public static IDisposable ExpectAbsent() { expectAbsent.Value++; return new Scope(); }
