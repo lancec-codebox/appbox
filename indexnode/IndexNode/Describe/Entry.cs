@@ -17,6 +17,10 @@ public static class Entry
     public const int V = 1;
     public const string AnswerFile = "answer.json";
     /// <summary>The <c>upload</c> row properties an entry writes (docs/media-table.md names each).</summary>
+    /// <summary>0.13.174: the entry format: 4 = v3 plus the pictures (entry/cover.jpg, entry/portraits/&lt;face&gt;.jpg; entryCover, entryCoverCast, entryCoverWhy).</summary>
+    public const int EntryVersion = 4;
+    /// <summary>0.13.174: what a writer reads first (one point get) to skip an upload whose entry is already this version from this source.</summary>
+    public static readonly string[] VersionFields = ["entryVersion", "entrySource"];
     public static readonly string[] UploadFields = ["entryTitle", "entryTitleZh", "entryName", "entryNameZh", "entryDescription", "entryPlotOutline", "entryPlotBlob", "entryCast", "entryCuesBlob", "entryClaimsBlob", "entrySource", "entryAt", "entryVersion"];
     /// <summary>A table string property holds at most 32,767 characters; a plot outline over this goes to a blob (entry/plot.en.txt) instead.</summary>
     public const int TableTextMax = 32000;
@@ -478,7 +482,7 @@ public static class Entry
         row["entryTags"] = tags.ToJsonString(o); row["entryTagsOther"] = other.ToJsonString(o); row["entryPeriod"] = period?.ToJsonString(o) ?? ""; row["entryWakesAs"] = wakes?.ToJsonString(o) ?? "";
         row["entryFaces"] = entryFaces.ToJsonString(o); row["entryVerdict"] = verdict.ToJsonString(o);
         row["entryCritic"] = new JsonObject { ["decision"] = (string?)critic?["decision"] ?? "off", ["high"] = critic?["high"]?.DeepClone(), ["medium"] = critic?["medium"]?.DeepClone() }.ToJsonString(o);
-        row["entryVersion"] = 3; row["entrySource"] = (string?)row["entrySource"] + ", review, tags, critic";
+        row["entryVersion"] = EntryVersion; row["entrySource"] = (string?)row["entrySource"] + ", review, tags, critic";
         p2.Notes.Add($"v3: {tags.Count} tag(s) ({tags.Count(t => (string?)t!["level"] == "central")} central), {other.Count} other, period {(string?)period?["period"] ?? "none"}, wakes as {(wakes == null ? "none" : string.Join(" + ", ((JsonArray)wakes["roles"]!).Select(x => (string?)x)))}, {entryFaces.Count} named face(s); {((JsonArray?)review["corrections"] ?? []).Count} review correction(s) applied");
         // 0.13.174: the faces call's pick wins (cast/cand_hs_<face>_<k>.jpg, referenced in place); else the cast step's cast/portrait_<face>.jpg as before
         var picked = faces.OfType<JsonObject>().Where(f => f["face"] is JsonValue && PortraitOf(f) is JsonObject).ToDictionary(f => (int)f["face"]!, f => (string)PortraitOf(f)!["headShot"]!);
@@ -520,7 +524,7 @@ public static class Entry
     public static async Task<int> WriteAsync(IStore store, Paths paths, IMediaTable table, Plan p, CancellationToken ct)
     {
         int n = 0;
-        foreach (var (name, bytes) in p.Blobs) { await store.PutAsync(paths.Video(p.Upload, name), bytes, null, null, false, ct, name.EndsWith(".json") ? "application/json" : "text/plain; charset=utf-8"); n++; }
+        foreach (var (name, bytes) in p.Blobs) { await store.PutAsync(paths.Video(p.Upload, name), bytes, null, null, false, ct, name.EndsWith(".json") ? "application/json" : name.EndsWith(".jpg") ? "image/jpeg" : "text/plain; charset=utf-8"); n++; }
         await table.MergeAsync("upload", p.Upload, p.Row, ct); n++;
         return n;
     }

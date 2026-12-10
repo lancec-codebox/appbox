@@ -32,7 +32,7 @@ public class EntryV3Tests
         Assert.Empty(bad); Assert.NotNull(p);
         var row = p!.Upload.Row;
         Assert.Equal("Reborn on My Wedding Day", (string)row["entryTitle"]!);
-        Assert.Equal(3, (int)row["entryVersion"]!);
+        Assert.Equal(Entry.EntryVersion, (int)row["entryVersion"]!);   // 0.13.174: 4, the pictures
         var tags = JsonNode.Parse((string)row["entryTags"]!)!.AsArray();
         Assert.Single(tags);   // "romance" has a why of one word: dropped
         Assert.Equal(("rebirth", "central"), ((string)tags[0]!["tag"]!, (string)tags[0]!["level"]!));

@@ -244,6 +244,7 @@ public static class Program
                 "thumbs-bench" => await ThumbsBench.RunAsync(a),
                 "dino-bench" => await DinoBench.RunAsync(a),
                 "describe" => await SiteCommands.DescribeAsync(a),
+                "export" when a.Positional.FirstOrDefault() == "entries" => await ExportEntriesCommand.RunAsync(a),   // 0.13.174: read-only, for the Cloudflare site
                 "process" => await SiteCommands.ProcessAsync(a),
                 "medusa-setup" => SiteCommands.MedusaSetup(a),
                 _ => Fail($"unknown command '{cmd}'"),
@@ -365,6 +366,8 @@ public static class Commands
             try { drules = await DescribeStage.LoadRulesAsync(drc, store, paths, default); }
             catch (Exception e) when (e is InvalidOperationException or InvalidDataException or System.Text.Json.JsonException or IOException) { Console.Error.WriteLine("indexnode: describe stage: " + e.Message); return 2; }
             var dstage = new DescribeStage(http, drc, drules, Path.Combine(a.Get("work") ?? Path.GetTempPath(), "indexnode-describe"));
+            try { var (dp, _) = await Models.EnsureBuffaloSAsync(http, default); dstage.Detector = new Scrfd(dp, 2); }   // 0.13.174: the cover crop's face detector (none: the stored box)
+            catch (Exception e) when (e is not OperationCanceledException) { Log.Info("describe stage: no face detector for covers (" + e.Message + "): the candidates' stored boxes are used"); }
             handlers["describe"] = dstage; DescribeStage.Current = dstage;
             StepVersions.SetCode("describe", StepVersions.DescribeWindowed);
             Log.Info($"describe stage: windowed flow; {drc.Describe()}; rules {drules.Hash} ({(drc.RulesFile != null ? "local file" : "store")})");

@@ -22,7 +22,8 @@ public static class WindowedEntry
     public static (bool FixedUp, string? Why) FixupState(string dir)
     {
         var res = Load(Path.Combine(dir, "result.json"));
-        if (res?["fixedUp"] is JsonValue fv && fv.TryGetValue<bool>(out var b)) return b ? (true, null) : (false, (string?)res["fixup"] ?? "not fixed up");
+        // 0.13.174: a faces re-pick (describe run --to faces) rewrites result.json with state "faces": it says nothing of the fix-up, so the fixed files decide
+        if ((string?)res?["state"] != "faces" && res?["fixedUp"] is JsonValue fv && fv.TryGetValue<bool>(out var b)) return b ? (true, null) : (false, (string?)res["fixup"] ?? "not fixed up");
         return File.Exists(Path.Combine(dir, "claims.fixed.json")) ? (true, null) : (false, "no claims.fixed.json");
     }
 
