@@ -194,14 +194,25 @@ public static class PreCheckSearch
     /// 0.13.1: the uploads whose centers.zip is newer than the index, searched by brute force (every center's members, exact cosine): their upload index is <c>idx.Uploads.Count + position in <paramref name="fresh"/></c>.
     /// Merges into <paramref name="best"/> (the indexed result per frame) and returns the fresh uploads that could be read (a missing or unreadable one is skipped, not fatal: the index is a cache of these).
     /// </summary>
-    public static async Task<List<SearchUpload>> MergeFreshAsync(IStore raw, Paths paths, SearchData idx, IReadOnlyList<string> fresh, IReadOnlyList<float[]> queries, FrameBest?[] best, int threads, CancellationToken ct)
+    /// <summary>0.13.176: what one fresh upload contributes to a search (its row and decoded member vectors), kept for the whole group step so the step's later search calls (one per chunk of frames) read nothing again. Null: unreadable (skipped).</summary>
+    public sealed record FreshUpload(SearchUpload Up, List<(float[] V, float[] Times)> Vecs);
+    public sealed class FreshMemo { public readonly Dictionary<string, FreshUpload?> Uploads = new(StringComparer.Ordinal); public HashSet<string>? Retained; public readonly System.Runtime.CompilerServices.StrongBox<bool> Logged = new(); public VideoAggregate.AggView? View; public bool ViewOpened; }
+
+    public static async Task<List<SearchUpload>> MergeFreshAsync(IStore raw, Paths paths, SearchData idx, IReadOnlyList<string> fresh, IReadOnlyList<float[]> queries, FrameBest?[] best, int threads, CancellationToken ct, FreshMemo? memo = null)
     {
         var used = new List<SearchUpload>(); int n = queries.Count; var q = new float[n][];
         for (int i = 0; i < n; i++) { q[i] = (float[])queries[i].Clone(); Vec.Normalize(q[i]); }
         // 0.13.18: ONE LIST of the retained folder says which dramas have a retained file (0.13.15 GET the retained name of every fresh drama first: a 404 for nearly all of them, on every group step)
-        var haveRetained = (await raw.ListAsync(paths.RetainedDir, false, false, ct)).Select(b => b.Name).ToHashSet(StringComparer.Ordinal);
+        var haveRetained = memo?.Retained ?? (await raw.ListAsync(paths.RetainedDir, false, false, ct)).Select(b => b.Name).ToHashSet(StringComparer.Ordinal);
+        if (memo != null) memo.Retained = haveRetained;
         foreach (var id in fresh)
         {
+            if (memo != null && memo.Uploads.TryGetValue(id, out var fu))
+            {   // 0.13.176: read by an earlier chunk of this step: no store call (was a frames open + block reads + video.json get, then get!304, per chunk)
+                if (fu == null) continue;
+                int up0 = idx.Uploads.Count + used.Count; used.Add(fu.Up); Score(up0, fu.Vecs); continue;
+            }
+            if (memo != null) await StoreMeter.Current.PaceAsync("group fresh reads", ct, memo.Logged);   // 0.13.176: many fresh uploads: wait for room in the minute window rather than open the breaker
             CentersBlob? z; List<(int Center, CentersFile.Members Members)> blocks;
             try
             {
@@ -209,10 +220,17 @@ public static class PreCheckSearch
                 var h = await z.ReadHeaderAsync(ct);
                 blocks = await z.ReadBlocksAsync(Enumerable.Range(0, h.K).ToList(), CenterSearch.MergeGap, CenterSearch.MaxMerged, ct);
             }
-            catch (Exception e) when (e is not OperationCanceledException) { Log.Info($"pre-check: fresh centers of {id} not searched ({e.Message})"); continue; }
-            var (sl, db) = await SearchIndexBuild.ReadSpeechAsync(raw, paths, id, ct);
-            int up = idx.Uploads.Count + used.Count; used.Add(new SearchUpload(id, "", z.ETag ?? "", z.ZipSize, 0, z.DataLength, 0, blocks.Count, 0, sl, db, null, z.Blob, 0));
+            catch (Exception e) when (e is not OperationCanceledException) { Log.Info($"pre-check: fresh centers of {id} not searched ({e.Message})"); if (memo != null) memo.Uploads[id] = null; continue; }
+            if (memo != null && !memo.ViewOpened) { memo.ViewOpened = true; try { memo.View = await VideoAggregate.OpenViewAsync(raw, paths, ct); } catch (Exception e) when (e is not OperationCanceledException) { } }   // 0.13.176: one aggregate for every fresh upload's language (was one video.json GET each)
+            var (sl, db) = await SearchIndexBuild.ReadSpeechAsync(raw, paths, id, ct, memo?.View);
+            int up = idx.Uploads.Count + used.Count; var row = new SearchUpload(id, "", z.ETag ?? "", z.ZipSize, 0, z.DataLength, 0, blocks.Count, 0, sl, db, null, z.Blob, 0); used.Add(row);
             var vecs = blocks.Select(b => { var v = new float[b.Members.Count * CentersFile.Dim]; Vec.FromHalf(b.Members.Vectors, v); return (v, b.Members.Times); }).ToList();
+            if (memo != null) memo.Uploads[id] = new FreshUpload(row, vecs);
+            Score(up, vecs);
+        }
+        return used;
+
+        void Score(int up, List<(float[] v, float[] Times)> vecs) =>
             Parallel.For(0, n, new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, threads), CancellationToken = ct }, i =>
             {
                 FrameBest? b = best[i];
@@ -224,8 +242,6 @@ public static class PreCheckSearch
                     }
                 best[i] = b;
             });
-        }
-        return used;
     }
 
     /// <summary>Shares per upload: the fraction of all frames whose best match is in the upload with cosine &gt;= tau. Best first. <paramref name="extra"/>: the fresh uploads of <see cref="MergeFreshAsync"/> (indices after the index's own).</summary>

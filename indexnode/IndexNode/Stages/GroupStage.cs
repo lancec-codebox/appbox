@@ -79,7 +79,7 @@ public sealed class GroupStage(IStore store, PreCheckSettings? settings = null) 
         ctx.Report("group", $"{own.Count} frames");
         idx ??= new SearchData { Version = head?.Version ?? 0, Mean = head?.Mean ?? new float[CentersFile.Dim], Bits = [], RefUpload = [], RefCenter = [], Uploads = [] };
         var best = new FrameBest?[own.Count]; int threads = Math.Max(1, ctx.ThreadShare());
-        var freshUps = new List<string>(); bool freshDone = false;
+        var freshUps = new List<string>(); bool freshDone = false; var freshMemo = new PreCheckSearch.FreshMemo();   // 0.13.176: each fresh upload is read once per step, not once per search chunk
         var cache = new BlockCache(s.GroupCacheMb * 1024L * 1024L);   // decoded member blocks, shared by every search call of this step (a block is read and decoded once, not once per chunk)
 
         async Task SearchAsync(IReadOnlyList<int> ixs, int chunk)
@@ -95,7 +95,7 @@ public sealed class GroupStage(IStore store, PreCheckSettings? settings = null) 
                 else b = new FrameBest?[part.Count];
                 if (fresh.Count > 0)
                 {
-                    var t1 = Stopwatch.StartNew(); var used = await PreCheckSearch.MergeFreshAsync(store, paths, idx, fresh, part, b, threads, ct); tFresh += t1.Elapsed.TotalMilliseconds;
+                    var t1 = Stopwatch.StartNew(); var used = await PreCheckSearch.MergeFreshAsync(store, paths, idx, fresh, part, b, threads, ct, freshMemo); tFresh += t1.Elapsed.TotalMilliseconds;
                     if (!freshDone) { freshUps.AddRange(used.Select(u => u.Id)); freshDone = true; }
                 }
                 for (int k = 0; k < sel.Count; k++) best[sel[k]] = b[k];

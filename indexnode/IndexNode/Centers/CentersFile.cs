@@ -216,7 +216,7 @@ public sealed class FramesReader : CentersBlob
     public static async Task<FramesReader?> OpenAsync(IStore store, string blob, CancellationToken ct, bool fresh = false, bool whole = true)
     {
         var list = FramesListing.For(store); BlobProps? h = null;
-        if (!fresh) { try { var pf = blob[..(blob.LastIndexOf('/') + 1)]; await list.EnsureAsync(store, new Paths(pf[..^"search/frames/".Length]), ct); } catch (Exception e) when (e is StorageException or NotSupportedException) { } h = list.Get(blob); }
+        if (!fresh && blob.Contains("/search/frames/", StringComparison.Ordinal)) { try { var pf = blob[..(blob.LastIndexOf('/') + 1)]; await list.EnsureAsync(store, new Paths(pf[..^"search/frames/".Length]), ct); } catch (Exception e) when (e is StorageException or NotSupportedException) { } h = list.Get(blob); }
         if (h == null) { h = await store.HeadAsync(blob, ct); if (h != null) list.Set(blob, h); }
         if (h == null || h.Size < CentersFile.HeaderSize) return null;
         return await LocalAsync(new FramesReader { Store = store, Blob = blob, ETag = h.ETag, Sha = h.Metadata.GetValueOrDefault("idx_sha256"), ZipSize = h.Size, DataStart = 0, DataLength = h.Size }, ct, whole);
