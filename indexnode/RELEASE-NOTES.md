@@ -1,3 +1,5 @@
+## 0.13.188
+- Clip search cache: a T4's clip step copies a codes segment's cache only when it seals the segment, not after every commit; the check server reads the cache prefix plus the raw tail of the open segment. This removes the ScanStaleException (HTTP 500) a clip text search hit while T4s appended to an open segment.
 ## 0.13.187
 - Clip step: it downloads frames.zip whole (`StageZipStore.WholeZips`), as sscd does, instead of 37 to 45 ranged frame reads per job (2 reads now). Nodes behave the same otherwise.
 ## 0.13.176
