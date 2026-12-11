@@ -33,6 +33,13 @@ public static class ClipCommand
                 Console.WriteLine($"text tower: {m} ({new FileInfo(m).Length / 1048576.0:0} MB), tokenizer {t}");
                 return 0;
             }
+            case "clear-sample":
+            {   // deletes everything under the layout's prefix, only below index-test/ (a sample is rewritten from scratch)
+                if (!layout.Prefix.StartsWith("index-test/", StringComparison.Ordinal)) throw new ArgumentException("clear-sample works only under index-test/");
+                var all = await store.ListAsync(layout.Prefix, false, false, default); foreach (var e in all) await store.DeleteAsync(e.Name, default);
+                Console.WriteLine($"deleted {all.Count} blobs under {layout.Prefix}");
+                return 0;
+            }
             case "dry-run":
             case "write-sample":
             {
