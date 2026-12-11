@@ -1,3 +1,5 @@
+## 0.13.189
+- Clip step: a clip-only claim lists the folder raw, reads the grouping record from the media table row (video.json only as fallback) and does not read back its outputs: about 9-11 store ops per step instead of 42 reads.
 ## 0.13.188
 - Clip search cache: a T4's clip step copies a codes segment's cache only when it seals the segment, not after every commit; the check server reads the cache prefix plus the raw tail of the open segment. This removes the ScanStaleException (HTTP 500) a clip text search hit while T4s appended to an open segment.
 ## 0.13.187
