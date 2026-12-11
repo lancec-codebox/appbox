@@ -219,10 +219,10 @@ public sealed class ClipWriteStats
 {
     public int BlockPuts, ListGets, ListPuts, StateGets, StatePuts, Conflicts, Reputs, Noops;
     /// <summary>Cache copies the writer made (a seal's, an open segment's refresh), the ones that failed (the source moved, or an error: the reader's fallback copies later), and the block lists read for them.</summary>
-    public int SealCopies, OpenCopies, Copy412, CopyFails, CopyListGets;
+    public int SealCopies, Copy412, CopyFails, CopyListGets;
     public long BytesPut, BytesCopied, CopyMs;
-    public int Ops => BlockPuts + ListGets + ListPuts + StateGets + StatePuts + SealCopies + OpenCopies + Copy412 + CopyFails + CopyListGets + (SealCopies + OpenCopies);   // a copy is one Put Blob From URL and one cache index put
-    public override string ToString() => $"{BlockPuts} Put Block, {ListGets} Get Block List, {ListPuts} Put Block List, {StateGets} state read, {StatePuts} state write ({Conflicts} conflicts, {Reputs} re-puts, {Noops} unchanged), {BytesPut / 1048576.0:0.00} MB" + (SealCopies + OpenCopies + Copy412 + CopyFails > 0 ? $"; cache copies: {SealCopies} at a seal, {OpenCopies} of the open segment, {Copy412} moved (412), {CopyFails} failed ({BytesCopied / 1048576.0:0} MB, {CopyMs} ms)" : "");
+    public int Ops => BlockPuts + ListGets + ListPuts + StateGets + StatePuts + SealCopies + Copy412 + CopyFails + CopyListGets + (SealCopies);   // a copy is one Put Blob From URL and one cache index put
+    public override string ToString() => $"{BlockPuts} Put Block, {ListGets} Get Block List, {ListPuts} Put Block List, {StateGets} state read, {StatePuts} state write ({Conflicts} conflicts, {Reputs} re-puts, {Noops} unchanged), {BytesPut / 1048576.0:0.00} MB" + (SealCopies + Copy412 + CopyFails > 0 ? $"; cache copies: {SealCopies} at a seal, {Copy412} moved (412), {CopyFails} failed ({BytesCopied / 1048576.0:0} MB, {CopyMs} ms)" : "");
 }
 
 /// <summary>
@@ -235,17 +235,14 @@ public sealed class ClipSegmentWriter(IStore store, ClipSegmentLayout layout)
     public int MaxTries { get; init; } = 12;
     public readonly ClipWriteStats Stats = new();
     /// <summary>
-    /// Owner 2026-12-11: the writer makes the codes cache copies too, INLINE (Put Blob From URL is synchronous; owner 8:30 AM PT): right after a job's own successful Put Block List of a codes segment it copies the segment into its cache (source-if-match on the ETag it reads back
-    /// right after its commit, srcetag + copiedat metadata, then the cache index file) and waits for it, outside any lock. A sealing job copies the full sealed segment the same way. Two jobs of a node write the same segment: when the other commits during a copy, the copy fails 412
-    /// (logged as info, never retried) or completes with the older srcetag; the other job's own inline copy follows. <see cref="OpenRefresh"/> is zero (a copy after every write); above zero a job copies only when the cache is older than that. The reader's copy stays as the fallback.
+    /// Owner 2026-12-11 (final): the writer makes the codes cache copy ONLY at a seal: the job that opens the next number copies the full sealed segment inline (Put Blob From URL, source-if-match on the ETag it just read, srcetag + copiedat metadata) and writes the cache index file.
+    /// A 412 is logged and left (the check server's on-demand copy covers it). Commits that do not seal make no copy; the check server makes an open segment's cache at most every 10 minutes.
     /// </summary>
     public bool CacheCopies { get; init; } = true;
-    public TimeSpan OpenRefresh { get; init; } = TimeSpan.Zero;
     public Func<DateTime> Clock { get; init; } = () => DateTime.UtcNow;
-    static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IStore, System.Collections.Concurrent.ConcurrentDictionary<string, DateTime>> lastCopies = new();   // per store: when each segment's cache was last copied here
 
     /// <summary>One cache copy of this node's codes segment: its block list read first (the ETag and offsets the copy is conditional on), unless one is at hand. Never throws and never retries: a 412 is info, any other failure is counted and left to the reader.</summary>
-    async Task<bool> CopyCacheAsync(string blob, BlockList? known, bool seal, CancellationToken ct)
+    async Task<bool> CopyCacheAsync(string blob, BlockList? known, CancellationToken ct)
     {
         try
         {
@@ -253,23 +250,13 @@ public sealed class ClipSegmentWriter(IStore store, ClipSegmentLayout layout)
             if (bl?.ETag == null || bl.Committed.Count == 0) return false;
             var info = SegInfo.From(blob, bl); var sw = System.Diagnostics.Stopwatch.StartNew();
             var r = await ClipSegmentIndex.CopyNowAsync(store, info, ClipSegmentIndex.CacheBlob(blob), ClipSegmentIndex.CacheIndexBlob(blob), Clock(), cacheStats, ct);
-            if (r.Outcome == CopyOutcome.SourceChanged) { Stats.Copy412++; Log.Info($"clip segments: {blob} moved during its cache copy (another job's commit); that job's copy follows"); return false; }
+            if (r.Outcome == CopyOutcome.SourceChanged) { Stats.Copy412++; Log.Info($"clip segments: {blob} moved during its cache copy (another job's commit); left to the check server's copy"); return false; }
             if (r.Outcome != CopyOutcome.Ok) { Stats.CopyFails++; return false; }
-            if (seal) Stats.SealCopies++; else Stats.OpenCopies++; Stats.BytesCopied += info.Length; Stats.CopyMs += sw.ElapsedMilliseconds; return true;
+            Stats.SealCopies++; Stats.BytesCopied += info.Length; Stats.CopyMs += sw.ElapsedMilliseconds; return true;
         }
         catch (Exception e) when (e is not OperationCanceledException) { Stats.CopyFails++; Log.Info($"clip segments: cache copy of {blob} failed: {e.Message}; the reader will make it"); return false; }
     }
     readonly CacheStats cacheStats = new();
-
-    /// <summary>This job just committed to the open codes segment: copy its cache now (with <see cref="OpenRefresh"/> above zero only if the cache is older than that).</summary>
-    async Task AfterOpenCommitAsync(string blob, CancellationToken ct)
-    {
-        if (!CacheCopies) return;
-        var last = lastCopies.GetOrCreateValue(store);
-        if (OpenRefresh > TimeSpan.Zero && last.TryGetValue(blob, out var at) && Clock() - at < OpenRefresh) return;
-        last[blob] = Clock();
-        await CopyCacheAsync(blob, null, false, ct);
-    }
 
     /// <summary>The block id of a drama's record: its upload id and the record version (seconds since 1970 when written).</summary>
     public static string BlockIdFor(string upload, long version) => VideoAggregate.BlockId(upload, version);
@@ -294,7 +281,7 @@ public sealed class ClipSegmentWriter(IStore store, ClipSegmentLayout layout)
         // a sealed codes segment gets its cache copy now, conditional on the ETag just read (this node is its only writer): a reader never has to copy it
         if (seals && commit && kind == ClipKind.Codes && CacheCopies)
         {
-            await CopyCacheAsync(sealedBlob, bl, true, ct);
+            await CopyCacheAsync(sealedBlob, bl, ct);
         }
         return n;
     }
@@ -312,7 +299,6 @@ public sealed class ClipSegmentWriter(IStore store, ClipSegmentLayout layout)
         ClipRecord.SetLink(codesRecord, ClipSegmentLayout.NumberOf(vb) ?? 0);
         await UpsertAsync(vb, upload, id, vectorsRecord, ct);
         await UpsertAsync(cb, upload, id, codesRecord, ct);
-        if (ClipSegmentLayout.NodeOf(cb) == layout.Node && ClipSegmentLayout.NumberOf(cb) == open[(int)ClipKind.Codes]) await AfterOpenCommitAsync(cb, ct);
         return new ClipMarker(Clip.ModelId, ClipCodes.Scheme, Clip.Dim, ClipRecord.Parse(vectorsRecord).Frames, cb, vb, id, version, Clip.Preprocessing);
     }
 

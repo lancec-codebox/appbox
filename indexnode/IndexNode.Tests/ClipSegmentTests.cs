@@ -620,13 +620,14 @@ public class ClipSegmentTests
         Assert.DoesNotContain((await s.ListAsync(la.Dir(ClipKind.Codes), false, false, default)).Select(e => e.Name), n => ClipSegmentLayout.NodeOf(n.Replace(".cache.idx.json", "").Replace(".cache.bin", "")) == "t4-b");
     }
 
-    // ---- the writer makes the cache copies too (seal, open segment every N minutes), the reader uses a stale cache as a prefix
+    // ---- the writer makes the cache copy at a seal only; the reader uses a stale cache as a prefix
 
     static DateTime T0 => new(2026, 12, 11, 16, 0, 0, DateTimeKind.Utc);
     static async Task<string[]> CodesSegs(FakeStore s, ClipSegmentLayout l) => (await s.ListAsync(l.Dir(ClipKind.Codes), false, false, default)).Select(e => e.Name).Where(n => n.EndsWith(".bin") && !n.EndsWith(".cache.bin")).Order(StringComparer.Ordinal).ToArray();
+    static async Task<(SegInfo[] Segs, long Prefix)> Read(ClipSegmentIndex ix) { var r = await ix.AllAsync(ClipKind.Codes, true, default); await ix.CopiesDoneAsync(); return (r.Segs, 0); }
 
     [Fact]
-    public async Task A_sealed_codes_segment_gets_its_cache_copy_from_the_writer_right_away_and_the_reader_never_copies_it()
+    public async Task A_sealed_codes_segment_gets_its_cache_copy_from_the_sealing_job_and_the_reader_never_copies_it()
     {
         var clock = new[] { T0 }; var s = new FakeStore(); var l = Small(vecCap: 150_000, codesCap: 20_000, node: "t4-1"); var w = new ClipSegmentWriter(s, l) { Clock = () => clock[0] };
         for (int i = 0; i < 14; i++) await Put(w, l, Make(Id(i), 60, 700 + i), 10 + i);
@@ -637,39 +638,67 @@ public class ClipSegmentTests
             var c = (await s.HeadAsync(ClipSegmentIndex.CacheBlob(seg), default))!; var src = (await s.HeadAsync(seg, default))!;
             Assert.Equal(src.ETag, c.Metadata["srcetag"]); Assert.True(c.Metadata.ContainsKey("copiedat")); Assert.NotNull(await s.GetAsync(ClipSegmentIndex.CacheIndexBlob(seg), default));
         }
-       
-        var ix = new ClipSegmentIndex(s, l) { Clock = () => clock[0] }; var got = (await ix.AllAsync(ClipKind.Codes, true, default)).Segs; await ix.CopiesDoneAsync();
-        Assert.All(got.Where(x => sealedSegs.Contains(x.Blob)), x => Assert.Equal(ClipSegmentIndex.CacheBlob(x.Blob), x.ReadBlob));   // sealed: the cache is read, no reader copy
-        Assert.True(ix.Stats.Copies <= 1);   // at most the open segment's (young: left to the writer, so likely 0)
-        Assert.Equal(0, ix.Stats.Copies);
+        Assert.False(await Exists(s, ClipSegmentIndex.CacheBlob(segs[^1])));                         // the open segment: no copy from the writer
+        var ix = new ClipSegmentIndex(s, l) { Clock = () => clock[0] }; var got = (await Read(ix)).Segs;
+        Assert.All(got.Where(x => sealedSegs.Contains(x.Blob)), x => Assert.Equal(ClipSegmentIndex.CacheBlob(x.Blob), x.ReadBlob));   // sealed: the cache is read
+        Assert.Equal(1, ix.Stats.Copies);                                                            // only the open segment, on demand
+    }
+
+    static async Task<bool> Exists(FakeStore s, string blob) => await s.HeadAsync(blob, default) != null;
+
+    [Fact]
+    public async Task Commits_that_do_not_seal_make_no_copy()
+    {
+        var s = new FakeStore(); var l = Small(node: "t4-1"); var w = new ClipSegmentWriter(s, l);
+        for (int i = 1; i <= 6; i++) await Put(w, l, Make(Id(i), 20, i), i);
+        Assert.Equal(1, (await CodesSegs(s, l)).Length); Assert.Equal(0, w.Stats.SealCopies); Assert.Equal(0, s.Copies); Assert.Equal(0, w.Stats.Copy412);
     }
 
     [Fact]
-    public async Task The_open_segment_s_cache_is_copied_inline_after_every_write_or_with_a_throttle_only_when_older_than_N()
+    public async Task A_seal_copy_that_meets_a_moved_segment_fails_412_is_logged_and_left_to_the_reader()
     {
-        var clock = new[] { T0 }; var s = new FakeStore(); var l = Small(node: "t4-1"); var w = new ClipSegmentWriter(s, l) { Clock = () => clock[0] };   // N = 0: every write
-        for (int i = 1; i <= 4; i++) await Put(w, l, Make(Id(i), 20, i), i);
-        Assert.Equal(4, w.Stats.OpenCopies); Assert.Equal(0, w.Stats.Copy412);
-        var open = (await CodesSegs(s, l)).Last(); Assert.Equal((await s.HeadAsync(open, default))!.ETag, (await s.HeadAsync(ClipSegmentIndex.CacheBlob(open), default))!.Metadata["srcetag"]);   // current when the job is done
+        var s = new FakeStore(); var l = Small(vecCap: 150_000, codesCap: 20_000, node: "t4-1"); var w = new ClipSegmentWriter(s, l); var other = new ClipSegmentWriter(s, l) { CacheCopies = false };
+        s.BeforeCopy = _ => { s.BeforeCopy = null; Put(other, l, Make(Id(900), 5, 900), 90).GetAwaiter().GetResult(); };   // another job commits while the seal's copy is at its source check
+        for (int i = 0; i < 6; i++) await Put(w, l, Make(Id(i), 60, 700 + i), 10 + i);
+        Assert.Equal(1, w.Stats.Copy412); Assert.Equal(0, w.Stats.CopyFails);
+    }
 
-        var s2 = new FakeStore(); var l2 = Small(node: "t4-1"); var w2 = new ClipSegmentWriter(s2, l2) { Clock = () => clock[0], OpenRefresh = TimeSpan.FromMinutes(10) };
-        await Put(w2, l2, Make(Id(1), 20, 1), 1); Assert.Equal(1, w2.Stats.OpenCopies);
-        for (int i = 2; i <= 6; i++) { clock[0] += TimeSpan.FromSeconds(30); await Put(w2, l2, Make(Id(i), 20, i), i); }
-        Assert.Equal(1, w2.Stats.OpenCopies);                                                       // inside 10 minutes: none
-        clock[0] += TimeSpan.FromMinutes(11); await Put(w2, l2, Make(Id(7), 20, 7), 7); Assert.Equal(2, w2.Stats.OpenCopies);
+    // a node's open segment cached by the reader, then written to: the cache is a stale prefix
+    static async Task<(FakeStore S, ClipSegmentLayout L, ClipSegmentWriter W, ClipSegmentIndex Ix, string Open)> Stale(int before, int after, Func<ClipSegmentWriter, ClipSegmentLayout, Task>? mid = null)
+    {
+        var clock = new[] { T0 }; var s = new FakeStore(); var l = Small(node: "t4-1"); var w = new ClipSegmentWriter(s, l) { Clock = () => clock[0] };
+        for (int i = 1; i <= before; i++) await Put(w, l, Make(Id(i), 25, i), i);
+        var ix = new ClipSegmentIndex(s, l) { Clock = () => clock[0] }; await Read(ix);               // the reader's copy: the cache at this length
+        if (mid != null) await mid(w, l);
+        for (int i = before + 1; i <= before + after; i++) await Put(w, l, Make(Id(i), 25, i), i);
+        clock[0] += TimeSpan.FromMinutes(1);                                                          // inside the open refresh: no new copy
+        return (s, l, w, ix, (await CodesSegs(s, l)).Last());
     }
 
     [Fact]
-    public async Task A_copy_that_meets_the_other_job_s_commit_fails_412_logged_not_retried_and_the_other_job_s_own_copy_leaves_the_cache_current()
+    public async Task A_stale_cache_is_a_prefix_the_scan_reads_the_cache_for_it_and_the_segment_for_the_tail_with_the_raw_answer()
     {
-        var s = new FakeStore(); var l = Small(node: "t4-1"); var w1 = new ClipSegmentWriter(s, l); var w2 = new ClipSegmentWriter(s, l);   // two jobs of a node, one segment
-        await Put(w1, l, Make(Id(1), 20, 1), 1);
-        s.BeforeCopy = _ => { };                                                                     // the hook runs outside the store lock, as the other job's commit does
-        var other = new Func<Task>(async () => await Put(w2, l, Make(Id(2), 20, 2), 2));
-        s.BeforeCopy = _ => other().GetAwaiter().GetResult();                                        // the other job commits (and copies) while job 1's copy is at its source check
-        await Put(w1, l, Make(Id(3), 20, 3), 3);
-        Assert.Equal(1, w1.Stats.Copy412); Assert.Equal(0, w1.Stats.CopyFails); Assert.Equal(1, w2.Stats.OpenCopies);
-        var open = (await CodesSegs(s, l)).Last(); Assert.Equal((await s.HeadAsync(open, default))!.ETag, (await s.HeadAsync(ClipSegmentIndex.CacheBlob(open), default))!.Metadata["srcetag"]);
-        Assert.Equal(3, s.Copies);                                                                   // never retried: job 1's one try (412), job 2's copy, and the first write's
+        var (s, l, _, ix, open) = await Stale(3, 3);
+        var q = Rand(5); var lut = ClipCodes.Lut(q, Clip.Dim);
+        var cache = (await s.HeadAsync(ClipSegmentIndex.CacheBlob(open), default))!; Assert.True(cache.Size < (await s.HeadAsync(open, default))!.Size);
+        var segs = (await Read(ix)).Segs; var seg = segs.Single(x => x.Blob == open);
+        Assert.Null(seg.ReadBlob); Assert.Equal(ClipSegmentIndex.CacheBlob(open), seg.PrefixBlob); Assert.Equal(cache.Size, seg.PrefixLen); Assert.True(ix.Stats.PrefixHits >= 1); Assert.Equal(1, ix.Stats.Copies);
+        var raw = (await new ClipSegmentIndex(s, l) { CacheEnabled = false }.AllAsync(ClipKind.Codes, true, default)).Segs;
+        var want = (await new ClipCodesScan(s) { Threads = 2, ChunkBytes = 1 << 14 }.NearestAsync(raw, lut, 30, default)).Found.Top;
+        var got = (await new ClipCodesScan(s) { Threads = 2, ChunkBytes = 1 << 14 }.NearestAsync(segs, lut, 30, default)).Found.Top;
+        Assert.Equal(want.Select(c => (c.Upload, c.Row, c.Score)), got.Select(c => (c.Upload, c.Row, c.Score))); Assert.Equal(6, got.Select(c => c.Upload).Distinct().Count());
+    }
+
+    [Fact]
+    public async Task A_stale_cache_whose_prefix_changed_by_an_in_place_re_code_is_not_used_and_the_scan_reads_the_raw_segment()
+    {
+        var (s, l, _, ix, open) = await Stale(4, 0, async (w, lay) => await Put(w, lay, Make(Id(2), 31, 99), 50));   // drama 2 re-coded in place after the cache was made
+        var q = Rand(5); var lut = ClipCodes.Lut(q, Clip.Dim);
+        var segs = (await Read(ix)).Segs; var seg = segs.Single(x => x.Blob == open);
+        Assert.Null(seg.PrefixBlob); Assert.Null(seg.ReadBlob); Assert.True(ix.Stats.PrefixMisses >= 1);
+        var raw = (await new ClipSegmentIndex(s, l) { CacheEnabled = false }.AllAsync(ClipKind.Codes, true, default)).Segs;
+        var want = (await new ClipCodesScan(s) { Threads = 2, ChunkBytes = 1 << 14 }.NearestAsync(raw, lut, 30, default)).Found.Top;
+        var got = (await new ClipCodesScan(s) { Threads = 2, ChunkBytes = 1 << 14 }.NearestAsync(segs, lut, 30, default)).Found.Top;
+        Assert.Equal(want.Select(c => (c.Upload, c.Row, c.Score)), got.Select(c => (c.Upload, c.Row, c.Score)));
     }
 }

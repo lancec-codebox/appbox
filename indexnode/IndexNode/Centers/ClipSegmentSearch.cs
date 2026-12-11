@@ -60,8 +60,8 @@ public sealed record CacheState(string ETag, long Length, string SourceETag, lon
 /// <summary>What the cache copies did: counts for the health report and the ops report.</summary>
 public sealed class CacheStats
 {
-    public int Copies, Failed412, Failed404, Errors, IndexPuts, CacheHits, CacheMisses, PrefixHits, PrefixMisses, YoungSkips; public long BytesCopied;
-    public override string ToString() => $"{Copies} copies ({BytesCopied / 1048576.0:0} MB), {Failed412} source-moved (412), {Failed404} source gone, {Errors} errors, {IndexPuts} cache index puts; scans read the cache for {CacheHits} segments, cache prefix + raw tail for {PrefixHits}, the raw segment for {CacheMisses - PrefixHits} ({PrefixMisses} stale caches did not match as a prefix); {YoungSkips} copies left to the writer (young stale cache)";
+    public int Copies, Failed412, Failed404, Errors, IndexPuts, CacheHits, CacheMisses, PrefixHits, PrefixMisses;  public long BytesCopied;
+    public override string ToString() => $"{Copies} copies ({BytesCopied / 1048576.0:0} MB), {Failed412} source-moved (412), {Failed404} source gone, {Errors} errors, {IndexPuts} cache index puts; scans read the cache for {CacheHits} segments, cache prefix + raw tail for {PrefixHits}, the raw segment for {CacheMisses - PrefixHits} ({PrefixMisses} stale caches did not match as a prefix)";
 }
 
 /// <summary>
@@ -76,7 +76,7 @@ public sealed class ClipSegmentIndex(IStore store, ClipSegmentLayout layout)
 {
     public TimeSpan StateTtl { get; init; } = TimeSpan.FromMinutes(1);
     /// <summary>How often a node's open segment's cache may be refreshed (default 10 minutes; a sealed segment is copied once).</summary>
-    public TimeSpan OpenRefresh { get; init; } = TimeSpan.FromMinutes(3);
+    public TimeSpan OpenRefresh { get; init; } = TimeSpan.FromMinutes(10);
     /// <summary>Retry delay after a copy failed (a source that moved mid-copy: 412).</summary>
     public TimeSpan RetryAfterFail { get; init; } = TimeSpan.FromSeconds(30);
     public bool CacheEnabled { get; init; } = true;
@@ -193,7 +193,6 @@ public sealed class ClipSegmentIndex(IStore store, ClipSegmentLayout layout)
             else Interlocked.Increment(ref Stats.PrefixMisses);
         }
         else if (have) Interlocked.Increment(ref Stats.PrefixMisses);
-        if (have && cs!.CopiedAtMs > 0 && Clock() - DateTimeOffset.FromUnixTimeMilliseconds(cs.CopiedAtMs).UtcDateTime < OpenRefresh) { Interlocked.Increment(ref Stats.YoungSkips); return res; }
         StartCopy(s); return res;
     }
 
