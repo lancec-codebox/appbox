@@ -53,7 +53,7 @@ public static class Models
     /// <summary>MetaCLIP 2 B/32 (facebook/metaclip-2-worldwide-b32, CC-BY-NC-4.0), the clip step's model (owner 2026-12-10).</summary>
     public const string MetaClipModelId = "facebook/metaclip-2-worldwide-b32";
     /// <summary>The image tower with its projection, fp16 weights and float32 inputs/outputs (pixel_values [n,3,224,224] -> image_embeds [n,512], not normalised), exported by indexnode/scripts/export_metaclip_vision.py. There is no ONNX of it on the hub: the pinned URL is where the export is hosted, the sha256 is what counts (set after the export is published).</summary>
-    public static readonly ModelFile MetaClipVision = new("metaclip-vision", "metaclip2-b32.vision_fp16.onnx", "https://UNPUBLISHED.invalid/metaclip2-b32.vision_fp16.onnx", "0000000000000000000000000000000000000000000000000000000000000000", 0, "CC-BY-NC-4.0 (Meta MetaCLIP 2)");
+    public static readonly ModelFile MetaClipVision = new("metaclip-vision", "metaclip2-b32.vision_fp16.onnx", "https://github.com/refops-analysis/refops/releases/download/vidtest/metaclip2-b32.vision_fp16.onnx", "55c99446a3d8b22b2874c3663c02637a5bb0a78a6bfdcf5f89310b0e62c64ea2", 175903248, "CC-BY-NC-4.0 (Meta MetaCLIP 2)");
 
     public static ModelFile SiglipVisionFor => OrtOptions.Cuda ? SiglipVisionFp16 : SiglipVision;
 

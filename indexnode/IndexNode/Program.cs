@@ -208,6 +208,7 @@ public static class Program
                 "unprocessed" => await Commands.UnprocessedAsync(a),
                 "seeds" => await Commands.SeedsAsync(a),
                 "dev" => await DevCommands.RunAsync(a),
+                "clip" => await ClipCommand.RunAsync(a),   // 2026-12-10: clip segments: dry-run, write-sample (index-test/ only), search
                 "stages" => await StagesCommand.RunAsync(a),
                 "ensure" => await EnsureCommand.RunAsync(a),
                 "repack" => await Commands.RepackAsync(a),

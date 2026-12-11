@@ -90,8 +90,9 @@ public static class ClipRecord
 public sealed class ClipSegmentLayout(string prefix, int segments = ClipSegmentLayout.DefaultSegments)
 {
     /// <summary>
-    /// N = 16 (owner decision 2026-12-10, sized here): a drama is about 1 KB a frame in the vectors and 80 bytes in the codes (64 + the 16 byte table row). At 30,000 uploads of 45 minutes (2,700 frames) that is ~84 GB of vectors and
-    /// ~6.5 GB of codes: ~5 GB and ~400 MB a segment, ~1,900 blocks a segment (the limit is 50,000), a block list of ~190 KB to commit. Sixteen codes segments are 16 block-list reads and a few big ranged reads per search, which is what a 80 ops step can hold.
+    /// N = 16 (owner decision 2026-12-10, sized here from the 10 sampled uploads: 4,000 to 8,600 frames, mean ~6,500, so ~6.7 MB of vectors and 0.52 MB of codes + table a drama). The index is aimed at 10,000 dramas:
+    /// ~67 GB of vectors (4.2 GB and ~625 blocks a segment) and ~5.2 GB of codes (325 MB a segment); at 30,000 dramas 12.5 GB, 1,900 blocks and 1 GB. The limit is 50,000 blocks, so N is not set by blocks; it is set by
+    /// the 80-operation check step: 16 codes block lists (cached 30 s) and 32 or so scan reads of up to 256 MB cover ~8 GB of codes (about 15,000 dramas) in one scan; a Put Block List carries ~200 KB of ids at 10,000 dramas.
     /// </summary>
     public const int DefaultSegments = 16;
     public string Prefix { get; } = prefix.Length == 0 || prefix.EndsWith('/') ? prefix : prefix + "/";

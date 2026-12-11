@@ -68,6 +68,61 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
     public string? Token { get; init; }
     /// <summary>0.13.58: when set (env INDEXNODE_SEARCH_TOKEN), POST /v1/search needs `Authorization: Bearer <it>`: the site's Worker is the only caller. Not set: /v1/search is open, as before.</summary>
     public string? SearchToken { get; init; }
+    /// <summary>2026-12-10 (owner decision): text-to-image search over the MetaCLIP clip segments: POST /v1/clip/search and GET /v1/clip/frame (also under /api/...), serve token or search token (a ?token= query token too: an img tag cannot send a header), CORS for <see cref="ClipOrigins"/> on those routes only.</summary>
+    public ClipSegmentSearch? ClipText { get; init; }
+    public ClipFrames? ClipFrameReader { get; init; }
+    /// <summary>The origins allowed to call /v1/clip/* from a browser (env INDEXNODE_CLIP_ORIGINS or --clip-origins, comma-separated; empty: no CORS headers).</summary>
+    public string[] ClipOrigins { get; init; } = [];
+    void MapClip(WebApplication app, ClipSegmentSearch clip)
+    {
+        bool Ok(HttpContext c) { Interlocked.Increment(ref requests); return TokenOk(c) || SearchTokenOk(c); }
+        IResult Fail(Exception e) => e switch
+        {
+            ArgumentException or FormatException or JsonException or InvalidDataException or BadHttpRequestException => Results.BadRequest(new { error = e.Message }),
+            FileNotFoundException => Results.Json(new { error = e.Message }, statusCode: 404),
+            OperationCanceledException => Results.StatusCode(499),
+            _ => LogFail(e),
+        };
+        IResult LogFail(Exception e) { Interlocked.Increment(ref failures); Log.Info("serve: clip failed: " + Redact.Sas(e.ToString())); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 500); }
+        bool QueryOk(HttpContext c) => c.Request.Query["token"].ToString() is { Length: > 0 } qt && QueryTokenOk(qt);
+        foreach (var pre in new[] { "", "/api" })
+        {   // the owner's page is hexad local app "clip", whose api/... hexad forwards here without the Authorization header: the same routes under /api, the token as ?token=
+            app.MapPost(pre + "/v1/clip/search", async (HttpContext c) =>
+            {
+                if (!Ok(c) && !QueryOk(c)) return Results.Json(new { error = "unauthorized" }, statusCode: 401);
+                try
+                {
+                    var body = await JsonNode.ParseAsync(c.Request.Body, cancellationToken: c.RequestAborted) as JsonObject ?? throw new ArgumentException("a JSON object expected: {\"q\":\"...\",\"k\":50}");
+                    string q = (string?)body["q"] ?? ""; int k = (int?)body["k"] ?? 50, pd = (int?)body["perDrama"] ?? 0;
+                    string mode = ((string?)body["mode"] ?? "codes").ToLowerInvariant();
+                    if (mode == "exact") throw new ArgumentException("mode exact is not served: it would read every vector (about 1 KB a frame), far beyond the check step's store operations; use mode codes (sign codes, then the full vectors of the best candidates), or `indexnode clip search --exact` on a local copy");
+                    if (mode != "codes") throw new ArgumentException("mode must be codes");
+                    var res = await clip.SearchAsync(q, k, pd, c.RequestAborted, (int?)body["rerank"]);
+                    return Results.Text(res.ToJsonString(), "application/json");
+                }
+                catch (Exception e) { return Fail(e); }
+            });
+            app.MapGet(pre + "/v1/clip/frame", async (HttpContext c) =>
+            {
+                if (!Ok(c) && !QueryOk(c)) return Results.Json(new { error = "unauthorized" }, statusCode: 401);
+                try
+                {
+                    var q = c.Request.Query; var fr = ClipFrameReader ?? throw new FileNotFoundException("no frame reader");
+                    var jpg = await fr.FrameAsync(paths, q["upload"].ToString(), q["chunk"].ToString(), long.Parse(q["off"].ToString(), System.Globalization.CultureInfo.InvariantCulture), int.Parse(q["len"].ToString(), System.Globalization.CultureInfo.InvariantCulture), c.RequestAborted);
+                    c.Response.Headers.CacheControl = "private, max-age=86400";
+                    return Results.Bytes(jpg, "image/jpeg");
+                }
+                catch (Exception e) { return Fail(e); }
+            });
+        }
+    }
+    bool QueryTokenOk(string t)
+    {
+        var h = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(t.Trim()));
+        foreach (var want in new[] { Token, SearchToken })
+            if (!string.IsNullOrEmpty(want) && System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(h, System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(want)))) return true;
+        return false;
+    }
     /// <summary>0.13.62: frames around a moment and the actor lookup (GET /v1/frames, POST /v1/actors/search, GET /v1/actors/...), for a person's search page. They need the serve token or the search token; with neither set they answer 401.</summary>
     public LookServer? Look { get; init; }
     /// <summary>0.13.164: the uploads excluded from search (searchExcluded or aiVerdict ai in the videos table; see <see cref="SearchExclusions"/>).</summary>
@@ -173,7 +228,7 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
             ["ready"] = Ready, ["readyAfterSeconds"] = ReadyAfterSeconds == null ? null : Math.Round(ReadyAfterSeconds.Value, 1),
             ["ok"] = true, ["name"] = "indexnode", ["version"] = version, ["pid"] = Environment.ProcessId, ["indexVersion"] = indexVersion < 0 ? null : indexVersion, ["models"] = new JsonArray(analyzer.Loaded.Select(m => (JsonNode?)m).ToArray()),
             ["uptimeSeconds"] = Math.Round((DateTimeOffset.UtcNow - started).TotalSeconds, 1), ["threads"] = threads, ["requests"] = Interlocked.Read(ref requests), ["searches"] = Interlocked.Read(ref searches), ["failures"] = Interlocked.Read(ref failures),
-            ["framesCache"] = FramesCache.Current?.Stats(), ["codesScan"] = StreamedCodesScan.Current?.Health(), ["captures"] = Capture?.Counters(), ["export"] = export?.Counters(),
+            ["framesCache"] = FramesCache.Current?.Stats(), ["codesScan"] = StreamedCodesScan.Current?.Health(), ["clip"] = ClipText?.Counters(), ["captures"] = Capture?.Counters(), ["export"] = export?.Counters(),
             ["workingSetMB"] = Process.GetCurrentProcess().WorkingSet64 / (1024 * 1024),
             ["blockCache"] = new JsonObject { ["entries"] = b.Entries, ["mb"] = b.Bytes / (1024 * 1024), ["maxMb"] = b.MaxBytes / (1024 * 1024), ["hits"] = b.Hits, ["misses"] = b.Misses },
         };
@@ -542,8 +597,21 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
             catch (StorageBudgetExceeded e) { Interlocked.Increment(ref failures); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 503); }
             catch (Exception e) { Interlocked.Increment(ref failures); Log.Info("serve: search failed: " + Redact.Sas(e.ToString())); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 500); }
         });
+        app.Use(async (c, next) =>
+        {   // CORS on the clip routes only (the owner's test page, a hexad local app on another origin)
+            if (!c.Request.Path.StartsWithSegments("/v1/clip") && !c.Request.Path.StartsWithSegments("/api/v1/clip")) { await next(); return; }
+            var origin = c.Request.Headers.Origin.ToString();
+            if (origin.Length > 0 && ClipOrigins.Contains(origin, StringComparer.OrdinalIgnoreCase))
+            {
+                c.Response.Headers.AccessControlAllowOrigin = origin; c.Response.Headers.Vary = "Origin";
+                c.Response.Headers.AccessControlAllowHeaders = "Authorization, Content-Type"; c.Response.Headers.AccessControlAllowMethods = "GET, POST, OPTIONS"; c.Response.Headers.AccessControlMaxAge = "600";
+            }
+            if (HttpMethods.IsOptions(c.Request.Method)) { c.Response.StatusCode = 204; return; }
+            await next();
+        });
         if (Look != null) Look.Excluded = Excluded;   // 0.13.164: one set for the search, the actor answers, the export and the exclude route
         Look?.Map(app, c => { Interlocked.Increment(ref requests); return TokenOk(c) || SearchTokenOk(c); }, TokenOk);   // 0.13.63: the verdict route writes: the serve token only, never the search token
+        if (ClipText != null) MapClip(app, ClipText);
         Export.Map(app, c => { Interlocked.Increment(ref requests); return TokenOk(c); });   // 0.13.159: the search export: the serve token only, never the search token
         return app;
     }
@@ -586,7 +654,8 @@ public static class ServeCommand
         }
         var analyzer = new PreCheckAnalyzer(tools, cfg, http, store, paths, cache) { Blocks = blocks, InProcess = true };
 
-        var server = new PreCheckServer(analyzer, cache, store, paths, blocks, st, threads, Commands.VersionString, a.Get("concurrency") is { } c ? int.Parse(c) : 2) { ImageConfig = cfg, ImageHttp = http, Tools = tools, Look = new LookServer(store, paths, tools, http, cache, threads) { People = a.Has("people-lookup") || cfg.ActorsPeopleLookup == true }, SearchToken = Environment.GetEnvironmentVariable("INDEXNODE_SEARCH_TOKEN") is { Length: > 0 } stok ? stok.Trim() : null, Token = Environment.GetEnvironmentVariable("INDEXNODE_SERVE_TOKEN") is { Length: > 0 } et ? et.Trim() : cfg.Serve?.Token };
+        var server = new PreCheckServer(analyzer, cache, store, paths, blocks, st, threads, Commands.VersionString, a.Get("concurrency") is { } c ? int.Parse(c) : 2) { ImageConfig = cfg, ImageHttp = http, Tools = tools, Look = new LookServer(store, paths, tools, http, cache, threads) { People = a.Has("people-lookup") || cfg.ActorsPeopleLookup == true },
+            ClipText = ClipServing.Create(store, paths, a, threads), ClipFrameReader = new ClipFrames(store) { RawSas = a.Has("clip-raw-frames") ? cfg.Sas : null, Hydrator = a.Has("clip-hydrate") ? new RestStore(http, cfg.Sas) : null }, ClipOrigins = (a.Get("clip-origins") ?? Environment.GetEnvironmentVariable("INDEXNODE_CLIP_ORIGINS") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries), SearchToken = Environment.GetEnvironmentVariable("INDEXNODE_SEARCH_TOKEN") is { Length: > 0 } stok ? stok.Trim() : null, Token = Environment.GetEnvironmentVariable("INDEXNODE_SERVE_TOKEN") is { Length: > 0 } et ? et.Trim() : cfg.Serve?.Token };
         if (string.IsNullOrEmpty(server.Token)) Console.WriteLine("serve: no serve.token / INDEXNODE_SERVE_TOKEN: POST /v1/check answers 401 to everyone");
         using var cts = new CancellationTokenSource();
         // 0.13.21: SIGINT and SIGTERM stop serve gracefully; if the stop has not finished in 8 s the process exits anyway (a hung shutdown must not keep the port or the old binary alive)

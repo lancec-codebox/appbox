@@ -340,3 +340,15 @@ public sealed class ClipSegmentSearch(IStore store, ClipSegmentLayout layout, Fu
 
     public JsonObject Counters() => new() { ["searches"] = Interlocked.Read(ref searches), ["staleRetries"] = Interlocked.Read(ref stale), ["listGets"] = Index.ListGets, ["scan"] = Scan.Health() };
 }
+
+/// <summary>The serve command's wiring of the clip search: the segments' folder (env INDEXNODE_CLIP_PREFIX or --clip-prefix, default index/clip/), the segment count and the text tower's model folder (--clip-model-prefix).</summary>
+public static class ClipServing
+{
+    public static ClipSegmentSearch Create(IStore store, Paths paths, Args a, int threads)
+    {
+        var layout = new ClipSegmentLayout(a.Get("clip-prefix") ?? ClipSegmentLayout.DefaultPrefix(paths), a.Get("clip-segments") is { } n ? int.Parse(n) : ClipSegmentLayout.DefaultSegments);
+        var enc = new ClipTextEncoder(store, threads, a.Get("clip-model-prefix") ?? ClipTextEncoder.TestModelPrefix);
+        Console.WriteLine($"serve: clip search over {layout.Prefix} ({layout.Segments} segments), text tower from {a.Get("clip-model-prefix") ?? ClipTextEncoder.TestModelPrefix}");
+        return new ClipSegmentSearch(store, layout, enc.EmbedAsync) { Scan = new ClipCodesScan(store) { Threads = threads, OpBudget = a.Get("clip-op-budget") is { } ob ? int.Parse(ob) : 80 }, OpBudget = a.Get("clip-op-budget") is { } ob2 ? int.Parse(ob2) : 80 };
+    }
+}
