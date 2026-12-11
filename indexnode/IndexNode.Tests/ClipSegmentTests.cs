@@ -77,13 +77,14 @@ public class ClipSegmentTests
         var d = Make(Id(1), 5, 7); var other = Make(Id(2), 5, 8);
         await Put(new ClipSegmentWriter(s, old), old, d, 1); await Put(new ClipSegmentWriter(s, old), old, other, 1);
         d.M = null; await Put(new ClipSegmentWriter(s, cur), cur, d, 2);   // the backfill re-codes it (no marker): a newer block in t4-1's segment
-        var idx = new ClipSegmentIndex(s, cur); var (segs, _) = await idx.AllAsync(ClipKind.Codes, true, default);
+        var idx = new ClipSegmentIndex(s, cur); var (segs, _) = await idx.AllAsync(ClipKind.Codes, true, default); await idx.CopiesDoneAsync();   // starts the cache copies of both segments
         var all = segs.SelectMany(g => g.Blocks.Select(b => (g.Blob, b.Upload))).ToList();
         Assert.Equal(2, all.Count); Assert.Single(all, x => x.Upload == Id(1)); Assert.Contains(all, x => x.Upload == Id(1) && x.Blob.Contains("t4-1"));
         Assert.Contains(all, x => x.Upload == Id(2) && x.Blob.Contains("0a1b2c3d"));
 
         var dry = await ClipSegmentDrop.RunAsync(s, cur, "0a1b2c3d", true, default);
-        Assert.Equal(2, dry.Count); Assert.Equal(4, (await Segs(s, cur, ClipKind.Codes)).Count + (await Segs(s, cur, ClipKind.Vectors)).Count);   // the dry run deleted nothing
+        Assert.Equal(4, dry.Count);   // the node's codes and vectors segments, and its codes segment's cache blob and cache index
+        Assert.Equal(4, (await Segs(s, cur, ClipKind.Codes)).Count + (await Segs(s, cur, ClipKind.Vectors)).Count);   // the dry run deleted nothing
         await ClipSegmentDrop.RunAsync(s, cur, "0a1b2c3d", false, default);
         Assert.DoesNotContain(await Segs(s, cur, ClipKind.Codes), n => n.Contains("0a1b2c3d")); Assert.DoesNotContain(await Segs(s, cur, ClipKind.Vectors), n => n.Contains("0a1b2c3d"));
         Assert.Contains("t4-1", (await Segs(s, cur, ClipKind.Codes))[0]);
@@ -594,5 +595,28 @@ public class ClipSegmentTests
         var open = segs.Last().Blob; var d = Make(Id(55), 4, 55); await Put(new ClipSegmentWriter(s, l), l, d, 5);
         var ix2 = new ClipSegmentIndex(s, l) { CacheEnabled = true }; var gl2 = s.BlockListGets; var got = (await ix2.AllAsync(ClipKind.Codes, true, default)).Segs.Single(x => x.Blob == open);
         Assert.True(s.BlockListGets > gl2); Assert.Null(got.ReadBlob); Assert.Contains(got.Blocks, b => b.Upload == Id(55));
+    }
+
+    [Fact]
+    public async Task The_cache_offsets_come_from_the_newest_block_view_and_drop_removes_a_node_s_caches_too()
+    {
+        var clock = new[] { new DateTime(2026, 12, 11, 12, 0, 0, DateTimeKind.Utc) };
+        var s = new FakeStore(); var la = Small(node: "t4-a"); var lb = Small(node: "t4-b"); var wa = new ClipSegmentWriter(s, la); var wb = new ClipSegmentWriter(s, lb);
+        var ds = Enumerable.Range(0, 8).Select(i => Make(Id(i), 5, 400 + i)).ToList();
+        foreach (var d in ds) await Put(wa, la, d, 10);
+        var re = Make(Id(0), 7, 4242); await Put(wb, lb, re, 20);        // node b's own, newer block for a drama node a wrote
+        var ix = new ClipSegmentIndex(s, la) { Clock = () => clock[0] };
+        await ix.AllAsync(ClipKind.Codes, true, default); await ix.CopiesDoneAsync();
+        var segs = (await ix.AllAsync(ClipKind.Codes, true, default)).Segs; Assert.All(segs, x => Assert.NotNull(x.ReadBlob));
+        Assert.Single(segs.SelectMany(x => x.Blocks), b => b.Upload == Id(0));                      // one block for the drama, the newest (node b's)
+        Assert.Contains(segs.Single(x => ClipSegmentLayout.NodeOf(x.Blob) == "t4-b").Blocks, b => b.Upload == Id(0));
+        var ix2 = new ClipSegmentIndex(s, la);                                                       // a restart: offsets from the cache index files, the same view
+        var again = (await ix2.AllAsync(ClipKind.Codes, true, default)).Segs;
+        Assert.Equal(segs.Select(x => (x.Blob, x.ReadBlob)), again.Select(x => (x.Blob, x.ReadBlob)));
+        for (int i = 0; i < segs.Length; i++) Assert.Equal(segs[i].Blocks, again[i].Blocks);
+        // drop --node t4-b removes its segments and their cache blobs and index files
+        var hit = await ClipSegmentDrop.RunAsync(s, la, "t4-b", true, default); Assert.Contains(hit, n => n.EndsWith(".cache.bin")); Assert.Contains(hit, n => n.EndsWith(".cache.idx.json")); Assert.All(hit, n => Assert.Equal("t4-b", ClipSegmentLayout.NodeOf(n.Replace(".cache.idx.json", "").Replace(".cache.bin", "").Replace(".idx.json", ""))));
+        await ClipSegmentDrop.RunAsync(s, la, "t4-b", false, default);
+        Assert.DoesNotContain((await s.ListAsync(la.Dir(ClipKind.Codes), false, false, default)).Select(e => e.Name), n => ClipSegmentLayout.NodeOf(n.Replace(".cache.idx.json", "").Replace(".cache.bin", "")) == "t4-b");
     }
 }

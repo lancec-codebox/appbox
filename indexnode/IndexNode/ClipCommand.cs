@@ -163,6 +163,59 @@ public static class ClipCommand
                 }
                 return 0;
             }
+            case "live-probe":
+            {   // owner 2026-12-11: READ-ONLY at the live segments; every write (the copy, the caches, their index files) goes under --out (index/search/test/...)
+                var outDir = a.Get("out") ?? throw new ArgumentException("live-probe needs --out index/search/test/<folder>/");
+                if (!outDir.StartsWith("index/search/test/", StringComparison.Ordinal) || !outDir.EndsWith("/")) throw new ArgumentException("--out must be a folder under index/search/test/");
+                var one = a.Get("segment");   // e.g. seg-t4-1-0000.bin: copy this one and probe live vs copy
+                var runs = a.Get("runs") is { } rn ? int.Parse(rn) : 3; var lut = ClipCodes.Lut(Enumerable.Range(0, Clip.Dim).Select(i => (float)Math.Sin(i)).ToArray(), Clip.Dim);
+                var ix = new ClipSegmentIndex(store, layout) { CacheDir = outDir, OpenRefresh = TimeSpan.Zero, RetryAfterFail = TimeSpan.Zero };
+                async Task<(double Mibs, double Sec, long Mb, int Reads, List<ClipCand> Top)> Scan(SegInfo[] segs, int inflight, int threads = 0)
+                {
+                    var sc = new ClipCodesScan(store) { InFlight = inflight, Threads = threads > 0 ? threads : Math.Max(1, Environment.ProcessorCount), ChunkBytes = a.Get("chunk-mb") is { } cm ? int.Parse(cm) << 20 : 8 << 20 };
+                    var sw = System.Diagnostics.Stopwatch.StartNew(); var (fo, info) = await sc.NearestAsync(segs, lut, 50, default); sw.Stop(); return ((info.Bytes >> 20) / sw.Elapsed.TotalSeconds, sw.Elapsed.TotalSeconds, info.Bytes >> 20, info.Reads, fo.Top);
+                }
+                var (all, _) = await ix.AllAsync(ClipKind.Codes, true, default); await ix.CopiesDoneAsync();   // lists the live segments and starts any cache copies (into --out)
+                Console.WriteLine("live codes segments: " + string.Join(", ", all.Select(x => $"{x.Blob[(x.Blob.LastIndexOf('/') + 1)..]} {x.Length / 1048576.0:0} MiB {x.Blocks.Length} blocks")));
+                if (one != null)
+                {
+                    var seg = all.Single(x => x.Blob.EndsWith("/" + one, StringComparison.Ordinal)); var plain = seg.WithCache(null, null);
+                    var dst = outDir + one; var sw = System.Diagnostics.Stopwatch.StartNew();
+                    var cr = await store.CopyBlobAsync(dst, seg.Blob, seg.ETag!, new Dictionary<string, string> { ["srcetag"] = seg.ETag! }, default);
+                    Console.WriteLine($"copy of {one} ({seg.Length / 1048576.0:0} MiB) to {dst}: {cr.Outcome} in {sw.Elapsed.TotalSeconds:0.0} s");
+                    if (cr.Outcome != CopyOutcome.Ok) return 1;
+                    var viaCopy = plain.WithCache(dst, cr.ETag);
+                    foreach (int fl in new[] { 8, 16 })
+                        for (int r = 1; r <= runs; r++)
+                        {
+                            var l = await Scan([plain], fl); var c = await Scan([viaCopy], fl);
+                            Console.WriteLine($"probe {fl} in flight run {r}: live segment {l.Mibs:0} MiB/s ({l.Sec:0.0} s, {l.Reads} reads)   copy {c.Mibs:0} MiB/s ({c.Sec:0.0} s, {c.Reads} reads)   same hits: {l.Top.Select(x => (x.Upload, x.Row, x.Score)).SequenceEqual(c.Top.Select(x => (x.Upload, x.Row, x.Score)))}");
+                        }
+                    return 0;
+                }
+                int fl2 = a.Get("in-flight") is { } inf2 ? int.Parse(inf2) : 8; var plains = all.Select(x => x.WithCache(null, null)).ToArray();
+                async Task<(double Mibs, double Sec, long Mb, int Reads, List<ClipCand> Top)> Fresh(bool cached, int inflight)
+                {   // the live segments grow: a scan that finds one changed lists again and retries, as a search does
+                    for (int at = 1; ; at++)
+                    {
+                        var segs = (await ix.AllAsync(ClipKind.Codes, true, default)).Segs; if (!cached) segs = segs.Select(x => x.WithCache(null, null)).ToArray();
+                        try { var x = await Scan(segs, inflight); Console.WriteLine($"   ({segs.Length} segments, {segs.Sum(y => y.Length) >> 20} MiB listed, {segs.Count(y => y.ReadBlob != null)} via cache, attempt {at})"); return x; }
+                        catch (ScanStaleException e) when (at < 6) { Console.WriteLine("   segment moved during the scan, listing again: " + e.Message[..Math.Min(90, e.Message.Length)]); ix.Invalidate(null); }
+                    }
+                }
+                var ops0 = ix.ListGets; var rawRuns = new List<(double, double, long, int, List<ClipCand>)>();
+                for (int r = 1; r <= runs; r++) { var x = await Fresh(false, fl2); rawRuns.Add(x); Console.WriteLine($"scan of {plains.Length} live segments raw, {fl2} in flight, run {r}: {x.Mb} MiB in {x.Sec:0.0} s = {x.Mibs:0} MiB/s, {x.Reads} reads"); }
+                Console.WriteLine($"cache copies so far: {ix.Stats}");
+                var (cached, _) = await ix.AllAsync(ClipKind.Codes, true, default); Console.WriteLine($"{cached.Count(x => x.ReadBlob != null)} of {cached.Length} segments have a current cache (in {outDir})");
+                for (int r = 1; r <= runs; r++)
+                {
+                    var (c2, f2) = await ix.AllAsync(ClipKind.Codes, false, default); long o0 = ix.ListGets;
+                    var x = await Fresh(true, fl2); var rawNow = await Fresh(false, fl2); var same = x.Top.Select(y => (y.Upload, y.Row)).SequenceEqual(rawNow.Top.Select(y => (y.Upload, y.Row)));
+                    Console.WriteLine($"scan of {c2.Length} segments via {c2.Count(y => y.ReadBlob != null)} caches, {fl2} in flight, run {r}: {x.Mb} MiB in {x.Sec:0.0} s = {x.Mibs:0} MiB/s, {x.Reads} reads; hits identical to raw: {same}");
+                }
+                Console.WriteLine($"table ops while probing: {ix.ListGets - ops0} (listing/block-list/index reads), copies: {ix.Stats.Copies}");
+                return 0;
+            }
             case "cache-bench":
             {   // owner 2026-12-11: samples + synthetic dramas written as block-blob segments under index/search/test/ (one block a drama), then a scan of the raw segments, the cache copies, a scan of the caches, and a comparison
                 if (!IsTestPrefix(layout.Prefix)) throw new ArgumentException("cache-bench works only under index-test/ or index/search/test/");

@@ -79,6 +79,12 @@ public sealed class ClipSegmentIndex(IStore store, ClipSegmentLayout layout)
     public static string CacheBlob(string segment) => segment + CacheSuffix;
     public static string CacheIndexBlob(string segment) => segment + CacheIndexSuffix;
     public static string SegmentOfCache(string blob) => blob.EndsWith(CacheSuffix, StringComparison.Ordinal) ? blob[..^CacheSuffix.Length] : blob;
+    /// <summary>Where the cache blobs live instead of beside their segments (a folder, ending in /): a probe on live segments keeps every write under a test prefix. Null: beside the segment.</summary>
+    public string? CacheDir { get; init; }
+    string Where(string name) => CacheDir == null ? name : CacheDir + name[(name.LastIndexOf('/') + 1)..];
+    /// <summary>The cache blob of a segment, in the cache folder when one is set.</summary>
+    public string CacheOf(string segment) => Where(CacheBlob(segment));
+    public string CacheIndexOf(string segment) => Where(CacheIndexBlob(segment));
     public const string SourceMeta = "srcetag";
     public readonly CacheStats Stats = new();
     public Func<DateTime> Clock { get; init; } = () => DateTime.UtcNow;
@@ -99,7 +105,7 @@ public sealed class ClipSegmentIndex(IStore store, ClipSegmentLayout layout)
         if (CacheEnabled && caches.TryGetValue(blob, out var cs) && segETags.TryGetValue(blob, out var se) && cs.SourceETag == se)
         {
             Interlocked.Increment(ref listGets);
-            var idx = (await store.GetAsync(CacheIndexBlob(blob), ct))?.Data;
+            var idx = (await store.GetAsync(CacheIndexOf(blob), ct))?.Data;
             if (idx != null) { try { var si = ClipSegIndex.ToSegInfo(idx); if (si.ETag == se && si.Length == cs.Length) info = new SegInfo(blob, se, si.Length, si.Blocks); } catch (Exception e) when (e is System.Text.Json.JsonException or InvalidCastException or NullReferenceException) { } }
         }
         if (info == null) { info = SegInfo.From(blob, await store.GetBlockListAsync(blob, ct)); Interlocked.Increment(ref listGets); }
@@ -119,14 +125,15 @@ public sealed class ClipSegmentIndex(IStore store, ClipSegmentLayout layout)
     public async Task<(string[] Blobs, bool Fetched)> ListAsync(bool refresh, CancellationToken ct)
     {
         if (!refresh && codeBlobs != null && DateTime.UtcNow - listAt < StateTtl) return (codeBlobs, false);
-        var l = await store.ListAsync(layout.Dir(ClipKind.Codes), false, true, ct); Interlocked.Increment(ref listGets);
+        var l = (await store.ListAsync(layout.Dir(ClipKind.Codes), false, true, ct)).ToList(); Interlocked.Increment(ref listGets);
+        if (CacheDir != null) { l.AddRange(await store.ListAsync(CacheDir, false, true, ct)); Interlocked.Increment(ref listGets); }
         bool IsSeg(string n) => ClipSegmentLayout.NumberOf(n) != null && n.EndsWith(".bin", StringComparison.Ordinal) && !n.EndsWith(CacheSuffix, StringComparison.Ordinal);
-        var names = l.Select(e => e.Name).Where(IsSeg).Order(StringComparer.Ordinal).ToArray();
+        var names = l.Select(e => e.Name).Where(n => (CacheDir == null || !n.StartsWith(CacheDir, StringComparison.Ordinal)) && IsSeg(n)).Order(StringComparer.Ordinal).ToArray();
         var seen = new HashSet<string>();
         foreach (var e in l)
         {
             if (IsSeg(e.Name) && e.ETag != null) segETags[e.Name] = e.ETag;
-            else if (e.Name.EndsWith(CacheSuffix, StringComparison.Ordinal) && SegmentOfCache(e.Name) is var s && e.ETag != null && e.Metadata.TryGetValue(SourceMeta, out var src)) { caches[s] = new CacheState(e.ETag, e.Size, src); seen.Add(s); }
+            else if (e.Name.EndsWith(CacheSuffix, StringComparison.Ordinal) && (CacheDir == null ? SegmentOfCache(e.Name) : layout.Dir(ClipKind.Codes) + SegmentOfCache(e.Name)[(e.Name.LastIndexOf('/') + 1)..]) is var s && e.ETag != null && e.Metadata.TryGetValue(SourceMeta, out var src)) { caches[s] = new CacheState(e.ETag, e.Size, src); seen.Add(s); }
         }
         foreach (var k in caches.Keys) if (!seen.Contains(k)) caches.TryRemove(k, out _);
         // a node's open segment is its highest one
@@ -138,7 +145,7 @@ public sealed class ClipSegmentIndex(IStore store, ClipSegmentLayout layout)
     SegInfo Resolve(SegInfo s)
     {
         if (!CacheEnabled || s.Blocks.Length == 0 || s.ETag == null) return s;
-        if (caches.TryGetValue(s.Blob, out var cs) && cs.SourceETag == s.ETag && cs.Length == s.Length) { Interlocked.Increment(ref Stats.CacheHits); return s.WithCache(CacheBlob(s.Blob), cs.ETag); }
+        if (caches.TryGetValue(s.Blob, out var cs) && cs.SourceETag == s.ETag && cs.Length == s.Length) { Interlocked.Increment(ref Stats.CacheHits); return s.WithCache(CacheOf(s.Blob), cs.ETag); }
         Interlocked.Increment(ref Stats.CacheMisses); StartCopy(s); return s;
     }
 
@@ -162,14 +169,14 @@ public sealed class ClipSegmentIndex(IStore store, ClipSegmentLayout layout)
     /// <summary>One copy of a segment into its cache: Put Blob From URL conditional on the ETag the offsets were read under, the source ETag in the cache's metadata. A source that moved (412) is tried later; the cache index file follows.</summary>
     public async Task<CopyOutcome> CopyAsync(SegInfo s, CancellationToken ct)
     {
-        var cb = CacheBlob(s.Blob);
+        var cb = CacheOf(s.Blob);
         var r = await store.CopyBlobAsync(cb, s.Blob, s.ETag!, new Dictionary<string, string> { [SourceMeta] = s.ETag! }, ct);
         if (r.Outcome == CopyOutcome.SourceChanged) { Interlocked.Increment(ref Stats.Failed412); notBefore[s.Blob] = Clock() + RetryAfterFail; Log.Info($"clip segments: {s.Blob} moved during its cache copy; trying later"); return r.Outcome; }
         if (r.Outcome == CopyOutcome.SourceMissing) { Interlocked.Increment(ref Stats.Failed404); notBefore[s.Blob] = Clock() + RetryAfterFail; return r.Outcome; }
         Interlocked.Increment(ref Stats.Copies); Interlocked.Add(ref Stats.BytesCopied, s.Length);
         // an open segment is refreshed at most every OpenRefresh; a sealed one is copied once (not again unless its ETag moved)
         notBefore[s.Blob] = openSegs.Contains(s.Blob) ? Clock() + OpenRefresh : Clock();
-        await store.PutAsync(CacheIndexBlob(s.Blob), ClipSegIndex.ToJson(s), null, null, false, ct); Interlocked.Increment(ref Stats.IndexPuts);
+        await store.PutAsync(CacheIndexOf(s.Blob), ClipSegIndex.ToJson(s), null, null, false, ct); Interlocked.Increment(ref Stats.IndexPuts);
         if (r.ETag != null) caches[s.Blob] = new CacheState(r.ETag, s.Length, s.ETag!);
         return r.Outcome;
     }
