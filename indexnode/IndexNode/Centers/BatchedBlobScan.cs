@@ -11,7 +11,8 @@ public sealed record ScanBlob(string Name, List<ScanRecord> Records, long? Lengt
 public readonly record struct RecordAt(int Off, int Len, int Tag);
 /// <summary>0.13.181: what one request saw of its scan: the scan's number, its wait from arrival to the scan's start, the scan's time, batch size, store reads (length lookups included), bytes and the length read up to.</summary>
 /// <summary>2026-12-10: a blob the scan reads by ETag changed under it; the flavor plans again from fresh listings.</summary>
-public sealed class ScanStaleException(string message) : IOException(message);
+public sealed class ScanStaleException(string message, string? blob = null) : IOException(message) { /// <summary>The blob whose ETag no longer matched (null: unknown).</summary>
+    public string? Blob { get; } = blob; }
 /// <summary>0.13.181: what one request saw of its scan: the scan's number, its wait from arrival to the scan's start, the scan's time, batch size, store reads (length lookups included), bytes and the length read up to.</summary>
 public sealed record ScanInfo(long Scan, double QueueMs, double ScanMs, int Batch, int Reads, long Bytes, long Length, double ReadWaitMs = 0, double CompareMs = 0, double CopyMs = 0);
 
@@ -271,7 +272,7 @@ public sealed class BatchedBlobScan<TReq, TRes>(IStore store, string flavor, Fun
             try
             {
                 var r = await store.GetRangeIntoAsync(name, off, buf.AsMemory(0, len), etag, ct);
-                if (etag != null && r.Mismatch) throw new ScanStaleException($"{name} changed during the scan (its ETag is no longer {etag})");
+                if (etag != null && r.Mismatch) throw new ScanStaleException($"{name} changed during the scan (its ETag is no longer {etag})", name);
                 return r.Count == len ? len : throw new InvalidDataException($"{name}: asked for {len} bytes at {off}, got {(r.Count < 0 ? "none" : r.Count.ToString())}");
             }
             catch (Exception e) when (attempt < Retries && !ct.IsCancellationRequested && e is not ScanStaleException && e is IOException or HttpRequestException or InvalidDataException or TaskCanceledException)

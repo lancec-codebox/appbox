@@ -106,53 +106,42 @@ public static class ClipRecord
 }
 
 /// <summary>
-/// Where the segments are. Placement is by fill order (owner design 2026-12-10, replacing the hash): a new drama goes into the open segment of its kind until the segment would pass the cap, then the next number opens; old segments never change in a normal build,
-/// so the R2 mirror copies only the open one. The two kinds fill separately (a drama's vectors are ~13x its codes), so a codes record carries the number of its vectors segment in its header (<see cref="ClipHead.Link"/>) and the drama's marker names both blobs.
+/// Where the segments are (owner design 2026-12-10: open segments are per node). Every writing node has its own open segment of each kind and is the only writer that ADDS to it: seg-&lt;node&gt;-NNNN.bin. At the cap the node starts its next number;
+/// it finds its own open segment from the store when it starts (the highest number of its own, listed), not from memory. There is no shared open-segment pointer and no segments.json: readers list the folders (the listing is the store-side list of all segments).
+/// A re-code or removal changes the drama's block in the segment it already lives in, whoever owns it, with the ETag-conditional Put Block List. Old segments never change in a normal build, so the R2 mirror copies only the open ones.
+/// The two kinds fill separately (a drama's vectors are ~13x its codes), so a codes record carries the number of its vectors segment in its header (<see cref="ClipHead.Link"/>; same node, vectors folder) and the drama's marker names both blobs.
 /// </summary>
-public sealed class ClipSegmentLayout(string prefix, long capBytes = ClipSegmentLayout.DefaultCapBytes, long? vectorsCapBytes = null)
+public sealed class ClipSegmentLayout(string prefix, long capBytes = ClipSegmentLayout.DefaultCapBytes, long? vectorsCapBytes = null, string node = "local")
 {
     /// <summary>
-    /// 256 MB a segment, both kinds (from the 10 sampled uploads, mean ~6,500 frames: ~6.7 MB of vectors and ~0.52 MB of codes + table a drama). At 10,000 dramas: ~67 GB of vectors in ~260 segments of ~38 dramas, ~5.2 GB of codes in ~21 segments of ~490 dramas
-    /// (the check step's codes scan stays ~21 range reads, inside its 80 operations); a normal build makes the mirror re-copy one open segment of at most 256 MB per kind. Blocks a segment (~490 codes) are far from the 50,000 limit.
-    /// The cap is soft by one record: a drama that does not fit starts the next segment, and two writers racing may each append one record past it.
+    /// 256 MB a segment, both kinds (from the 10 sampled uploads, mean ~6,500 frames: ~6.7 MB of vectors and ~0.52 MB of codes + table a drama). At 10,000 dramas: ~67 GB of vectors in ~260 segments of ~38 dramas, ~5.2 GB of codes in ~21 segments of ~490 dramas,
+    /// plus one part-filled open segment per writing node; the cap is soft by one record: a drama that does not fit starts the next segment.
     /// </summary>
     public const long DefaultCapBytes = 256L << 20;
     public string Prefix { get; } = prefix.Length == 0 || prefix.EndsWith('/') ? prefix : prefix + "/";
     public long CodesCap { get; } = capBytes;
     public long VectorsCap { get; } = vectorsCapBytes ?? capBytes;
+    /// <summary>The writing node: the owner of the segments this layout adds to.</summary>
+    public string Node { get; } = SafeNode(node);
     public long Cap(ClipKind kind) => kind == ClipKind.Codes ? CodesCap : VectorsCap;
+    public ClipSegmentLayout WithNode(string n) => new(Prefix, CodesCap, VectorsCap, n);
 
     public static string DefaultPrefix(Paths paths) => Environment.GetEnvironmentVariable("INDEXNODE_CLIP_PREFIX") is { Length: > 0 } p ? p : paths.Prefix + "clip/";
+    /// <summary>A node name that can stand in a blob name: letters, digits, dot, underscore, hyphen.</summary>
+    public static string SafeNode(string? n) { var s = System.Text.RegularExpressions.Regex.Replace(n ?? "", "[^A-Za-z0-9._-]", "-").Trim('-'); return s.Length == 0 ? "local" : s; }
+    /// <summary>The node of this process: the given name, else INDEXNODE_NODE_NAME, else the machine name.</summary>
+    public static string DefaultNode(string? name = null) => SafeNode(name ?? Environment.GetEnvironmentVariable("INDEXNODE_NODE_NAME") ?? Environment.MachineName);
 
-    /// <summary>segments.json: which segment is open for each kind.</summary>
-    public string StateBlob => Prefix + "segments.json";
     public string Dir(ClipKind kind, string scheme = ClipCodes.Scheme) => kind == ClipKind.Codes ? $"{Prefix}codes-{scheme}/" : $"{Prefix}vectors/";
-    public string Blob(ClipKind kind, int segment, string scheme = ClipCodes.Scheme) => $"{Dir(kind, scheme)}seg-{segment:D3}.bin";
+    public string Blob(ClipKind kind, int segment, string scheme = ClipCodes.Scheme) => Blob(kind, Node, segment, scheme);
+    public string Blob(ClipKind kind, string node, int segment, string scheme = ClipCodes.Scheme) => $"{Dir(kind, scheme)}seg-{node}-{segment:D4}.bin";
     /// <summary>Where the mirror job puts a segment's copied index (see <see cref="ClipSegIndex"/>).</summary>
     public static string IndexBlob(string segmentBlob) => segmentBlob + ".idx.json";
-    static readonly System.Text.RegularExpressions.Regex SegName = new(@"seg-(\d+)\.bin$");
-    public static int? NumberOf(string blob) => SegName.Match(blob) is { Success: true } m ? int.Parse(m.Groups[1].Value) : null;
-}
-
-/// <summary>
-/// segments.json: the open segment number of each kind (segments 0..open exist; the ones below are full and unchanged by a normal build). It is written only with If-Match (If-None-Match to create), so two writers cannot open two segments:
-/// the commit that lands advances the number, the other gets 412, reads the state again and writes into the segment that is open now. Missing, it is derived from the highest-numbered segment present and created the same way.
-/// </summary>
-public sealed record ClipSegState(int Codes, int Vectors)
-{
-    public int Open(ClipKind kind) => kind == ClipKind.Codes ? Codes : Vectors;
-    public ClipSegState With(ClipKind kind, int open) => kind == ClipKind.Codes ? this with { Codes = open } : this with { Vectors = open };
-    public byte[] ToJson(ClipSegmentLayout l) => JsonSerializer.SerializeToUtf8Bytes(new
-    {
-        v = 1, capBytes = new { codes = l.CodesCap, vectors = l.VectorsCap }, open = new { codes = Codes, vectors = Vectors },
-        note = "the open segment of each kind: segments 0..open exist, the ones below open are full and never change in a normal build",
-    }, new JsonSerializerOptions { WriteIndented = true });
-    public static ClipSegState? TryParse(byte[]? json)
-    {
-        if (json == null) return null;
-        try { var j = JsonNode.Parse(json)?.AsObject(); return j?["open"] is JsonObject o && o["codes"] != null && o["vectors"] != null ? new ClipSegState((int)o["codes"]!, (int)o["vectors"]!) : null; }
-        catch (Exception e) when (e is JsonException or InvalidOperationException or FormatException) { return null; }
-    }
+    static readonly System.Text.RegularExpressions.Regex SegName = new(@"seg-(.+)-(\d+)\.bin$");
+    public static int? NumberOf(string blob) => SegName.Match(blob) is { Success: true } m ? int.Parse(m.Groups[2].Value) : null;
+    public static string? NodeOf(string blob) => SegName.Match(blob) is { Success: true } m ? m.Groups[1].Value : null;
+    /// <summary>The vectors segment a codes record's link names: same node, the vectors folder.</summary>
+    public string VectorsOf(string codesBlob, int link) => Blob(ClipKind.Vectors, NodeOf(codesBlob) ?? Node, link);
 }
 
 /// <summary>The drama's own small marker, videos/&lt;id&gt;/clip.json: the step's done marker (a different model counts as not done) and where its blocks are.</summary>
@@ -233,32 +222,24 @@ public sealed class ClipSegmentWriter(IStore store, ClipSegmentLayout layout)
     /// <summary>The block id of a drama's record: its upload id and the record version (seconds since 1970 when written).</summary>
     public static string BlockIdFor(string upload, long version) => VideoAggregate.BlockId(upload, version);
 
-    async Task<(ClipSegState State, string? ETag)> ReadStateAsync(CancellationToken ct)
-    {
-        var c = await store.GetAsync(layout.StateBlob, ct); Stats.StateGets++;
-        if (c != null && ClipSegState.TryParse(c.Data) is { } s) return (s, c.ETag);
-        async Task<int> Top(ClipKind k) => (await store.ListAsync(layout.Dir(k), false, false, ct)).Select(e => ClipSegmentLayout.NumberOf(e.Name)).Where(n => n != null).Select(n => n!.Value).DefaultIfEmpty(0).Max();
-        return (new ClipSegState(await Top(ClipKind.Codes), await Top(ClipKind.Vectors)), c?.ETag);   // no state file yet: from the segments present
-    }
+    readonly int[] open = [-1, -1, -1];
 
     /// <summary>
-    /// The segment a new record of <paramref name="size"/> bytes goes into: the open one while it has room (its committed length + the record within the cap, or it is empty), else the next number. Opening the next one is a conditional write of segments.json
-    /// (If-Match its ETag; If-None-Match when it does not exist), so only one writer opens it; the other reads the state again. <paramref name="commit"/> false (the dry run) writes nothing.
+    /// The segment of this node a new record of <paramref name="size"/> bytes goes into: the node's own open one while it has room (its committed length + the record within the cap, or it is empty), else the next number. Only this node adds to its segments,
+    /// so there is nothing to win and nothing shared to write. The first time (a start), the node's open segment is found from the store: the highest number of its own in a listing of the kind's folder; after that it is kept. <paramref name="commit"/> false (the dry run) keeps nothing.
     /// </summary>
     public async Task<int> PlaceAsync(ClipKind kind, long size, bool commit, CancellationToken ct)
     {
-        for (int attempt = 0; attempt < MaxTries; attempt++)
+        int k = (int)kind, n = open[k];   // Codes = 1, Vectors = 2
+        if (n < 0)
         {
-            var (st, etag) = await ReadStateAsync(ct);
-            int open = st.Open(kind);
-            var bl = await store.GetBlockListAsync(layout.Blob(kind, open), ct); Stats.ListGets++;
-            long len = bl?.Committed.Sum(c => c.Size) ?? 0; bool full = len > 0 && len + size > layout.Cap(kind);
-            if (full) st = st.With(kind, ++open);
-            if (!commit || (!full && etag != null)) return open;
-            if (await store.PutIfMatchAsync(layout.StateBlob, st.ToJson(layout), etag, ct)) { Stats.StatePuts++; return open; }
-            Stats.Conflicts++;
+            Stats.StateGets++;
+            n = (await store.ListAsync(layout.Dir(kind), false, false, ct)).Select(e => e.Name).Where(b => ClipSegmentLayout.NodeOf(b) == layout.Node).Select(b => ClipSegmentLayout.NumberOf(b)!.Value).DefaultIfEmpty(0).Max();
         }
-        throw new IOException($"{layout.StateBlob}: the open segment kept changing ({MaxTries} tries)");
+        var bl = await store.GetBlockListAsync(layout.Blob(kind, n), ct); Stats.ListGets++;
+        long len = bl?.Committed.Sum(c => c.Size) ?? 0; if (len > 0 && len + size > layout.Cap(kind)) n++;
+        if (commit) open[k] = n;
+        return n;
     }
 
     /// <summary>
@@ -269,8 +250,8 @@ public sealed class ClipSegmentWriter(IStore store, ClipSegmentLayout layout)
     {
         if (!VideoAggregate.Supports(upload)) throw new ArgumentException($"'{upload}' is not an upload id a clip block can carry");
         var id = BlockIdFor(upload, version);
-        string vb = existing?.VectorsBlob is { Length: > 0 } ev ? ev : layout.Blob(ClipKind.Vectors, await PlaceAsync(ClipKind.Vectors, vectorsRecord.Length, true, ct));
-        string cb = existing?.CodesBlob is { Length: > 0 } ec ? ec : layout.Blob(ClipKind.Codes, await PlaceAsync(ClipKind.Codes, codesRecord.Length, true, ct));
+        string vb = existing?.VectorsBlob is { Length: > 0 } ev && ev.StartsWith(layout.Dir(ClipKind.Vectors), StringComparison.Ordinal) ? ev : layout.Blob(ClipKind.Vectors, await PlaceAsync(ClipKind.Vectors, vectorsRecord.Length, true, ct));
+        string cb = existing?.CodesBlob is { Length: > 0 } ec && ec.StartsWith(layout.Dir(ClipKind.Codes), StringComparison.Ordinal) ? ec : layout.Blob(ClipKind.Codes, await PlaceAsync(ClipKind.Codes, codesRecord.Length, true, ct));
         ClipRecord.SetLink(codesRecord, ClipSegmentLayout.NumberOf(vb) ?? 0);
         await UpsertAsync(vb, upload, id, vectorsRecord, ct);
         await UpsertAsync(cb, upload, id, codesRecord, ct);
@@ -341,7 +322,7 @@ public static class ClipStep
     /// <summary>Writes vectors segment, codes segment, then clip.json (the done marker last, so a drama with a marker always has both blocks). A re-run replaces the drama's blocks where the old marker says they are.</summary>
     public static async Task<(ClipWriteStats Stats, ClipMarker Marker)> WriteAsync(IStore store, Paths paths, string upload, ChunkDir fs, byte[] f16, CancellationToken ct, ClipSegmentLayout? layout = null, long? version = null)
     {
-        layout ??= new ClipSegmentLayout(ClipSegmentLayout.DefaultPrefix(paths));
+        layout ??= new ClipSegmentLayout(ClipSegmentLayout.DefaultPrefix(paths), node: ClipSegmentLayout.DefaultNode());
         var b = Build(upload, FrameTable(fs), f16, version ?? DateTimeOffset.UtcNow.ToUnixTimeSeconds());
         var w = new ClipSegmentWriter(store, layout);
         var m = await w.PutAsync(upload, b.Vectors, b.Codes, version ?? DateTimeOffset.UtcNow.ToUnixTimeSeconds(), await ReadMarkerAsync(store, paths, upload, ct), ct);
@@ -361,15 +342,15 @@ public static class ClipStep
             return new JsonObject
             {
                 ["kind"] = kind.ToString().ToLowerInvariant(), ["blob"] = blob, ["segment"] = seg, ["bytes"] = rec.Length, ["segmentExists"] = bl != null, ["segmentBlocks"] = info.Blocks.Length, ["segmentBytes"] = info.Length, ["capBytes"] = layout.Cap(kind),
-                ["action"] = was == null ? (existing is { Length: > 0 } ? "add to the segment the old marker names (its block is missing)" : "add (appended to the open segment, in fill order)") : $"replace the block of {upload} at offset {was.Off} ({was.Len} bytes) in place",
-                ["ops"] = "Put Block, Get Block List, Put Block List (If-Match " + (bl?.ETag ?? "none: If-None-Match *") + ")" + (existing is { Length: > 0 } ? "" : "; Put segments.json (If-Match) only if the segment is full"),
+                ["action"] = was == null ? (existing is { Length: > 0 } ? "add to the segment the old marker names (its block is missing)" : "add (appended to this node's open segment)") : $"replace the block of {upload} at offset {was.Off} ({was.Len} bytes) in place",
+                ["ops"] = "Put Block, Get Block List, Put Block List (If-Match " + (bl?.ETag ?? "none: If-None-Match *") + ")" + (existing is { Length: > 0 } ? "" : "; no other write: the node's own open segment"),
             };
         }
-        var vec = await One(ClipKind.Vectors, b.Vectors, old?.VectorsBlob); var cod = await One(ClipKind.Codes, b.Codes, old?.CodesBlob);
+        var vec = await One(ClipKind.Vectors, b.Vectors, old?.VectorsBlob is { } ov && ov.StartsWith(layout.Dir(ClipKind.Vectors), StringComparison.Ordinal) ? ov : null); var cod = await One(ClipKind.Codes, b.Codes, old?.CodesBlob is { } oc && oc.StartsWith(layout.Dir(ClipKind.Codes), StringComparison.Ordinal) ? oc : null);   // a marker that names a blob of another layout (an earlier sample) counts as none
         var marker = new ClipMarker(Clip.ModelId, ClipCodes.Scheme, Clip.Dim, frames.Count, (string)cod["blob"]!, (string)vec["blob"]!, ClipSegmentWriter.BlockIdFor(upload, version), version, Clip.Preprocessing);
         return new JsonObject
         {
-            ["upload"] = upload, ["frames"] = frames.Count, ["model"] = Clip.ModelId, ["placement"] = "fill order", ["writes"] = new JsonArray(vec, cod, new JsonObject { ["kind"] = "marker", ["blob"] = paths.Video(upload, ClipMarker.File), ["bytes"] = marker.ToJson().Length, ["ops"] = "Put Blob" }),
+            ["upload"] = upload, ["frames"] = frames.Count, ["model"] = Clip.ModelId, ["placement"] = "node " + layout.Node, ["writes"] = new JsonArray(vec, cod, new JsonObject { ["kind"] = "marker", ["blob"] = paths.Video(upload, ClipMarker.File), ["bytes"] = marker.ToJson().Length, ["ops"] = "Put Blob" }),
             ["opsPerDrama"] = old != null ? 7 : 11, ["bytesPerDrama"] = b.Vectors.Length + b.Codes.Length + marker.ToJson().Length, ["marker"] = JsonNode.Parse(marker.ToJson()),
         };
     }

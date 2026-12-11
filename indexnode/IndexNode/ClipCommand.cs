@@ -23,7 +23,7 @@ public static class ClipCommand
         var store = new RestStore(http, Environment.GetEnvironmentVariable("INDEXNODE_STORE_SAS") ?? cfg.Sas);
         var paths = new Paths(a.Get("store-prefix") ?? "index/");
         var prefix = a.Get("clip-prefix") ?? ClipSegmentLayout.DefaultPrefix(paths);
-        var layout = new ClipSegmentLayout(prefix, a.Get("cap-mb") is { } sg ? long.Parse(sg) << 20 : ClipSegmentLayout.DefaultCapBytes);
+        var layout = new ClipSegmentLayout(prefix, a.Get("cap-mb") is { } sg ? long.Parse(sg) << 20 : ClipSegmentLayout.DefaultCapBytes, null, ClipSegmentLayout.DefaultNode(a.Get("node")));
         var ids = a.Positional.Skip(1).ToList();
         switch (sub)
         {
@@ -31,6 +31,45 @@ public static class ClipCommand
             {
                 var (m, t) = await ClipTextEncoder.EnsureLocalAsync(store, a.Get("model-prefix") ?? ClipTextEncoder.TestModelPrefix, default);
                 Console.WriteLine($"text tower: {m} ({new FileInfo(m).Length / 1048576.0:0} MB), tokenizer {t}");
+                return 0;
+            }
+            case "sample-run":
+            {   // clip sample-run <upload>... [--device cpu|cuda] [--threads N] [--save-vectors <store prefix>] [--compare-vectors <store prefix>] --clip-prefix index-test/...
+                // the step as it runs on a node: frames read from frames.zip, embedded on the device, segments written (the writer, under index-test/ only), with seconds for each part and the card's memory.
+                // The frame table and the owner's test vectors come from index-test/clip-metaclip2/; --save-vectors also puts the raw float16 rows in the store, --compare-vectors reads a saved set of another run (cosine per frame).
+                if (!layout.Prefix.StartsWith("index-test/", StringComparison.Ordinal)) throw new ArgumentException("sample-run writes only under index-test/");
+                OrtOptions.Device = OrtOptions.ParseDevice(a.Get("device") ?? Environment.GetEnvironmentVariable("INDEXNODE_DEVICE") ?? "cpu");
+                var tools = new Tools(http, cfg); int thr = a.Get("threads") is { } tt ? int.Parse(tt) : Math.Max(1, Environment.ProcessorCount / 2);
+                var vision = await Models.EnsureAsync(Models.MetaClipVision, http, default);
+                long version = DateTimeOffset.UtcNow.ToUnixTimeSeconds(); var writer = new ClipSegmentWriter(store, layout); var rep = new JsonArray(); long peakMb = 0;
+                long GpuMb() { try { var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("nvidia-smi", "--query-gpu=memory.used --format=csv,noheader,nounits") { RedirectStandardOutput = true, UseShellExecute = false })!; var o = p.StandardOutput.ReadToEnd(); p.WaitForExit(); return long.Parse(o.Trim().Split('\n')[0]); } catch { return -1; } }
+                using var poll = new Timer(_ => peakMb = Math.Max(peakMb, GpuMb()), null, 0, 1000);
+                foreach (var id in ids)
+                {
+                    var work = Path.Combine(Path.GetTempPath(), "clipsample-" + id); if (Directory.Exists(work)) Directory.Delete(work, true);
+                    var (tf16, tframes) = await LoadTestVectorsAsync(store, a.Get("test-prefix") ?? "index-test/clip-metaclip2/", id);
+                    var fdir = Path.Combine(work, "frames"); Directory.CreateDirectory(fdir);
+                    var sas = Environment.GetEnvironmentVariable("INDEXNODE_STORE_SAS") ?? cfg.Sas; var zf = new ClipFrames(store) { RawSas = sas, Hydrator = store as RestStore };
+                    var swRead = System.Diagnostics.Stopwatch.StartNew();
+                    await Parallel.ForEachAsync(Enumerable.Range(0, tframes.Count), new ParallelOptions { MaxDegreeOfParallelism = 8 }, async (i, ct2) =>
+                    { var fr = tframes[i]; await File.WriteAllBytesAsync(Path.Combine(fdir, $"{i:D6}.jpg"), await zf.FrameAsync(paths, id, fr.Chunk.ToString("D4"), fr.Off, (int)fr.Len, ct2), ct2); });
+                    double readS = swRead.Elapsed.TotalSeconds; var swEmb = System.Diagnostics.Stopwatch.StartNew();
+                    var f16 = await Clip.EmbedFramesAsync(tools, vision, fdir, tframes.Count, thr, _ => { }, default); double embS = swEmb.Elapsed.TotalSeconds;
+                    var swW = System.Diagnostics.Stopwatch.StartNew();
+                    var b = ClipStep.Build(id, tframes, f16, version);
+                    var m = await writer.PutAsync(id, b.Vectors, b.Codes, version, null /* a sample is written from scratch: an earlier sample's marker is not followed */, default);
+                    await store.PutAsync(paths.Video(id, ClipMarker.File), m.ToJson(), null, null, false, default, "application/json");
+                    if (a.Get("save-vectors") is { } sv) await store.PutAsync(sv + id + ".f16", f16, null, null, false, default, "application/octet-stream");
+                    double wS = swW.Elapsed.TotalSeconds;
+                    static string Cos(float[][] x, float[][] y) { var c = Enumerable.Range(0, Math.Min(x.Length, y.Length)).Select(i => (double)Clip.Dot(x[i], y[i])).OrderBy(v => v).ToArray(); return $"median {c[c.Length / 2]:F4} p1 {c[(int)(c.Length * 0.01)]:F4} min {c[0]:F4}"; }
+                    var mine = Clip.FromF16Bytes(f16); string vsTest = Cos(mine, Clip.FromF16Bytes(tf16)), vsOther = "";
+                    if (a.Get("compare-vectors") is { } cv) vsOther = Cos(mine, Clip.FromF16Bytes((await store.GetAsync(cv + id + ".f16", default))?.Data ?? throw new FileNotFoundException(cv + id + ".f16")));
+                    double total = readS + embS + wS;
+                    Console.WriteLine($"{id}: {tframes.Count} frames on {OrtOptions.Device}: read {readS:F1}s, embed {embS:F1}s ({tframes.Count / embS:F1} frames/s), write {wS:F1}s; {total:F1}s per drama; vs test vectors {vsTest}" + (vsOther != "" ? "; vs " + a.Get("compare-vectors") + " " + vsOther : ""));
+                    rep.Add(new JsonObject { ["upload"] = id, ["frames"] = tframes.Count, ["readS"] = Math.Round(readS, 1), ["embedS"] = Math.Round(embS, 1), ["fps"] = Math.Round(tframes.Count / embS, 1), ["writeS"] = Math.Round(wS, 1), ["secondsPerDrama"] = Math.Round(total, 1) });
+                    try { Directory.Delete(work, true); } catch { }
+                }
+                Console.WriteLine($"gpu memory peak {peakMb} MiB (nvidia-smi, whole card); writer: {writer.Stats}");
                 return 0;
             }
             case "text-bench":
@@ -53,8 +92,8 @@ public static class ClipCommand
             case "clear-sample":
             {   // deletes everything under the layout's prefix, only below index-test/ (a sample is rewritten from scratch)
                 if (!layout.Prefix.StartsWith("index-test/", StringComparison.Ordinal)) throw new ArgumentException("clear-sample works only under index-test/");
-                var all = await store.ListAsync(layout.Prefix, false, false, default); foreach (var e in all) await store.DeleteAsync(e.Name, default);
-                Console.WriteLine($"deleted {all.Count} blobs under {layout.Prefix}");
+                var all = await store.ListAsync(layout.Prefix, false, false, default); foreach (var e in all.Where(e => !e.Name.Contains("/cpuvec/"))) await store.DeleteAsync(e.Name, default);   // the CPU reference vectors of sample-run stay
+                Console.WriteLine($"deleted {all.Count(e => !e.Name.Contains("/cpuvec/"))} blobs under {layout.Prefix}");
                 return 0;
             }
             case "dry-run":
@@ -69,7 +108,7 @@ public static class ClipCommand
                     var (f16, frames) = await LoadTestVectorsAsync(store, a.Get("test-prefix") ?? "index-test/clip-metaclip2/", id);
                     if (!write) { report.Add(await ClipStep.DryRunAsync(store, paths, id, frames, f16, layout, version, default)); continue; }
                     var b = ClipStep.Build(id, frames, f16, version);
-                    var m = await writer.PutAsync(id, b.Vectors, b.Codes, version, await ClipStep.ReadMarkerAsync(store, paths, id, default), default);
+                    var m = await writer.PutAsync(id, b.Vectors, b.Codes, version, null /* a sample is written from scratch: an earlier sample's marker is not followed */, default);
                     await store.PutAsync(paths.Video(id, ClipMarker.File), m.ToJson(), null, null, false, default, "application/json");
                     report.Add(new JsonObject { ["upload"] = id, ["frames"] = frames.Count, ["codes"] = m.CodesBlob, ["vectors"] = m.VectorsBlob, ["vectorsBytes"] = b.Vectors.Length, ["codesBytes"] = b.Codes.Length, ["blockId"] = m.BlockId });
                 }
@@ -118,7 +157,12 @@ public static class ClipCommand
                 var q = string.Join(' ', ids); if (q.Length == 0) throw new ArgumentException("clip search \"<text>\"");
                 var enc = new ClipTextEncoder(store, a.Get("threads") is { } t ? int.Parse(t) : Math.Max(1, Environment.ProcessorCount / 2), a.Get("model-prefix") ?? ClipTextEncoder.TestModelPrefix);
                 var s = new ClipSegmentSearch(store, layout, enc.EmbedAsync);
-                var res = await s.SearchAsync(q, a.Get("k") is { } k ? int.Parse(k) : 20, a.Get("per-drama") is { } pd ? int.Parse(pd) : 0, default, a.Get("rerank") is { } rr ? int.Parse(rr) : null);
+                JsonObject res = null!;
+                for (int rep = 0, reps = a.Get("repeat") is { } rp ? int.Parse(rp) : 1; rep < reps; rep++)   // --repeat N: the 2nd and later searches are the steady state (segment table in memory)
+                {
+                    res = await s.SearchAsync(q, a.Get("k") is { } k ? int.Parse(k) : 20, a.Get("per-drama") is { } pd ? int.Parse(pd) : 0, default, a.Get("rerank") is { } rr ? int.Parse(rr) : null);
+                    var tm = res["timings"]!; if (reps > 1) Console.WriteLine($"search {rep + 1}: ops {tm["storeOps"]} (lists/state {tm["listOps"]}, scan reads {tm["scanReads"]}, rerank reads {tm["rerankReads"]}), text {tm["textMs"]} ms, total {tm["totalMs"]} ms");
+                }
                 foreach (var h in res["hits"]!.AsArray()) Console.WriteLine($"{(string)h!["upload"]!}  {(string)h["timestamp"]!}  {(double)h["score"]!:F4}  {(string)h["url"]!}");
                 Console.WriteLine(res["timings"]!.ToJsonString());
                 return 0;

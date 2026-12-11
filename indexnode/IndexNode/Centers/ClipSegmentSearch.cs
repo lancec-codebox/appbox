@@ -46,41 +46,52 @@ public static class ClipSegIndex
     public static SegInfo FromBytes(string blob, byte[] seg) => new(blob, null, seg.Length, ClipRecord.Walk(seg));
 }
 
-/// <summary>The block lists of the segments, kept for <see cref="Ttl"/>: a search needs them for record offsets and costs one Get Block List a segment only when they are older. Every read of a segment is conditional on its ETag, so a stale list is caught, not trusted.</summary>
+/// <summary>
+/// The segment table the check server keeps in memory (owner 2026-12-11): the list of segments (a listing of the codes folder: the segments are per node, so there is no segments.json) and each segment's block list. A block list is read once and kept: every read of a segment
+/// is conditional on the ETag it was listed under, so a segment that changed (a node's open one on a build, any one on a re-code or removal) fails its next read and only that segment is listed again (<see cref="Invalidate"/>). The folder is listed again at most once
+/// every <see cref="StateTtl"/> (and after an invalidation, or when a candidate's vectors segment is not one it knows). In steady state a search costs no list and no block-list read.
+/// </summary>
 public sealed class ClipSegmentIndex(IStore store, ClipSegmentLayout layout)
 {
-    public TimeSpan Ttl { get; init; } = TimeSpan.FromSeconds(30);
-    readonly ConcurrentDictionary<string, (SegInfo Info, DateTime At)> cache = new();
+    public TimeSpan StateTtl { get; init; } = TimeSpan.FromMinutes(1);
+    readonly ConcurrentDictionary<string, SegInfo> cache = new();
     long listGets; public long ListGets => Interlocked.Read(ref listGets);
 
-    public async Task<(SegInfo Info, bool Fetched)> GetAsync(ClipKind kind, int seg, bool refresh, CancellationToken ct)
+    /// <summary>A segment's block list: from memory, else one Get Block List. refresh lists it again.</summary>
+    public async Task<(SegInfo Info, bool Fetched)> GetAsync(string blob, bool refresh, CancellationToken ct)
     {
-        var blob = layout.Blob(kind, seg);
-        if (!refresh && cache.TryGetValue(blob, out var c) && DateTime.UtcNow - c.At < Ttl) return (c.Info, false);
+        if (!refresh && cache.TryGetValue(blob, out var c)) return (c, false);
         var info = SegInfo.From(blob, await store.GetBlockListAsync(blob, ct)); Interlocked.Increment(ref listGets);
-        cache[blob] = (info, DateTime.UtcNow);
+        cache[blob] = info;
         return (info, true);
     }
 
-    ClipSegState? state; DateTime stateAt;
-    /// <summary>segments.json (cached like the lists): how many segments of a kind there are. Without the file, segment 0 only.</summary>
-    public async Task<(ClipSegState State, bool Fetched)> StateAsync(bool refresh, CancellationToken ct)
+    /// <summary>Forgets what is known of a segment that changed (null: all of them) and makes the next search list the folder again.</summary>
+    public void Invalidate(string? blob)
     {
-        if (!refresh && state != null && DateTime.UtcNow - stateAt < Ttl) return (state, false);
-        var c = await store.GetAsync(layout.StateBlob, ct); Interlocked.Increment(ref listGets);
-        state = ClipSegState.TryParse(c?.Data) ?? new ClipSegState(0, 0); stateAt = DateTime.UtcNow; return (state, true);
+        if (blob == null) cache.Clear(); else cache.TryRemove(blob, out _);
+        listAt = DateTime.MinValue;
+    }
+
+    string[]? codeBlobs; DateTime listAt;
+    /// <summary>The codes segments (all nodes'), from a listing of the folder, again at most once every <see cref="StateTtl"/>.</summary>
+    public async Task<(string[] Blobs, bool Fetched)> ListAsync(bool refresh, CancellationToken ct)
+    {
+        if (!refresh && codeBlobs != null && DateTime.UtcNow - listAt < StateTtl) return (codeBlobs, false);
+        var l = await store.ListAsync(layout.Dir(ClipKind.Codes), false, false, ct); Interlocked.Increment(ref listGets);
+        codeBlobs = l.Select(e => e.Name).Where(n => ClipSegmentLayout.NumberOf(n) != null && n.EndsWith(".bin", StringComparison.Ordinal)).Order(StringComparer.Ordinal).ToArray(); listAt = DateTime.UtcNow; return (codeBlobs, true);
     }
 
     public async Task<(SegInfo[] Segs, int Fetched)> AllAsync(ClipKind kind, bool refresh, CancellationToken ct)
     {
-        var (st, sf) = await StateAsync(refresh, ct);
-        var r = await Task.WhenAll(Enumerable.Range(0, st.Open(kind) + 1).Select(i => GetAsync(kind, i, refresh, ct)));
+        var (names, sf) = await ListAsync(refresh, ct);
+        var r = await Task.WhenAll(names.Select(n => GetAsync(n, refresh, ct)));
         return (r.Select(x => x.Info).ToArray(), r.Count(x => x.Fetched) + (sf ? 1 : 0));
     }
 }
 
 /// <summary>One candidate of the codes pass: its code score and the frame (time and where its JPEG lies), so the vectors read after the scan needs nothing of the codes.</summary>
-public sealed record ClipCand(float Score, string Upload, int Row, ClipFrame Frame, int VectorsSeg);
+public sealed record ClipCand(float Score, string Upload, int Row, ClipFrame Frame, int VectorsSeg, string CodesBlob);
 
 /// <summary>
 /// The second flavor of <see cref="BatchedBlobScan{TReq,TRes}"/> (the first is <see cref="StreamedCodesScan"/>): the clip codes segments. A request is a query's lookup table and K; the scan reads every drama's record in every codes segment
@@ -185,7 +196,7 @@ public sealed class ClipCodesScan(IStore store)
                         {
                             float sc = ClipCodes.Score(rec.Slice(ClipRecord.HeaderBytes + row * h.RowBytes, h.RowBytes), q.Lut);
                             if (heap.Count >= k) { if (!heap.TryPeek(out _, out var min) || sc <= min) continue; heap.Dequeue(); }
-                            heap.Enqueue(new ClipCand(sc, b.Upload, row, ClipRecord.Frame(rec, h, row), h.Link), sc);
+                            heap.Enqueue(new ClipCand(sc, b.Upload, row, ClipRecord.Frame(rec, h, row), h.Link, g.Seg.Blob), sc);
                         }
                     }
                 }
@@ -286,8 +297,8 @@ public sealed class ClipSegmentSearch(IStore store, ClipSegmentLayout layout, Fu
         var v = await embed(q, ct); double textMs = sw.Elapsed.TotalMilliseconds;
         for (int attempt = 0; ; attempt++)
         {
-            try { return await OnceAsync(q, k, perDrama, rr, v, textMs, sw, attempt > 0, ct); }
-            catch (ScanStaleException e) when (attempt == 0) { Interlocked.Increment(ref stale); Log.Info("serve: clip search: " + e.Message + "; listing again"); }
+            try { return await OnceAsync(q, k, perDrama, rr, v, textMs, sw, false, ct); }
+            catch (ScanStaleException e) when (attempt < 3) { Interlocked.Increment(ref stale); Index.Invalidate(e.Blob); Log.Info("serve: clip search: " + e.Message + "; listing that segment again"); }
         }
     }
 
@@ -302,10 +313,11 @@ public sealed class ClipSegmentSearch(IStore store, ClipSegmentLayout layout, Fu
         var cands = found.Top;
 
         // the vectors segments that hold candidates: their block lists (cached), then one read per run of rows of a drama's block
-        var segsNeeded = cands.Select(c => c.VectorsSeg).Distinct().ToList();
-        var vecInfos = new Dictionary<int, SegInfo>();
+        var vecBlobOf = (ClipCand c) => layout.VectorsOf(c.CodesBlob, c.VectorsSeg);
+        var segsNeeded = cands.Select(vecBlobOf).Distinct().ToList();
+        var vecInfos = new Dictionary<string, SegInfo>();
         using (StoreMeter.Current.OutsideStep())
-            foreach (var r in await Task.WhenAll(segsNeeded.Select(async s => (s, (await Index.GetAsync(ClipKind.Vectors, s, refresh, ct))))))
+            foreach (var r in await Task.WhenAll(segsNeeded.Select(async s => (s, (await Index.GetAsync(s, refresh, ct))))))
             { vecInfos[r.s] = r.Item2.Info; if (r.Item2.Fetched) listOps++; }
         int left = OpBudget - StepMargin;   // in the step: the rerank's reads (+ the segments.json state read and a few spare); lists and the scan are outside it
         int rowBytes = Clip.Dim * 2;
@@ -314,7 +326,7 @@ public sealed class ClipSegmentSearch(IStore store, ClipSegmentLayout layout, Fu
         var items = new List<(ClipCand C, SegInfo Seg, long Off)>(); var noBlock = new HashSet<string>();
         foreach (var c in cands)
         {
-            var seg = vecInfos[c.VectorsSeg]; var blk = seg.Find(c.Upload);
+            var seg = vecInfos[vecBlobOf(c)]; var blk = seg.Find(c.Upload);
             if (blk == null) { noBlock.Add(c.Upload); continue; }   // its vectors are not there (yet): no rerank for it
             items.Add((c, seg, blk.Off + ClipRecord.HeaderBytes + (long)c.Row * rowBytes));
         }
@@ -352,7 +364,7 @@ public sealed class ClipSegmentSearch(IStore store, ClipSegmentLayout layout, Fu
                 int len = (int)(x.R.To - x.R.From);
                 var rd = await store.GetRangeAsync(x.R.Seg.Blob, x.R.From, len, x.R.Seg.ETag, ct);
                 Interlocked.Increment(ref reads);
-                if (rd.Mismatch || rd.Data == null || rd.Data.Length != len) throw new ScanStaleException($"{x.R.Seg.Blob} changed or is short at {x.R.From}");
+                if (rd.Mismatch || rd.Data == null || rd.Data.Length != len) throw new ScanStaleException($"{x.R.Seg.Blob} changed or is short at {x.R.From}", x.R.Seg.Blob);
                 Interlocked.Add(ref rerankBytes, len);
                 foreach (var it in x.Items)
                 {
@@ -405,9 +417,9 @@ public static class ClipServing
 {
     public static ClipSegmentSearch Create(IStore store, Paths paths, Args a, int threads)
     {
-        var layout = new ClipSegmentLayout(a.Get("clip-prefix") ?? ClipSegmentLayout.DefaultPrefix(paths), a.Get("clip-cap-mb") is { } n ? long.Parse(n) << 20 : ClipSegmentLayout.DefaultCapBytes);
+        var layout = new ClipSegmentLayout(a.Get("clip-prefix") ?? ClipSegmentLayout.DefaultPrefix(paths), a.Get("clip-cap-mb") is { } n ? long.Parse(n) << 20 : ClipSegmentLayout.DefaultCapBytes, null, ClipSegmentLayout.DefaultNode(a.Get("node")));
         var enc = new ClipTextEncoder(store, threads, a.Get("clip-model-prefix") ?? ClipTextEncoder.TestModelPrefix);
-        Console.WriteLine($"serve: clip search over {layout.Prefix} (fill-order segments, cap {layout.CodesCap >> 20} MB), text tower from {a.Get("clip-model-prefix") ?? ClipTextEncoder.TestModelPrefix}");
+        Console.WriteLine($"serve: clip search over {layout.Prefix} (a node's own open segments, cap {layout.CodesCap >> 20} MB), text tower from {a.Get("clip-model-prefix") ?? ClipTextEncoder.TestModelPrefix}");
         return new ClipSegmentSearch(store, layout, enc.EmbedAsync) { Scan = new ClipCodesScan(store) { Threads = threads, OpBudget = a.Get("clip-op-budget") is { } ob ? int.Parse(ob) : 80 }, OpBudget = a.Get("clip-op-budget") is { } ob2 ? int.Parse(ob2) : 80 };
     }
 }
