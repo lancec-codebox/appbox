@@ -8,8 +8,8 @@ namespace IndexNode;
 
 public enum ClipKind : byte { Codes = 1, Vectors = 2 }
 
-/// <summary>One frame of a clip record: its video time and where its JPEG lies (frames.zip chunk number, byte offset and length in that chunk's mjpeg), as the frame reader needs.</summary>
-public readonly record struct ClipFrame(float T, uint Chunk, uint Off, uint Len);
+/// <summary>One frame of a clip record: its ROW in the drama's frames file (the sscd/scene rows: same order, count and times), its video time and where its JPEG lies (frames.zip chunk number, byte offset and length in that chunk's mjpeg), as the frame reader needs.</summary>
+public readonly record struct ClipFrame(float T, uint Chunk, uint Off, uint Len, uint Row = 0);
 
 /// <summary>What a record's first 256 bytes say.</summary>
 public sealed record ClipHead(ClipKind Kind, int Version, int Total, int Frames, int Dim, int RowBytes, int TableOff, long RecVersion, string Upload, string Model, string Scheme, int Link = 0)
@@ -23,11 +23,11 @@ public sealed record ClipHead(ClipKind Kind, int Version, int Total, int Frames,
 ///   0 "CLPS", 4 u16 format version (1), 6 u8 kind (1 codes, 2 vectors), 8 u32 total length, 12 u32 frames, 16 u16 dim, 18 u16 row bytes, 20 u32 table offset, 24 u32 record version (low 32 bits of the block id's version), 28 u32 link (a codes record: the number of the vectors segment holding the same drama; else 0),
 ///   32 upload id (48 bytes, zero padded), 80 model id (96 bytes), 176 code scheme (16 bytes), the rest of the 256 header bytes zero;
 ///   payload: frames x row bytes (codes: dim/8 bytes a frame, sign bits; vectors: dim float16, L2-normalised), then
-///   the frame table: frames x 16 bytes (f32 time, u32 chunk, u32 offset, u32 length). A record's length is in its first 12 bytes, so a reader walks a segment from its block list or from the records themselves.
+///   the frame table: frames x 20 bytes (f32 time, u32 chunk, u32 offset, u32 length, u32 frames-file row). A record's length is in its first 12 bytes, so a reader walks a segment from its block list or from the records themselves.
 /// </summary>
 public static class ClipRecord
 {
-    public const int HeaderBytes = 256, TableRowBytes = 16, Version = 1;
+    public const int HeaderBytes = 256, TableRowBytes = 20, Version = 1;
     static readonly byte[] Magic = "CLPS"u8.ToArray();
 
     public static byte[] Build(ClipKind kind, string upload, string model, string scheme, int dim, IReadOnlyList<ClipFrame> frames, ReadOnlySpan<byte> payload, long recVersion)
@@ -50,7 +50,7 @@ public static class ClipRecord
         foreach (var f in frames)
         {
             BinaryPrimitives.WriteSingleLittleEndian(b.AsSpan(o), f.T); BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(o + 4), f.Chunk);
-            BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(o + 8), f.Off); BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(o + 12), f.Len); o += TableRowBytes;
+            BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(o + 8), f.Off); BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(o + 12), f.Len); BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(o + 16), f.Row); o += TableRowBytes;
         }
         return b;
     }
@@ -99,7 +99,7 @@ public static class ClipRecord
     public static ClipFrame Frame(ReadOnlySpan<byte> rec, ClipHead h, int row)
     {
         var t = rec[(h.TableOff + row * TableRowBytes)..];
-        return new ClipFrame(BinaryPrimitives.ReadSingleLittleEndian(t), BinaryPrimitives.ReadUInt32LittleEndian(t[4..]), BinaryPrimitives.ReadUInt32LittleEndian(t[8..]), BinaryPrimitives.ReadUInt32LittleEndian(t[12..]));
+        return new ClipFrame(BinaryPrimitives.ReadSingleLittleEndian(t), BinaryPrimitives.ReadUInt32LittleEndian(t[4..]), BinaryPrimitives.ReadUInt32LittleEndian(t[8..]), BinaryPrimitives.ReadUInt32LittleEndian(t[12..]), BinaryPrimitives.ReadUInt32LittleEndian(t[16..]));
     }
 
     public static ClipFrame[] Table(ReadOnlySpan<byte> rec, ClipHead h) { var r = new ClipFrame[h.Frames]; for (int i = 0; i < r.Length; i++) r[i] = Frame(rec, h, i); return r; }
@@ -144,10 +144,10 @@ public sealed class ClipSegmentLayout(string prefix, long capBytes = ClipSegment
     public string VectorsOf(string codesBlob, int link) => Blob(ClipKind.Vectors, NodeOf(codesBlob) ?? Node, link);
 }
 
-/// <summary>The drama's own small marker, videos/&lt;id&gt;/clip.json: the step's done marker (a different model counts as not done) and where its blocks are.</summary>
+/// <summary>The drama's segment marker, videos/&lt;id&gt;/clipseg.json: where its block of retained frames lies (written at the group step or when the clip output arrives, whichever is second). The clip step's own done marker is clip.json (<see cref="ClipOutput"/>).</summary>
 public sealed record ClipMarker(string Model, string Scheme, int Dim, int Frames, string CodesBlob, string VectorsBlob, string BlockId, long Version, string Preprocessing)
 {
-    public const string File = "clip.json";
+    public const string File = "clipseg.json";
     public byte[] ToJson() => JsonSerializer.SerializeToUtf8Bytes(new
     {
         v = 1, model = Model, scheme = Scheme, dim = Dim, dtype = "float16", normalised = true, frames = Frames, segments = new { codes = CodesBlob, vectors = VectorsBlob }, blockId = BlockId, version = Version, preprocessing = Preprocessing,
@@ -191,12 +191,13 @@ public static class ClipSegmentReader
         }
     }
 
-    /// <summary>The job's clip vectors for the current model, or null (no clip.json, another model, no block). Only a store job has segments.</summary>
+    /// <summary>The job's FULL clip output for the current model (every frame, row i = the frames file's row i), or null (no clip.json, another model).</summary>
     public static async Task<ClipVectors?> ReadVectorsAsync(IJobSource src, CancellationToken ct)
     {
-        if (src is not StoreJob sj) return null;
-        var marker = ClipMarker.TryParse(await sj.ReadAsync(ClipMarker.File, ct));
-        return marker is { IsCurrent: true } ? await ReadVectorsAsync(sj.Store, marker, sj.JobId, ct) : null;
+        if (!ClipOutput.IsCurrent(await src.ReadAsync(ClipOutput.DoneFile, ct))) return null;
+        var f16 = await src.ReadAsync(ClipOutput.VectorsFile, ct); var tb = await src.ReadAsync(ClipOutput.TableFile, ct); if (f16 == null || tb == null) return null;
+        var table = ClipOutput.ParseTable(tb); if (f16.Length != table.Length * Clip.Dim * 2) return null;
+        return new ClipVectors(new ClipHead(ClipKind.Vectors, ClipRecord.Version, 0, table.Length, Clip.Dim, Clip.Dim * 2, 0, 0, "", Clip.ModelId, ""), f16, table);
     }
 }
 
@@ -306,7 +307,7 @@ public static class ClipStep
     public static List<ClipFrame> FrameTable(ChunkDir fs)
     {
         var t = new List<ClipFrame>(fs.Count);
-        foreach (var c in fs.Chunks) foreach (var f in c.Frames) t.Add(new ClipFrame((float)f.T, uint.TryParse(c.Chunk, out var n) ? n : 0, f.Off < 0 ? 0 : (uint)f.Off, (uint)f.Len));
+        foreach (var c in fs.Chunks) foreach (var f in c.Frames) t.Add(new ClipFrame((float)f.T, uint.TryParse(c.Chunk, out var n) ? n : 0, f.Off < 0 ? 0 : (uint)f.Off, (uint)f.Len, (uint)t.Count));
         return t;
     }
 
@@ -318,17 +319,6 @@ public static class ClipStep
     }
 
     public static async Task<ClipMarker?> ReadMarkerAsync(IStore store, Paths paths, string upload, CancellationToken ct) => ClipMarker.TryParse((await store.GetAsync(paths.Video(upload, ClipMarker.File), ct))?.Data);
-
-    /// <summary>Writes vectors segment, codes segment, then clip.json (the done marker last, so a drama with a marker always has both blocks). A re-run replaces the drama's blocks where the old marker says they are.</summary>
-    public static async Task<(ClipWriteStats Stats, ClipMarker Marker)> WriteAsync(IStore store, Paths paths, string upload, ChunkDir fs, byte[] f16, CancellationToken ct, ClipSegmentLayout? layout = null, long? version = null)
-    {
-        layout ??= new ClipSegmentLayout(ClipSegmentLayout.DefaultPrefix(paths), node: ClipSegmentLayout.DefaultNode());
-        var b = Build(upload, FrameTable(fs), f16, version ?? DateTimeOffset.UtcNow.ToUnixTimeSeconds());
-        var w = new ClipSegmentWriter(store, layout);
-        var m = await w.PutAsync(upload, b.Vectors, b.Codes, version ?? DateTimeOffset.UtcNow.ToUnixTimeSeconds(), await ReadMarkerAsync(store, paths, upload, ct), ct);
-        await store.PutAsync(paths.Video(upload, ClipMarker.File), m.ToJson(), null, null, false, ct, "application/json");
-        return (w.Stats, m);
-    }
 
     /// <summary>The dry run (owner rule: show it before any writer runs): what a write would do and where, from segments.json and the open segments' block lists (reads only, nothing written, nothing opened).</summary>
     public static async Task<JsonObject> DryRunAsync(IStore store, Paths paths, string upload, IReadOnlyList<ClipFrame> frames, byte[] f16, ClipSegmentLayout layout, long version, CancellationToken ct)
@@ -353,5 +343,129 @@ public static class ClipStep
             ["upload"] = upload, ["frames"] = frames.Count, ["model"] = Clip.ModelId, ["placement"] = "node " + layout.Node, ["writes"] = new JsonArray(vec, cod, new JsonObject { ["kind"] = "marker", ["blob"] = paths.Video(upload, ClipMarker.File), ["bytes"] = marker.ToJson().Length, ["ops"] = "Put Blob" }),
             ["opsPerDrama"] = old != null ? 7 : 11, ["bytesPerDrama"] = b.Vectors.Length + b.Codes.Length + marker.ToJson().Length, ["marker"] = JsonNode.Parse(marker.ToJson()),
         };
+    }
+}
+
+/// <summary>
+/// The clip step's own output (owner 2026-12-10): EVERY frame embedded, one-to-one with the drama's frames file (sscd/scene rows: same order, same count, same times). videos/&lt;id&gt;/clip.f16 = frames x dim float16, L2-normalised; clip.table = frames x 20 bytes
+/// (f32 time, u32 chunk, u32 offset, u32 length, u32 row); clip.json = the done marker, written last. No segment is written here: segments hold the retained frames only and are written by <see cref="ClipSync"/>.
+/// </summary>
+public static class ClipOutput
+{
+    public const string DoneFile = "clip.json", VectorsFile = "clip.f16", TableFile = "clip.table";
+
+    public static byte[] DoneJson(int frames) => JsonSerializer.SerializeToUtf8Bytes(new { v = 2, model = Clip.ModelId, dim = Clip.Dim, dtype = "float16", normalised = true, frames, vectors = VectorsFile, table = TableFile, preprocessing = Clip.Preprocessing,
+        note = "every frame's clip vector, row i = row i of the frames file; the search segments hold only the retained rows and are written at the group step" }, new JsonSerializerOptions { WriteIndented = true });
+
+    public static bool IsCurrent(byte[]? json)
+    {
+        if (json == null) return false;
+        try { var j = JsonNode.Parse(json)?.AsObject(); return j != null && (string?)j["model"] == Clip.ModelId && (int?)j["dim"] == Clip.Dim && ((int?)j["frames"] ?? 0) > 0; }
+        catch (JsonException) { return false; }
+    }
+
+    public static byte[] TableBytes(IReadOnlyList<ClipFrame> t)
+    {
+        var b = new byte[t.Count * ClipRecord.TableRowBytes]; int o = 0;
+        foreach (var f in t)
+        {
+            BinaryPrimitives.WriteSingleLittleEndian(b.AsSpan(o), f.T); BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(o + 4), f.Chunk); BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(o + 8), f.Off);
+            BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(o + 12), f.Len); BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(o + 16), f.Row); o += ClipRecord.TableRowBytes;
+        }
+        return b;
+    }
+
+    public static ClipFrame[] ParseTable(byte[] b)
+    {
+        if (b.Length % ClipRecord.TableRowBytes != 0) throw new InvalidDataException("clip.table: not a whole number of rows");
+        var r = new ClipFrame[b.Length / ClipRecord.TableRowBytes];
+        for (int i = 0; i < r.Length; i++) { var t = b.AsSpan(i * ClipRecord.TableRowBytes); r[i] = new ClipFrame(BinaryPrimitives.ReadSingleLittleEndian(t), BinaryPrimitives.ReadUInt32LittleEndian(t[4..]), BinaryPrimitives.ReadUInt32LittleEndian(t[8..]), BinaryPrimitives.ReadUInt32LittleEndian(t[12..]), BinaryPrimitives.ReadUInt32LittleEndian(t[16..])); }
+        return r;
+    }
+
+    /// <summary>The table of the stored frames with each row numbered: row i is the i-th frame of the frames file.</summary>
+    public static List<ClipFrame> Table(ChunkDir fs) => ClipStep.FrameTable(fs);
+
+    public static async Task WriteAsync(IStore store, Paths paths, string id, IReadOnlyList<ClipFrame> table, byte[] f16, CancellationToken ct)
+    {
+        if (f16.Length != table.Count * Clip.Dim * 2) throw new InvalidOperationException($"clip: {f16.Length / (Clip.Dim * 2)} vectors for {table.Count} frames");
+        var rows = table.Select((f, i) => f with { Row = (uint)i }).ToList();
+        await store.PutAsync(paths.Video(id, VectorsFile), f16, null, null, false, ct, "application/octet-stream");
+        await store.PutAsync(paths.Video(id, TableFile), TableBytes(rows), null, null, false, ct, "application/octet-stream");
+        await store.PutAsync(paths.Video(id, DoneFile), DoneJson(rows.Count), null, null, false, ct, "application/json");   // the done marker last
+    }
+
+    public static async Task<(byte[] F16, ClipFrame[] Table)?> ReadAsync(IStore store, Paths paths, string id, CancellationToken ct)
+    {
+        if (!IsCurrent((await store.GetAsync(paths.Video(id, DoneFile), ct))?.Data)) return null;
+        var f = (await store.GetAsync(paths.Video(id, VectorsFile), ct))?.Data; var t = (await store.GetAsync(paths.Video(id, TableFile), ct))?.Data; if (f == null || t == null) return null;
+        var table = ParseTable(t); return f.Length == table.Length * Clip.Dim * 2 ? (f, table) : null;
+    }
+}
+
+/// <summary>
+/// Writes a drama's record of RETAINED frames into the segments (owner 2026-12-10). Both the group step (right after it decides retention) and the clip step (when its output arrives) call <see cref="SyncAsync"/>; whichever comes second finds the other's
+/// result and writes; the first finds nothing to do and returns. The block id is derived from the kept rows, the model and the scheme, so writing twice, in either order, leaves one block and the second write is a no-op; a re-group that changes the kept set
+/// replaces the drama's block in place (the ETag-conditional commit). Every row carries its frames-file row.
+/// </summary>
+public static class ClipSync
+{
+    public sealed record Outcome(string State, int Kept, int Total, ClipMarker? Marker, ClipWriteStats? Stats);
+
+    /// <summary>The block's version: a stable number from the model, scheme, frame count and kept rows (1..9,999,999,998, as the block id allows).</summary>
+    public static long BlockVersion(IReadOnlyList<int> rows, int total)
+    {
+        var head = Encoding.UTF8.GetBytes($"{Clip.ModelId}|{ClipCodes.Scheme}|{Clip.Dim}|{total}|"); var all = new byte[head.Length + rows.Count * 4]; head.CopyTo(all, 0);
+        for (int i = 0; i < rows.Count; i++) BinaryPrimitives.WriteInt32LittleEndian(all.AsSpan(head.Length + i * 4), rows[i]);
+        return (long)(BinaryPrimitives.ReadUInt64LittleEndian(System.Security.Cryptography.SHA256.HashData(all)) % 9_999_999_998UL) + 1;
+    }
+
+    public static async Task<Outcome> WriteRowsAsync(IStore store, Paths paths, ClipSegmentLayout layout, string id, byte[] f16, IReadOnlyList<ClipFrame> table, IReadOnlyList<int> rows, CancellationToken ct)
+    {
+        if (rows.Count == 0) return new("empty", 0, table.Count, null, null);
+        var existing = await ClipStep.ReadMarkerAsync(store, paths, id, ct); long version = BlockVersion(rows, table.Count);
+        if (existing is { IsCurrent: true } && existing.BlockId == ClipSegmentWriter.BlockIdFor(id, version) && existing.Frames == rows.Count) return new("unchanged", rows.Count, table.Count, existing, null);
+        var sub = new byte[rows.Count * Clip.Dim * 2]; var fr = new ClipFrame[rows.Count];
+        for (int k = 0; k < rows.Count; k++) { int r = rows[k]; Buffer.BlockCopy(f16, r * Clip.Dim * 2, sub, k * Clip.Dim * 2, Clip.Dim * 2); fr[k] = table[r] with { Row = (uint)r }; }
+        var b = ClipStep.Build(id, fr, sub, version); var w = new ClipSegmentWriter(store, layout);
+        var m = await w.PutAsync(id, b.Vectors, b.Codes, version, existing, ct);
+        await store.PutAsync(paths.Video(id, ClipMarker.File), m.ToJson(), null, null, false, ct, "application/json");
+        return new(existing == null ? "written" : "replaced", rows.Count, table.Count, m, w.Stats);
+    }
+
+    /// <summary>The frames-file rows a retained file holds: its times matched, in order, against the clip output's times (which are the frames file's).</summary>
+    public static async Task<int[]> RowsOfRetainedAsync(IStore store, string retainedFile, IReadOnlyList<ClipFrame> table, CancellationToken ct)
+    {
+        var z = await FramesReader.OpenAsync(store, retainedFile, ct) ?? throw new FileNotFoundException(retainedFile); var h = await z.ReadHeaderAsync(ct);
+        var blocks = await z.ReadBlocksAsync(Enumerable.Range(0, h.K).ToList(), CenterSearch.MergeGap, CenterSearch.MaxMerged, ct);
+        var times = new List<float>(); foreach (var (_, m) in blocks) times.AddRange(m.Times); times.Sort();
+        var rows = new List<int>(times.Count); int at = 0;
+        foreach (var t in times)
+        {
+            while (at < table.Count && table[at].T != t) at++;
+            if (at >= table.Count) throw new InvalidDataException($"{retainedFile}: a retained frame at {t} s is not in the clip output");
+            rows.Add(at++);
+        }
+        return [.. rows];
+    }
+
+    /// <summary>
+    /// Writes the drama's record if both halves are there. <paramref name="keepRows"/> (the group step knows them) else the grouping record's retained file decides: its frames when it has one, all rows otherwise.
+    /// <paramref name="frameTimes"/> (the group step's own frames) must equal the clip output's times row for row: the 1:1 rule.
+    /// </summary>
+    public static async Task<Outcome> SyncAsync(IStore store, Paths paths, string id, CancellationToken ct, ClipSegmentLayout? layout = null, IReadOnlyList<int>? keepRows = null, IReadOnlyList<float>? frameTimes = null, string? node = null)
+    {
+        var rec = (await VideoJson.ReadAsync(store, paths, id, ct))?.Root["grouping"] as JsonObject; if (rec == null) return new("waiting for the group step", 0, 0, null, null);
+        if (await ClipOutput.ReadAsync(store, paths, id, ct) is not { } o) return new("waiting for the clip step", 0, 0, null, null);
+        var (f16, table) = o; int total = (int?)rec["frames"] ?? 0;
+        if (total > 0 && total != table.Length) throw new InvalidDataException($"{id}: the clip output has {table.Length} frames, the frames file {total}");
+        if (frameTimes != null)
+        {
+            if (frameTimes.Count != table.Length) throw new InvalidDataException($"{id}: the clip output has {table.Length} frames, the frames file {frameTimes.Count}");
+            for (int i = 0; i < table.Length; i++) if (table[i].T != frameTimes[i]) throw new InvalidDataException($"{id}: clip row {i} is at {table[i].T} s, the frames file row at {frameTimes[i]} s");
+        }
+        IReadOnlyList<int> rows = keepRows ?? ((string?)rec["retainedFile"] is { Length: > 0 } rf ? await RowsOfRetainedAsync(store, rf, table, ct) : Enumerable.Range(0, table.Length).ToArray());
+        layout ??= new ClipSegmentLayout(ClipSegmentLayout.DefaultPrefix(paths), node: ClipSegmentLayout.DefaultNode(node));
+        return await WriteRowsAsync(store, paths, layout, id, f16, table, rows, ct);
     }
 }

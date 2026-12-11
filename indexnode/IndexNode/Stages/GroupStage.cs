@@ -37,6 +37,8 @@ public sealed class GroupStage(IStore store, PreCheckSettings? settings = null) 
     public string? LastLine { get; private set; }
     /// <summary>The retained vectors the step would write (dry run): frames kept of the drama's total.</summary>
     public (int Kept, int Total)? LastRetained { get; private set; }
+    /// <summary>What the last step's segment write did (written, replaced, unchanged, or which half it waits for).</summary>
+    public ClipSync.Outcome? LastClipSync { get; private set; }
 
     /// <summary>Test seam: called with the number of frames each search call handles (the frames actually searched, sample and full pass alike).</summary>
     public Action<int>? OnSearch { get; init; }
@@ -150,7 +152,7 @@ public sealed class GroupStage(IStore store, PreCheckSettings? settings = null) 
 
     async Task WriteAsync(JobContext ctx, string id, long seq, GroupProposal prop, IReadOnlyList<(double T, byte[] F16)> own, int? covered, int total, int sampled, int sampleCovered, List<JsonObject> stretches, FrameBest?[]? best, PreCheckSettings s, CancellationToken ct, Func<string>? split, IReadOnlyList<string>? dedupAgainst = null, int dedupFrames = 0)
     {
-        var paths = ctx.Paths; int kept = total; string? retained = null; var wsw = Stopwatch.StartNew();
+        var paths = ctx.Paths; int kept = total; string? retained = null; List<int>? keptRows = null; var wsw = Stopwatch.StartNew();
         ctx.GroupJoin = prop.Kind == GroupProposal.JoinKind ? prop.JoinUpload : null; ctx.GroupJoinKind = prop.Kind;   // the group step's done line carries the join (queue state: JoinOf)
         bool retain = s.RetainEnabled && covered != null && total > 0 && best != null && prop.Kind == GroupProposal.JoinKind && !prop.Mixed;   // 0.13.13: no retain.f gate: every join keeps only its frames unique among the group's earlier members (at least one)
         if (retain)
@@ -162,7 +164,7 @@ public sealed class GroupStage(IStore store, PreCheckSettings? settings = null) 
             var built = CentersStep.Build(id, f16, keep.Select(i => own[i].T).ToList(), Math.Max(1, ctx.ThreadShare()));
             var bin = FramesFile.FromCenters(built.Bin, seq); var name = paths.RetainedFile(id);
             if (!DryRun) { await store.PutAsync(name, bin, null, null, false, ct, "application/octet-stream"); await store.SetMetadataAsync(name, FramesFile.Metadata(bin), null, ct); }
-            kept = keep.Count; retained = name;
+            kept = keep.Count; retained = name; keptRows = keep;
         }
         else if (store != null && !DryRun) { try { await store.DeleteAsync(paths.RetainedFile(id), null, ct); } catch (Exception e) when (e is StorageException { Status: 404 } || e is FileNotFoundException) { } }   // a re-run that no longer retains removes the old file
         var rec = new JsonObject
@@ -175,6 +177,9 @@ public sealed class GroupStage(IStore store, PreCheckSettings? settings = null) 
         };
         LastRecord = rec; LastRetained = retained == null ? null : (kept, total);
         if (!DryRun) await VideoJson.UpdateAsync(store, paths, id, root => root["grouping"] = rec, ct);
+        // owner 2026-12-10: the segment record of the RETAINED frames is written now (the kept rows of a retained drama, all rows otherwise); if the clip output is not there yet, the clip step writes it when it finishes (ClipSync.SyncAsync is the same call)
+        if (!DryRun) try { var o = await ClipSync.SyncAsync(store, paths, id, ct, null, keptRows, own.Count == total && total > 0 ? own.Select(f => f.T == 0 ? 0f : (float)f.T).ToList() : null); LastClipSync = o; Log.Info($"group {id}: clip segment record: {o.State}" + (o.Marker != null ? $" ({o.Kept}/{o.Total} frames)" : "")); }
+        catch (InvalidDataException e) { Log.Info($"group {id}: clip segment record NOT written: {e.Message}"); }   // a clip output that is not 1:1 with the frames file never reaches a segment; the grouping itself stands
         LastSplit = split?.Invoke().Replace("write 0 ms", $"write {wsw.Elapsed.TotalMilliseconds:F0} ms");
         LastLine = $"group {id}: seq {seq}, {prop.Kind}{(prop.JoinUpload != null ? " " + prop.JoinUpload : "")}, {(covered == null ? $"{sampleCovered}/{sampled} sampled frames covered" : $"{covered}/{total} frames covered")}, {(retained == null ? "all kept" : kept + " retained")}" + (LastSplit == null ? "" : "; " + LastSplit);
         Log.Info((DryRun ? "(dry run: nothing written) " : "") + LastLine);

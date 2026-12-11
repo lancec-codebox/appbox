@@ -487,6 +487,91 @@ public class GroupStepTests
     static Task RunGroup(FakeStore s, JobQueue q, GroupStage g, string id) =>
         g.RunAsync(new JobContext { Job = new JobDescriptor { Stage = "group", JobId = id }, Stage = "group", BlobName = id, Worker = 0, Store = s, Paths = P, NodeId = "t", Token = default, Queue = q, ThreadShare = () => 2, Report = (_, _) => { } });
 
+    // ---- 2026-12-10: the clip segment record holds the RETAINED frames only, written when retention is decided
+    static byte[] ClipVecs(int n, int seed) { var r = new Random(seed); var x = new byte[n * Clip.Dim * 2]; for (int i = 0; i < n; i++) { var v = new float[Clip.Dim]; for (int d = 0; d < v.Length; d++) v[d] = (float)(r.NextDouble() - .5); Sscd.L2Normalize(v); for (int d = 0; d < v.Length; d++) BitConverter.TryWriteBytes(x.AsSpan((i * Clip.Dim + d) * 2, 2), (Half)v[d]); } return x; }
+    static List<ClipFrame> ClipTable(int n, double dt = 1.0, double t0 = 0) => Enumerable.Range(0, n).Select(i => new ClipFrame((float)(t0 + i * dt), (uint)(i / 100), (uint)(i % 100 * 500), 400, (uint)i)).ToList();
+    static async Task<(ClipMarker M, ClipVectors V)> Seg(FakeStore s, string id) { var m = (await ClipStep.ReadMarkerAsync(s, P, id, default))!; return (m, (await ClipSegmentReader.ReadVectorsAsync(s, m, id, default))!); }
+    static async Task<(FakeStore S, JobQueue Q, Func<string, Task> Run, Clock C)> Rig(string cache)
+    {
+        var c = new Clock(); var s = new FakeStore { Clock = c.Now }; var q = await Node(s, c, "a"); var stage = new GroupStage(s);
+        await q.AppendLinesAsync([AddProcess("a1"), AddProcess("a2"), AddProcess("z9")], default);
+        await q.AppendLinesAsync([new QLine { T = "seq", S = "a1", Seq = 1 }, new QLine { T = "seq", S = "a2", Seq = 2 }, new QLine { T = "seq", S = "z9", Seq = 3 }], default);
+        async Task Run(string id) { var ctx = new JobContext { Job = new JobDescriptor { Stage = "group", JobId = id }, Stage = "group", BlobName = id, Worker = 0, Store = s, Paths = P, NodeId = "t", Token = default, Queue = q, ThreadShare = () => 2, Report = (_, _) => { } }; await stage.RunAsync(ctx); }
+        return (s, q, Run, c);
+    }
+    static async Task SeedAsync(FakeStore s) { var a = Make(300, 40, 1); var other = Make(200, 40, 2); await PutFrames(s, "a1", a, 300); await PutFrames(s, "a2", a, 300, 1.0, 50); await PutFrames(s, "z9", other, 200);
+        var ups = await SearchIndexBuild.ListCentersAsync(s, P, default); var first = await SearchIndexBuild.BuildAsync(s, P, ups.Where(u => u.Id == "a1").ToList(), null, null, 1, 1, 2, _ => { }, default);   // the index holds a1 only
+        first.BuiltAt = DateTimeOffset.UtcNow.AddMinutes(-5); await first.PublishAsync(s, P, default); }
+    static async Task PutClip(FakeStore s, string id, int n, double t0 = 0) => await ClipOutput.WriteAsync(s, P, id, ClipTable(n, 1.0, t0), ClipVecs(n, id.GetHashCode() & 0xff), default);
+
+    [Fact]
+    public async Task The_segment_record_holds_the_retained_frames_only_all_rows_for_a_new_drama_and_each_row_names_its_frames_file_row()
+    {
+        var cache = Tmp(); var (s, _, run, _) = await Rig(cache); await SeedAsync(s);
+        await PutClip(s, "a1", 300); await PutClip(s, "a2", 300, 50); await PutClip(s, "z9", 200);   // clip first, group second
+        await run("a1"); await run("a2"); await run("z9");
+        JsonObject Rec(string id) => (JsonObject)VideoJson.ReadAsync(s, P, id, default).Result!.Root["grouping"]!;
+        // a2 joined a1: the record holds exactly the retained file's frames
+        Assert.Equal("join", (string)Rec("a2")["proposal"]!["kind"]!);
+        var kept = CentersFile.ParseHeader((await s.GetAsync(P.RetainedFile("a2"), default))!.Data).Frames; Assert.InRange(kept, 1, 15);
+        var (m2, v2) = await Seg(s, "a2"); Assert.Equal(kept, v2.Frames.Length); Assert.Equal(kept, m2.Frames);
+        var all2 = ClipTable(300, 1.0, 50);
+        foreach (var f in v2.Frames) Assert.Equal(all2[(int)f.Row].T, f.T);   // the row names the frames-file row: same time
+        Assert.Equal(v2.Frames.Select(f => f.Row).Order(), v2.Frames.Select(f => f.Row));   // in frame order
+        var full = ClipVecs(300, "a2".GetHashCode() & 0xff);
+        for (int k = 0; k < v2.Frames.Length; k++) Assert.Equal(full.AsSpan((int)v2.Frames[k].Row * Clip.Dim * 2, Clip.Dim * 2).ToArray(), v2.F16.AsSpan(k * Clip.Dim * 2, Clip.Dim * 2).ToArray());   // the vector of that row
+        // the retained file's frames are those times (the scene index reads the same rows)
+        var times = new List<float>(); var z = await FramesReader.OpenAsync(s, P.RetainedFile("a2"), default); var h = await z!.ReadHeaderAsync(default);
+        foreach (var (_, bm) in await z.ReadBlocksAsync(Enumerable.Range(0, h.K).ToList(), CenterSearch.MergeGap, CenterSearch.MaxMerged, default)) times.AddRange(bm.Times);
+        Assert.Equal(times.Order().ToList(), v2.Frames.Select(f => f.T).ToList());
+        // non-joined dramas: all rows
+        foreach (var (id, n) in new[] { ("a1", 300), ("z9", 200) }) { var (m, v) = await Seg(s, id); Assert.Equal(n, v.Frames.Length); Assert.Equal(Enumerable.Range(0, n).Select(i => (uint)i), v.Frames.Select(f => f.Row)); }
+        // the full clip output is untouched and one-to-one with the frames file (same count, order and times)
+        var o = (await ClipOutput.ReadAsync(s, P, "a2", default))!.Value; Assert.Equal(300, o.Table.Length); Assert.Equal(all2.Select(f => f.T), o.Table.Select(f => f.T));
+        try { Directory.Delete(cache, true); } catch { }
+    }
+
+    [Fact]
+    public async Task Clip_after_group_and_group_after_clip_both_end_with_one_identical_block_and_a_second_write_changes_nothing()
+    {
+        var cache = Tmp(); var (s, _, run, _) = await Rig(cache); await SeedAsync(s);
+        await run("a1"); await run("a2");                                   // group first: no clip output yet
+        Assert.Null(await ClipStep.ReadMarkerAsync(s, P, "a2", default));
+        await PutClip(s, "a1", 300); await PutClip(s, "a2", 300, 50);
+        var o1 = await ClipSync.SyncAsync(s, P, "a1", default, new ClipSegmentLayout("index/clip/", node: "n1")); var o2 = await ClipSync.SyncAsync(s, P, "a2", default, new ClipSegmentLayout("index/clip/", node: "n1"));   // the clip step's call
+        Assert.Equal("written", o2.State); var kept = (await Seg(s, "a2")).V.Frames.Length; Assert.InRange(kept, 1, 15); Assert.Equal(300, (await Seg(s, "a1")).V.Frames.Length);
+        var blk = (await ClipStep.ReadMarkerAsync(s, P, "a2", default))!.BlockId;
+        // the other order: clip first (z9), then group
+        await PutClip(s, "z9", 200); await run("z9"); Assert.Equal(200, (await Seg(s, "z9")).V.Frames.Length);
+        // a repeat of either call writes nothing and leaves the same block, listed once
+        var again = await ClipSync.SyncAsync(s, P, "a2", default, new ClipSegmentLayout("index/clip/", node: "n1")); Assert.Equal("unchanged", again.State);
+        await run("a2"); Assert.Equal(blk, (await ClipStep.ReadMarkerAsync(s, P, "a2", default))!.BlockId);
+        var vblob = (await ClipStep.ReadMarkerAsync(s, P, "a2", default))!.VectorsBlob; var ups = ClipSegmentWriter.UploadsOf((await s.GetBlockListAsync(vblob, default))!); Assert.Single(ups, "a2");
+        Assert.Equal(kept, (await Seg(s, "a2")).V.Frames.Length);
+        try { Directory.Delete(cache, true); } catch { }
+    }
+
+    [Fact]
+    public async Task A_regroup_that_changes_the_kept_set_replaces_the_block_in_place_and_a_clip_output_that_is_not_one_to_one_is_refused()
+    {
+        var cache = Tmp(); var (s, _, run, _) = await Rig(cache); await SeedAsync(s);
+        await PutClip(s, "a1", 300); await PutClip(s, "a2", 300, 50); await run("a1"); await run("a2");
+        var before = await ClipStep.ReadMarkerAsync(s, P, "a2", default); Assert.NotNull(before); var keptBefore = (await Seg(s, "a2")).V.Frames.Length;
+        // the same rows again: the same block
+        await run("a2"); Assert.Equal(before!.BlockId, (await ClipStep.ReadMarkerAsync(s, P, "a2", default))!.BlockId);
+        // a re-group that keeps another set (all rows): the block is replaced where it lives, still one block
+        var all = Enumerable.Range(0, 300).ToArray(); var layout = new ClipSegmentLayout("index/clip/", node: "other");
+        var o = await ClipSync.WriteRowsAsync(s, P, layout, "a2", ClipVecs(300, "a2".GetHashCode() & 0xff), ClipTable(300, 1.0, 50), all, default);
+        Assert.Equal("replaced", o.State); Assert.Equal(before.VectorsBlob, o.Marker!.VectorsBlob); Assert.NotEqual(before.BlockId, o.Marker.BlockId);
+        Assert.Equal(300, (await Seg(s, "a2")).V.Frames.Length); Assert.NotEqual(keptBefore, 300);
+        Assert.Single(ClipSegmentWriter.UploadsOf((await s.GetBlockListAsync(o.Marker.VectorsBlob, default))!), "a2");
+        // a clip output with another frame count than the frames file never reaches a segment
+        await PutClip(s, "z9", 150); await run("z9");   // the group step stands, but no record is written
+        Assert.Null(await ClipStep.ReadMarkerAsync(s, P, "z9", default));
+        await Assert.ThrowsAsync<InvalidDataException>(async () => await ClipSync.SyncAsync(s, P, "z9", default, null, null, Enumerable.Range(0, 200).Select(i => (float)i).ToList()));
+        try { Directory.Delete(cache, true); } catch { }
+    }
+
     [Fact]
     public async Task A_new_drama_searches_only_the_even_sample_and_records_it_a_join_runs_the_full_pass_and_still_retains_and_a_mixed_one_writes_full_stretches()
     {

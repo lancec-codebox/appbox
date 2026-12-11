@@ -56,9 +56,8 @@ public static class ClipCommand
                     double readS = swRead.Elapsed.TotalSeconds; var swEmb = System.Diagnostics.Stopwatch.StartNew();
                     var f16 = await Clip.EmbedFramesAsync(tools, vision, fdir, tframes.Count, thr, _ => { }, default); double embS = swEmb.Elapsed.TotalSeconds;
                     var swW = System.Diagnostics.Stopwatch.StartNew();
-                    var b = ClipStep.Build(id, tframes, f16, version);
-                    var m = await writer.PutAsync(id, b.Vectors, b.Codes, version, null /* a sample is written from scratch: an earlier sample's marker is not followed */, default);
-                    await store.PutAsync(paths.Video(id, ClipMarker.File), m.ToJson(), null, null, false, default, "application/json");
+                    var allRows = Enumerable.Range(0, tframes.Count).ToArray();   // a sample drama is not joined: every row is retained
+                    var oc = await ClipSync.WriteRowsAsync(store, new Paths(layout.Prefix + "sample/"), layout, id, f16, tframes, allRows, default);
                     if (a.Get("save-vectors") is { } sv) await store.PutAsync(sv + id + ".f16", f16, null, null, false, default, "application/octet-stream");
                     double wS = swW.Elapsed.TotalSeconds;
                     static string Cos(float[][] x, float[][] y) { var c = Enumerable.Range(0, Math.Min(x.Length, y.Length)).Select(i => (double)Clip.Dot(x[i], y[i])).OrderBy(v => v).ToArray(); return $"median {c[c.Length / 2]:F4} p1 {c[(int)(c.Length * 0.01)]:F4} min {c[0]:F4}"; }
@@ -107,9 +106,8 @@ public static class ClipCommand
                 {
                     var (f16, frames) = await LoadTestVectorsAsync(store, a.Get("test-prefix") ?? "index-test/clip-metaclip2/", id);
                     if (!write) { report.Add(await ClipStep.DryRunAsync(store, paths, id, frames, f16, layout, version, default)); continue; }
-                    var b = ClipStep.Build(id, frames, f16, version);
-                    var m = await writer.PutAsync(id, b.Vectors, b.Codes, version, null /* a sample is written from scratch: an earlier sample's marker is not followed */, default);
-                    await store.PutAsync(paths.Video(id, ClipMarker.File), m.ToJson(), null, null, false, default, "application/json");
+                    var b = ClipStep.Build(id, frames.Select((f, i) => f with { Row = (uint)i }).ToList(), f16, version);
+                    var oc = await ClipSync.WriteRowsAsync(store, new Paths(layout.Prefix + "sample/"), layout, id, f16, frames, Enumerable.Range(0, frames.Count).ToArray(), default); var m = oc.Marker!;
                     report.Add(new JsonObject { ["upload"] = id, ["frames"] = frames.Count, ["codes"] = m.CodesBlob, ["vectors"] = m.VectorsBlob, ["vectorsBytes"] = b.Vectors.Length, ["codesBytes"] = b.Codes.Length, ["blockId"] = m.BlockId });
                 }
                 Console.WriteLine(new JsonObject { ["mode"] = write ? "written" : "dry run: nothing written", ["prefix"] = layout.Prefix, ["capMB"] = layout.CodesCap >> 20, ["dramas"] = report, ["writerStats"] = write ? writer.Stats.ToString() : null }.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));

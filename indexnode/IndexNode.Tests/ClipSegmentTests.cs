@@ -42,7 +42,7 @@ public class ClipSegmentTests
         var d = Make("abcdefghijk", 50, 1);
         var b = ClipStep.Build(d.Id, d.Frames, d.F16, 1234567890);
         Assert.Equal(b.Vectors.Length, ClipRecord.LengthAt(b.Vectors)); Assert.Equal(b.Codes.Length, ClipRecord.LengthAt(b.Codes));
-        Assert.Equal(256 + 50 * 1024 + 50 * 16, b.Vectors.Length); Assert.Equal(256 + 50 * 64 + 50 * 16, b.Codes.Length);   // 64 bytes of code a frame
+        Assert.Equal(256 + 50 * 1024 + 50 * 20, b.Vectors.Length); Assert.Equal(256 + 50 * 64 + 50 * 20, b.Codes.Length);   // 64 bytes of code a frame
         var hv = ClipRecord.Parse(b.Vectors); var hc = ClipRecord.Parse(b.Codes);
         Assert.Equal((ClipKind.Vectors, "abcdefghijk", Clip.ModelId, 50, 512, 1024, 1234567890L), (hv.Kind, hv.Upload, hv.Model, hv.Frames, hv.Dim, hv.RowBytes, hv.RecVersion));
         Assert.Equal((ClipKind.Codes, ClipCodes.Scheme, 64), (hc.Kind, hc.Scheme, hc.RowBytes));
@@ -205,14 +205,14 @@ public class ClipSegmentTests
         await Put(w, l, a, 100); await Put(w, l, b, 100); await Put(w, l, c, 100);
         var blob = l.Blob(ClipKind.Codes, 0); var before = (await s.GetBlockListAsync(blob, default))!;
         Assert.Equal([Id(1), Id(2), Id(3)], ClipSegmentWriter.UploadsOf(before)); Assert.Equal(3, before.Committed.Count);
-        Assert.Equal(256 + 40 * 64 + 40 * 16, (int)before.Committed[1].Size);   // the list's sizes are the record lengths: no index file
+        Assert.Equal(256 + 40 * 64 + 40 * 20, (int)before.Committed[1].Size);   // the list's sizes are the record lengths: no index file
         // replace the middle one with a new version (more frames): swapped in place, the others' blocks stay (no Put Block for them)
         int putsBefore = s.BlockPuts; var b2 = Make(Id(2), 55, 22); b2.M = b.M; await Put(w, l, b2, 200);
         var after = (await s.GetBlockListAsync(blob, default))!;
         Assert.Equal([Id(1), Id(2), Id(3)], ClipSegmentWriter.UploadsOf(after)); Assert.Equal(before.Committed[0].Id, after.Committed[0].Id); Assert.Equal(before.Committed[2].Id, after.Committed[2].Id);
         Assert.NotEqual(before.Committed[1].Id, after.Committed[1].Id); Assert.Equal(ClipSegmentWriter.BlockIdFor(Id(2), 200), after.Committed[1].Id);
         Assert.Equal(2, s.BlockPuts - putsBefore);   // vectors and codes of the one drama
-        Assert.Equal(256 + 55 * 64 + 55 * 16, (int)after.Committed[1].Size);
+        Assert.Equal(256 + 55 * 64 + 55 * 20, (int)after.Committed[1].Size);
         // the same write again is a no-op commit
         int listPuts = s.BlockListPuts; await Put(w, l, b2, 200); Assert.Equal(listPuts, s.BlockListPuts);
         // remove the first: commit without it, nothing else written
@@ -350,7 +350,7 @@ public class ClipSegmentTests
         Assert.Equal(puts, s.BlockPuts); Assert.Equal(lputs, s.BlockListPuts); Assert.Equal(blobs, s.Blobs.Count);
         var w = dry["writes"]!.AsArray(); Assert.Equal(3, w.Count);
         Assert.Contains("replace the block of " + Id(1), (string)w[0]!["action"]!); Assert.Equal(ClipSegmentWriter.BlockIdFor(Id(1), 777), (string)dry["marker"]!["blockId"]!);
-        Assert.Equal("index/videos/" + Id(1) + "/clip.json", (string)w[2]!["blob"]!); Assert.Equal(7, (int)dry["opsPerDrama"]!);   // a replace: no placement
+        Assert.Equal("index/videos/" + Id(1) + "/clipseg.json", (string)w[2]!["blob"]!); Assert.Equal(7, (int)dry["opsPerDrama"]!);   // a replace: no placement
         var fresh = await ClipStep.DryRunAsync(s, P, "brandnewid1", d.Frames, d.F16, l, 777, default);
         Assert.StartsWith("add", (string)fresh["writes"]![0]!["action"]!);
     }

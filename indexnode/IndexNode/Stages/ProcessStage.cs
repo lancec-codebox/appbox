@@ -105,7 +105,7 @@ public sealed class ProcessStage(Tools tools, IStore store, NodeConfig config, H
         // centers: also due again when sscd.zip changed since centers.zip was built (its idx_inputs no longer matches)
         bool centersStale = steps.Contains("centers") && !Redo && Has("centers/manifest.json") && await CentersStep.StaleAsync(store, paths, id, ct);
         // 2026-12-10: the clip step is done when clip.json (its marker) names the current model; a drama whose clip.json names another model counts as not done (a model change is a re-run)
-        bool clipDone = steps.Contains("clip") && Has("clip.json") && ClipMarker.TryParse((await store.GetAsync(paths.Video(id, ClipMarker.File), ct))?.Data) is { IsCurrent: true };
+        bool clipDone = steps.Contains("clip") && Has("clip.json") && ClipOutput.IsCurrent((await store.GetAsync(paths.Video(id, ClipOutput.DoneFile), ct))?.Data);
         var need = new Dictionary<string, bool>
         {
             ["frames"] = steps.Contains("frames") && !Has("frames/manifest.json"),
@@ -221,8 +221,9 @@ public sealed class ProcessStage(Tools tools, IStore store, NodeConfig config, H
                 var fs = await FrameSet(); var fdir = await FramesDir();
                 byte[] bytes;
                 using (await GpuGate.SectionAsync(OrtOptions.Device, "clip", ct)) bytes = await Clip.EmbedFramesAsync(tools, vision, fdir, fs.Count, ctx.ThreadShare(), p => ctx.Report("clip", p), ct);
-                var cw = await ClipStep.WriteAsync(wst, paths, id, fs, bytes, ct);
-                Log.Info($"process {id}: clip {fs.Count} frames: {cw}");
+                await ClipOutput.WriteAsync(wst, paths, id, ClipOutput.Table(fs), bytes, ct);   // every frame, row i = the frames file's row i; no segment here
+                var so = await ClipSync.SyncAsync(wst, paths, id, ct);   // if the group step already decided retention, write the retained record now (else the group step does)
+                Log.Info($"process {id}: clip {fs.Count} frames; segment record: {so.State}");
             }
             if (need["transcribe"])
             {
