@@ -239,7 +239,7 @@ public class InlineCheckTests
     [Fact]
     public void Tools_install_models_leaves_siglip_out_and_models_serve_installs_only_what_serve_loads()
     {
-        Assert.DoesNotContain(Models.Default, m => Models.Clip.Contains(m) || m == Models.ClipVisionFp16);
+        Assert.DoesNotContain(Models.Default, m => Models.Clip.Contains(m) || Models.Siglip2.Contains(m) || m == Models.SiglipVisionFp16);
         Assert.Contains(Models.All, m => Models.Clip.Contains(m));   // --all still has it
         Assert.Equal(["sscd-int8", "asr-model", "asr-tokens"], Models.Serve.Select(m => m.Id).ToArray());
         Assert.True(Models.Serve.Sum(m => m.Size) < 300_000_000);

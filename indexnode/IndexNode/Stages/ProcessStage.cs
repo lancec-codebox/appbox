@@ -34,7 +34,7 @@ public sealed class ProcessStage(Tools tools, IStore store, NodeConfig config, H
     /// <summary>What each step derives, as paths under the video's folder (a trailing / is a folder). Never a source file: video.mp4, info.json, description.txt, thumb.jpg, subs/ (except our own subs/ai/), comments/, downloaded.json. sync.json is not listed: a redo never reruns sync.</summary>
     public static readonly IReadOnlyDictionary<string, string[]> Owned = new Dictionary<string, string[]>
     {
-        ["frames"] = ["frames/", "keyframes/"], ["sscd"] = ["sscd/"], ["centers"] = ["centers/"], ["dino"] = ["dino/"], ["thumbs"] = ["thumbs/"], ["clip"] = ["clip/"], ["transcribe"] = ["asr/"], ["ocrsubs"] = ["ocr/"],
+        ["frames"] = ["frames/", "keyframes/"], ["sscd"] = ["sscd/"], ["centers"] = ["centers/"], ["dino"] = ["dino/"], ["thumbs"] = ["thumbs/"], ["clip"] = ["clip.json"], ["transcribe"] = ["asr/"], ["ocrsubs"] = ["ocr/"],
         ["cast"] = ["cast/"], ["describe"] = ["describe.json"], ["translate"] = ["subs/ai/"], ["compress"] = ["compact.mp4"],
     };
 
@@ -104,6 +104,8 @@ public sealed class ProcessStage(Tools tools, IStore store, NodeConfig config, H
 
         // centers: also due again when sscd.zip changed since centers.zip was built (its idx_inputs no longer matches)
         bool centersStale = steps.Contains("centers") && !Redo && Has("centers/manifest.json") && await CentersStep.StaleAsync(store, paths, id, ct);
+        // 2026-12-10: the clip step is done when clip.json (its marker) names the current model; a drama whose clip.json names another model counts as not done (a model change is a re-run)
+        bool clipDone = steps.Contains("clip") && Has("clip.json") && ClipMarker.TryParse((await store.GetAsync(paths.Video(id, ClipMarker.File), ct))?.Data) is { IsCurrent: true };
         var need = new Dictionary<string, bool>
         {
             ["frames"] = steps.Contains("frames") && !Has("frames/manifest.json"),
@@ -111,7 +113,7 @@ public sealed class ProcessStage(Tools tools, IStore store, NodeConfig config, H
             ["centers"] = steps.Contains("centers") && (!Has("centers/manifest.json") || centersStale),
             ["dino"] = steps.Contains("dino") && !Has("dino/manifest.json"),
             ["thumbs"] = steps.Contains("thumbs") && !Has("thumbs/manifest.json"),
-            ["clip"] = steps.Contains("clip") && !Has("clip/manifest.json"),
+            ["clip"] = steps.Contains("clip") && !clipDone,
             ["transcribe"] = steps.Contains("transcribe") && !Has("asr/" + Transcribe.ModelName + ".zh.json"),
             ["ocrsubs"] = steps.Contains("ocrsubs") && !Has("ocr/lines.json"),
             ["compress"] = steps.Contains("compress") && !Has("compact.mp4"),
@@ -215,10 +217,12 @@ public sealed class ProcessStage(Tools tools, IStore store, NodeConfig config, H
             if (need["clip"])
             {
                 ctx.Report("clip", null);
-                var vision = await Models.EnsureAsync(Models.ClipVisionFor, http, ct);
-                var fs = await FrameSet();
-                var bytes = await Clip.EmbedFramesAsync(tools, vision, await FramesDir(), fs.Count, ctx.ThreadShare(), p => ctx.Report("clip", p), ct);
-                await FrameChunks.PutVectorsAsync(wst, paths, id, "clip", fs, bytes, Clip.Dim, System.Text.Json.Nodes.JsonNode.Parse(Clip.InfoJson())!, ct);
+                var vision = await Models.EnsureAsync(Models.MetaClipVision, http, ct);
+                var fs = await FrameSet(); var fdir = await FramesDir();
+                byte[] bytes;
+                using (await GpuGate.SectionAsync(OrtOptions.Device, "clip", ct)) bytes = await Clip.EmbedFramesAsync(tools, vision, fdir, fs.Count, ctx.ThreadShare(), p => ctx.Report("clip", p), ct);
+                var cw = await ClipStep.WriteAsync(wst, paths, id, fs, bytes, ct);
+                Log.Info($"process {id}: clip {fs.Count} frames: {cw}");
             }
             if (need["transcribe"])
             {

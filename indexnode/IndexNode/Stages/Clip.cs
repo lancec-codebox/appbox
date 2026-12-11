@@ -5,19 +5,18 @@ using Microsoft.ML.Tokenizers;
 
 namespace IndexNode;
 
-/// <summary>The clip step: SigLIP 2 base (patch16, 224 px) image embeddings for the sscd frames, and the text tower for `indexnode search`.</summary>
+/// <summary>
+/// The clip step (owner 2026-12-10): MetaCLIP 2 B/32 (facebook/metaclip-2-worldwide-b32, 512 dims) image embeddings of every stored 1 fps frame, and its text tower for search.
+/// Preprocessing is what drama-index/clip-metaclip2/clip_build.py did for the 104-drama test: the shortest side to 224 (bicubic), a centre crop of 224 x 224, (x/255 - mean) / std with the CLIP mean and std;
+/// the image features are L2-normalised and kept as float16. The step's output lives in block-blob segments (<see cref="ClipSegments"/>); SigLIP 2 stays only in <see cref="Siglip"/> for the cast step's mask prompts.
+/// </summary>
 public static class Clip
 {
-    public const string ModelId = Models.ClipModelId;
-    public const int Size = 224, Dim = 768, TextLength = 64;
+    public const string ModelId = Models.MetaClipModelId;
+    public const int Size = 224, Dim = 512, TextLength = 77;
     public const double ShotCosine = 0.92;
-    public const string Preprocessing = "resize to 224x224 (no padding, as the checkpoint's SiglipImageProcessor), bilinear, rgb, (x/255-0.5)/0.5";
-
-    public static byte[] InfoJson() => System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new
-    {
-        v = 1, model = ModelId, vision = Models.ClipVisionFor.File, inputSize = Size, dim = Dim, dtype = "float16", normalised = true, preprocessing = Preprocessing,
-        rows = "row i matches frames.json[i]",
-    });
+    public const string Preprocessing = "shortest side to 224 (bicubic), centre crop 224x224, rgb, (x/255-mean)/std, mean=[0.48145466,0.4578275,0.40821073] std=[0.26862954,0.26130258,0.27577711]";
+    static readonly float[] Mean = [0.48145466f, 0.4578275f, 0.40821073f], Std = [0.26862954f, 0.26130258f, 0.27577711f];
 
     public static byte[] ToF16Bytes(IReadOnlyList<float[]> rows)
     {
@@ -36,16 +35,16 @@ public static class Clip
 
     public static float Dot(float[] a, float[] b) { float s = 0; for (int i = 0; i < a.Length; i++) s += a[i] * b[i]; return s; }
 
-    /// <summary>The video filter that resizes a frame to 224x224 (squashed, not padded: what SiglipImageProcessor does for this checkpoint).</summary>
-    public static string Filter() => "scale=224:224:flags=bilinear";
+    /// <summary>The video filter of one stored frame: shortest side to 224 (bicubic), then the centre 224 x 224 (what clip_build.py's prep() does).</summary>
+    public static string Filter() => "scale=w='if(gte(iw,ih),-1,224)':h='if(gte(iw,ih),224,-1)':flags=bicubic,crop=224:224";
 
     static void Fill(DenseTensor<float> t, int row, byte[] rgb)
     {
         var tb = t.Buffer.Span; int plane = Size * Size, baseI = row * 3 * plane;
-        for (int i = 0; i < plane; i++) for (int c = 0; c < 3; c++) tb[baseI + c * plane + i] = rgb[i * 3 + c] / 127.5f - 1f;
+        for (int i = 0; i < plane; i++) for (int c = 0; c < 3; c++) tb[baseI + c * plane + i] = (rgb[i * 3 + c] / 255f - Mean[c]) / Std[c];
     }
 
-    /// <summary>Embeds the frames already extracted by the frames step (frames/000000.jpg ...): they are not decoded from the video again.</summary>
+    /// <summary>Embeds the frames already extracted by the frames step (frames/000000.jpg ...): they are not decoded from the video again. Rows are L2-normalised float16, one per frame.</summary>
     public static async Task<byte[]> EmbedFramesAsync(Tools tools, string visionModel, string framesDir, int count, int threads, Action<string> progress, CancellationToken ct)
     {
         var ffmpeg = await tools.FfmpegAsync(ct);
@@ -76,7 +75,7 @@ public static class Clip
             if (got < n) t = new DenseTensor<float>(t.Buffer.Slice(0, got * 3 * Size * Size), [got, 3, Size, Size]);
             ct.ThrowIfCancellationRequested();
             using var res = stats.Time("model", () => session.Run([NamedOnnxValue.CreateFromTensor(inputName, t)]));
-            var o = res.First(r => r.Name == "pooler_output").AsTensor<float>();
+            var o = res.First().AsTensor<float>();   // image_embeds: the projected features, not yet normalised
             for (int i = 0; i < got; i++) { var row = new float[Dim]; for (int d = 0; d < Dim; d++) row[d] = o[i, d]; Sscd.L2Normalize(row); rows.Add(row); }
             progress($"{rows.Count}/{count} frames");
             if (got < n) break;
@@ -88,13 +87,15 @@ public static class Clip
         return ToF16Bytes(rows);
     }
 
-    /// <summary>Token ids for the SigLIP 2 text tower: lower-cased, sentencepiece (Gemma vocabulary), EOS, padded with 0 to 64.</summary>
-    public static int[] Tokenize(SentencePieceTokenizer tok, string text)
+    /// <summary>XLM-R ids as the HF tokenizer makes them: &lt;s&gt;=0, the sentencepiece ids shifted by one (fairseq), unknown=3, &lt;/s&gt;=2, padded with 1 to 77; the mask is 1 over the real tokens.</summary>
+    public static (long[] Ids, long[] Mask) Tokenize(SentencePieceTokenizer tok, string text)
     {
-        var ids = tok.EncodeToIds(text.ToLowerInvariant().Trim(), addBeginningOfSentence: false, addEndOfSentence: true).ToList();
-        if (ids.Count > TextLength) { ids = ids.Take(TextLength).ToList(); ids[^1] = 1; }
-        while (ids.Count < TextLength) ids.Add(0);
-        return [.. ids];
+        var ids = new List<long> { 0 };
+        foreach (var i in tok.EncodeToIds(text.Trim(), addBeginningOfSentence: false, addEndOfSentence: false)) ids.Add(i == 0 ? 3 : i + 1);
+        if (ids.Count > TextLength - 1) ids = ids.Take(TextLength - 1).ToList();
+        ids.Add(2); int real = ids.Count;
+        while (ids.Count < TextLength) ids.Add(1);
+        return ([.. ids], Enumerable.Range(0, TextLength).Select(i => i < real ? 1L : 0L).ToArray());
     }
 
     public static SentencePieceTokenizer LoadTokenizer(string modelPath)
@@ -103,17 +104,23 @@ public static class Clip
         return SentencePieceTokenizer.Create(fs, addBeginningOfSentence: false, addEndOfSentence: false);
     }
 
+    /// <summary>One query through an open text-tower session (input_ids, attention_mask: 1 x 77 -> text_embeds), L2-normalised.</summary>
+    public static float[] EmbedText(InferenceSession session, SentencePieceTokenizer tok, string text)
+    {
+        var (ids, mask) = Tokenize(tok, text);
+        using var r = session.Run([NamedOnnxValue.CreateFromTensor("input_ids", new DenseTensor<long>(ids, [1, TextLength])), NamedOnnxValue.CreateFromTensor("attention_mask", new DenseTensor<long>(mask, [1, TextLength]))]);
+        var o = r.First().AsTensor<float>(); var v = new float[o.Dimensions[^1]];
+        for (int i = 0; i < v.Length; i++) v[i] = o[0, i];
+        Sscd.L2Normalize(v);
+        return v;
+    }
+
+    /// <summary>One-off text embedding for the CLI (loads the 2 GB text tower: a server keeps its session open instead).</summary>
     public static float[] EmbedText(string textModel, SentencePieceTokenizer tok, string text, int threads = 0)
     {
         using var so = OrtOptions.Make(Math.Max(1, threads));
         using var s = new InferenceSession(textModel, so);
-        var ids = Tokenize(tok, text);
-        var t = new DenseTensor<long>(ids.Select(i => (long)i).ToArray(), [1, ids.Length]);
-        using var r = s.Run([NamedOnnxValue.CreateFromTensor(s.InputMetadata.Keys.First(), t)]);
-        var o = r.First(x => x.Name == "pooler_output").AsTensor<float>();
-        var v = new float[Dim]; for (int i = 0; i < Dim; i++) v[i] = o[0, i];
-        Sscd.L2Normalize(v);
-        return v;
+        return EmbedText(s, tok, text);
     }
 
     /// <summary>Shot id per row: a new shot starts where the cosine between neighbouring rows falls below <see cref="ShotCosine"/>.</summary>

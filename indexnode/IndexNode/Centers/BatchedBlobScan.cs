@@ -5,10 +5,13 @@ namespace IndexNode;
 
 /// <summary>0.13.181: a record a scan needs: where it starts in its blob, and the flavor's own tag for it (which request and item it is for).</summary>
 public readonly record struct ScanRecord(long Off, int Tag);
-/// <summary>0.13.181: a blob a scan reads and the records it needs there (any order; the scan sorts them).</summary>
-public sealed record ScanBlob(string Name, List<ScanRecord> Records);
+/// <summary>0.13.181: a blob a scan reads and the records it needs there (any order; the scan sorts them). 2026-12-10: a flavor that already knows the blob's length (a block blob's block list) names it, so the scan spends no length lookup; its ETag makes every read conditional (a blob that changed under the scan fails the read, <see cref="ScanStaleException"/>).</summary>
+public sealed record ScanBlob(string Name, List<ScanRecord> Records, long? Length = null, string? ETag = null);
 /// <summary>0.13.181: a record whole in the buffer handed to the flavor: its place and length in the buffer, its tag.</summary>
 public readonly record struct RecordAt(int Off, int Len, int Tag);
+/// <summary>0.13.181: what one request saw of its scan: the scan's number, its wait from arrival to the scan's start, the scan's time, batch size, store reads (length lookups included), bytes and the length read up to.</summary>
+/// <summary>2026-12-10: a blob the scan reads by ETag changed under it; the flavor plans again from fresh listings.</summary>
+public sealed class ScanStaleException(string message) : IOException(message);
 /// <summary>0.13.181: what one request saw of its scan: the scan's number, its wait from arrival to the scan's start, the scan's time, batch size, store reads (length lookups included), bytes and the length read up to.</summary>
 public sealed record ScanInfo(long Scan, double QueueMs, double ScanMs, int Batch, int Reads, long Bytes, long Length, double ReadWaitMs = 0, double CompareMs = 0, double CopyMs = 0);
 
@@ -164,7 +167,7 @@ public sealed class BatchedBlobScan<TReq, TRes>(IStore store, string flavor, Fun
         int scanReads = 0; long scanBytes = 0, length = 0, waitT = 0, cmpT = 0, cpyT = 0;
         var blobs = pass.Blobs.Where(x => x.Records.Count > 0).ToList();
         foreach (var bl in blobs) bl.Records.Sort((x, y) => x.Off != y.Off ? x.Off.CompareTo(y.Off) : x.Tag.CompareTo(y.Tag));
-        var lens = await Task.WhenAll(blobs.Select(bl => LengthAsync(bl.Name)));   // the scan's cut-off: what is appended from here on is the next scan's
+        var lens = await Task.WhenAll(blobs.Select(bl => bl.Length is { } known ? Task.FromResult((Length: known, Ops: 0)) : LengthAsync(bl.Name)));   // the scan's cut-off: what is appended from here on is the next scan's
         var ranges = new List<(int Blob, ScanRange R)>();
         for (int i = 0; i < blobs.Count; i++)
         {
@@ -191,7 +194,7 @@ public sealed class BatchedBlobScan<TReq, TRes>(IStore store, string flavor, Fun
                     var chunk = new Chunk(bi, r, Rent(bufSize)); var name = blobs[bi].Name;
                     _ = Task.Run(async () =>
                     {
-                        try { await ReadAsync(name, r.Off, chunk.Buf, r.Len, ct); }
+                        try { await ReadAsync(name, r.Off, chunk.Buf, r.Len, ct, blobs[bi].ETag); }
                         catch (Exception e) { chunk.Error = e; }
                         finally { readGate.Release(); ch.Writer.TryWrite(chunk); }
                     });
@@ -261,16 +264,17 @@ public sealed class BatchedBlobScan<TReq, TRes>(IStore store, string flavor, Fun
         return (p.Size, 2);
     }
 
-    async Task<int> ReadAsync(string name, long off, byte[] buf, int len, CancellationToken ct)
+    async Task<int> ReadAsync(string name, long off, byte[] buf, int len, CancellationToken ct, string? etag = null)
     {
         for (int attempt = 0; ; attempt++)
         {
             try
             {
-                var r = await store.GetRangeIntoAsync(name, off, buf.AsMemory(0, len), null, ct);
+                var r = await store.GetRangeIntoAsync(name, off, buf.AsMemory(0, len), etag, ct);
+                if (etag != null && r.Mismatch) throw new ScanStaleException($"{name} changed during the scan (its ETag is no longer {etag})");
                 return r.Count == len ? len : throw new InvalidDataException($"{name}: asked for {len} bytes at {off}, got {(r.Count < 0 ? "none" : r.Count.ToString())}");
             }
-            catch (Exception e) when (attempt < Retries && !ct.IsCancellationRequested && e is IOException or HttpRequestException or InvalidDataException or TaskCanceledException)
+            catch (Exception e) when (attempt < Retries && !ct.IsCancellationRequested && e is not ScanStaleException && e is IOException or HttpRequestException or InvalidDataException or TaskCanceledException)
             {
                 Log.Info($"{flavor} scan: read of {len} bytes at {off} failed ({e.Message}); again"); await Task.Delay(200 * (attempt + 1), ct);
             }

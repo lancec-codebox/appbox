@@ -32,6 +32,8 @@ public sealed class LocalJob(string dir, string id) : IJobSource
 public sealed class StoreJob(IStore store, Paths paths, string id) : IJobSource
 {
     public string JobId => id;
+    public IStore Store => store;
+    public Paths Paths => paths;
     public async Task<IReadOnlyList<string>> ListAsync(string folder, CancellationToken ct) =>
         (await store.ListAsync(paths.Video(id, folder.TrimEnd('/') + "/"), false, false, ct)).Select(b => b.Name[paths.VideoDir(id).Length..]).ToList();
     public async Task<byte[]?> ReadAsync(string file, CancellationToken ct) => await FrameChunks.ReadAsync(store, paths.Video(id, file), ct, file.EndsWith(".f16") || file.EndsWith(".jpgs") || file.EndsWith(".mp4"));
@@ -247,8 +249,8 @@ public static class Publish
                 File.WriteAllBytes(Path.Combine(tmp, "sscd.f16"), Rows(sscd, rows, Sscd));
                 File.WriteAllText(Path.Combine(tmp, "frames.json"), JsonSerializer.Serialize(rows.Select(r => Math.Round(times[r], 2))));
             }
-            if (await FrameChunks.VectorsAsync(src, "clip", ct) is { } clipB)
-            {
+            if (await ClipSegmentReader.ReadVectorsAsync(src, null, ct) is { } cv && cv.F16 is { } clipB)
+            {   // 2026-12-10: the clip vectors are the drama's block in the vectors segment (clip.json says where); its frame table is the stored frames, so the rows line up with times
                 var crow = Clip.FromF16Bytes(clipB); var n = Math.Min(crow.Length, times.Count);
                 var pick = ShotMiddles(crow.Take(n).ToList(), times.Take(n).ToList());
                 File.WriteAllBytes(Path.Combine(tmp, "clip.f16"), Rows(clipB, pick, Clip.Dim));

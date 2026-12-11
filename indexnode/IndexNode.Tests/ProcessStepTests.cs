@@ -238,12 +238,12 @@ public class ClipTests
     }
 
     [Fact]
-    public void Clip_json_names_the_model_size_and_preprocessing()
+    public void The_clip_step_is_MetaCLIP_2_B32_512_dims_and_the_cast_step_keeps_SigLIP()
     {
-        var j = System.Text.Json.JsonDocument.Parse(Clip.InfoJson()).RootElement;
-        Assert.Equal("onnx-community/siglip2-base-patch16-224-ONNX", j.GetProperty("model").GetString());
-        Assert.Equal(224, j.GetProperty("inputSize").GetInt32());
-        Assert.Contains("no padding", j.GetProperty("preprocessing").GetString());
+        Assert.Equal("facebook/metaclip-2-worldwide-b32", Clip.ModelId); Assert.Equal(512, Clip.Dim); Assert.Equal(224, Clip.Size); Assert.Equal(77, Clip.TextLength);
+        Assert.Contains("centre crop", Clip.Preprocessing);
+        Assert.Equal(768, Siglip.Dim);   // the cast mask prompts still use SigLIP 2
+        Assert.Equal(Models.Clip, Models.ByStep["clip"]);
     }
 }
 

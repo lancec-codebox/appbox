@@ -16,7 +16,7 @@ public static class CastStage
     public sealed record Options(string Model, int Threads, double? Threshold = null, int MinFaces = 20, double? MergeAt = null, double? Border = null);
 
     public static ModelFile[] ModelFiles(string model) => CastLogic.ModelFor(model).Id == "buffalo_l" ? Models.FaceDefault : Models.FaceYuNet;
-    public static ModelFile[] AllModelFiles(string model) => [.. ModelFiles(model), Models.ClipVision, Models.ClipText, Models.ClipTokenizer, Models.OcrDet, Models.OcrRec, Models.OcrDict];
+    public static ModelFile[] AllModelFiles(string model) => [.. ModelFiles(model), Models.SiglipVision, Models.SiglipText, Models.SiglipTokenizer, Models.OcrDet, Models.OcrRec, Models.OcrDict];
 
     /// <summary>Keyframe packets only (the AV1 decoder ignores -skip_frame nokey), as a small mkv.</summary>
     public static async Task<string> KeyframeFileAsync(Tools tools, string video, string work, CancellationToken ct)
@@ -96,18 +96,18 @@ public static class CastStage
     /// <summary>Mask score per face (cosine to the mask prompt minus cosine to the bare-face prompt, SigLIP): positive = masked.</summary>
     public static void ScoreMasks(IReadOnlyList<FaceRec> faces, Func<FaceRec, Rgb> crop, string visionModel, string textModel, string tokenizer, int threads, Action<string> progress, CancellationToken ct)
     {
-        var tok = Clip.LoadTokenizer(tokenizer);
-        var tm = Clip.EmbedText(textModel, tok, MaskPrompt, threads); var tb = Clip.EmbedText(textModel, tok, BarePrompt, threads);
+        var tok = Siglip.LoadTokenizer(tokenizer);
+        var tm = Siglip.EmbedText(textModel, tok, MaskPrompt, threads); var tb = Siglip.EmbedText(textModel, tok, BarePrompt, threads);
         var s = OrtOptions.Shared(visionModel, threads, true); var name = s.InputMetadata.Keys.First();
-        int S = Clip.Size, i = 0;
+        int S = Siglip.Size, i = 0;
         foreach (var f in faces)
         {
             ct.ThrowIfCancellationRequested();
             var im = Imaging.Resize(crop(f), S, S); var t = new DenseTensor<float>([1, 3, S, S]);
             for (int y = 0; y < S; y++) for (int x = 0; x < S; x++) for (int c = 0; c < 3; c++) t[0, c, y, x] = im.Data[(y * S + x) * 3 + c] / 127.5f - 1f;
             using var r = s.Run([NamedOnnxValue.CreateFromTensor(name, t)]);
-            var o = r.First(q => q.Name == "pooler_output").AsTensor<float>(); var v = new float[Clip.Dim]; for (int d = 0; d < Clip.Dim; d++) v[d] = o[0, d]; Sscd.L2Normalize(v);
-            f.Vis = v; f.MaskScore = Math.Round(Clip.Dot(v, tm) - Clip.Dot(v, tb), 4); f.Masked = f.MaskScore > 0;
+            var o = r.First(q => q.Name == "pooler_output").AsTensor<float>(); var v = new float[Siglip.Dim]; for (int d = 0; d < Siglip.Dim; d++) v[d] = o[0, d]; Sscd.L2Normalize(v);
+            f.Vis = v; f.MaskScore = Math.Round(Siglip.Dot(v, tm) - Siglip.Dot(v, tb), 4); f.Masked = f.MaskScore > 0;
             if (++i % 50 == 0) progress($"masks {i}/{faces.Count}");
         }
     }
@@ -184,7 +184,7 @@ public static class CastStage
                 progress("merge"); using var mergePhase = stats.Phase("merge-probe");
                 var pt = probe.GroupBy(f => f.T).ToDictionary(g => g.Key, g => g.ToList()); var pcrop = new Dictionary<FaceRec, Rgb>();
                 await Each((t, im, _) => { if (pt.TryGetValue(Math.Round(t, 3), out var fs)) foreach (var f in fs) pcrop[f] = HeadShoulders(im, f); return Task.CompletedTask; });
-                ScoreMasks(probe.Where(pcrop.ContainsKey).ToList(), f => Imaging.CropResize(pcrop[f], pcrop[f].W * 0.2, pcrop[f].H * 0.12, pcrop[f].W * 0.6, pcrop[f].H * 0.5, 224, 224), Models.PathOf(Models.ClipVisionFor, modelsDir), Models.PathOf(Models.ClipText, modelsDir), Models.PathOf(Models.ClipTokenizer, modelsDir), opt.Threads, progress, ct);
+                ScoreMasks(probe.Where(pcrop.ContainsKey).ToList(), f => Imaging.CropResize(pcrop[f], pcrop[f].W * 0.2, pcrop[f].H * 0.12, pcrop[f].W * 0.6, pcrop[f].H * 0.5, 224, 224), Models.PathOf(Models.SiglipVisionFor, modelsDir), Models.PathOf(Models.SiglipText, modelsDir), Models.PathOf(Models.SiglipTokenizer, modelsDir), opt.Threads, progress, ct);
                 foreach (var bp in CastLogic.BorderPairs(faces, mergeAt, borderAt)) Log.Info($"cast: borderline pair {bp.A}/{bp.B}: face distance {bp.Dist}, SigLIP cosine {bp.Vis}{(bp.Dist <= borderAt && bp.Vis >= CastLogic.VisAgree ? " -> merge" : "")}");
                 merges.AddRange(CastLogic.MergeClusters(faces, mergeAt, borderAt));
             }
@@ -215,7 +215,7 @@ public static class CastStage
                 return Task.CompletedTask;
             });
             crops.Dispose(); progress("masks"); using var masks = stats.Phase("masks");
-            var vision = Models.PathOf(Models.ClipVision, modelsDir); var text = Models.PathOf(Models.ClipText, modelsDir); var tokp = Models.PathOf(Models.ClipTokenizer, modelsDir);
+            var vision = Models.PathOf(Models.SiglipVision, modelsDir); var text = Models.PathOf(Models.SiglipText, modelsDir); var tokp = Models.PathOf(Models.SiglipTokenizer, modelsDir);
             ScoreMasks(need.Where(hs.ContainsKey).ToList(), f => Imaging.CropResize(hs[f], hs[f].W * 0.2, hs[f].H * 0.12, hs[f].W * 0.6, hs[f].H * 0.5, 224, 224), vision, text, tokp, opt.Threads, progress, ct);
 
             masks.Dispose(); var clusters = new List<object>(); var castDir = Path.Combine(outDir, "cast"); Directory.CreateDirectory(castDir);

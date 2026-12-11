@@ -1337,12 +1337,11 @@ public static class Commands
         int top = a.Get("top") is { } tp ? int.Parse(tp) : 8;
         var (cfg, store, paths, http) = Open(a);
         var sj = new StoreJob(store, paths, job);
-        var f16 = await FrameChunks.VectorsAsync(sj, "clip", default) ?? throw new InvalidOperationException($"{job} has no clip vectors yet (run the clip step)");
-        var times = await FrameChunks.TimesAsync(sj, default) ?? throw new InvalidOperationException($"{job} has no frames");
-        var rows = Clip.FromF16Bytes(f16);
-        if (rows.Length != times.Count) throw new InvalidOperationException($"clip vectors have {rows.Length} rows but the frames list has {times.Count}");
-        var textModel = await Models.EnsureAsync(Models.ClipText, http, default);
-        var tok = Clip.LoadTokenizer(await Models.EnsureAsync(Models.ClipTokenizer, http, default));
+        var cv = await ClipSegmentReader.ReadVectorsAsync(sj, null, default) ?? throw new InvalidOperationException($"{job} has no clip vectors for {Clip.ModelId} yet (run the clip step)");
+        var times = cv.Frames.Select(f => (double)f.T).ToList();
+        var rows = Clip.FromF16Bytes(cv.F16);
+        var (textModel, tokPath) = await ClipTextEncoder.EnsureLocalAsync(store, ClipTextEncoder.TestModelPrefix, default);
+        var tok = Clip.LoadTokenizer(tokPath);
         var q = Clip.EmbedText(textModel, tok, text);
         foreach (var h in Clip.Search(rows, times, q, top))
             Console.WriteLine($"{Clip.Stamp(h.T)}  {h.Score:F3}  (shot of {h.ShotFrames} frame(s))");

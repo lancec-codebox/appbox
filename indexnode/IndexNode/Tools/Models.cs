@@ -10,13 +10,13 @@ public static class Models
     private const string Rapid = "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/";
     private const string SenseVoice = "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/";
 
-    public const string ClipModelId = "onnx-community/siglip2-base-patch16-224-ONNX";
+    public const string SiglipModelId = "onnx-community/siglip2-base-patch16-224-ONNX";
 
-    public static readonly ModelFile ClipVision = new("clip-vision", "siglip2-base-patch16-224.vision_model.onnx", Siglip + "onnx/vision_model.onnx", "c0573e3f4140c3a7c4e9cc5912bd6b26a033b46a6a8e8af26cbea262b163bcad", 371_807_752, "Apache-2.0");
+    public static readonly ModelFile SiglipVision = new("siglip-vision", "siglip2-base-patch16-224.vision_model.onnx", Siglip + "onnx/vision_model.onnx", "c0573e3f4140c3a7c4e9cc5912bd6b26a033b46a6a8e8af26cbea262b163bcad", 371_807_752, "Apache-2.0");
     /// <summary>The fp16 vision tower for the CUDA provider (inputs and outputs stay float32, so the tensor code is the same); halves the memory traffic on a GPU.</summary>
-    public static readonly ModelFile ClipVisionFp16 = new("clip-vision-fp16", "siglip2-base-patch16-224.vision_model_fp16.onnx", Siglip + "onnx/vision_model_fp16.onnx", "a1959f7bd3993a607e48839f6d01e25b876fe76afda301b028b78eef68aabd95", 186_039_516, "Apache-2.0");
-    public static readonly ModelFile ClipText = new("clip-text", "siglip2-base-patch16-224.text_model_int8.onnx", Siglip + "onnx/text_model_int8.onnx", "3a0603d3a00c05a80a6ded4743c16aaac7b1e62cdcc7e362e7ce418659b96400", 283_438_275, "Apache-2.0");
-    public static readonly ModelFile ClipTokenizer = new("clip-tokenizer", "siglip2-base-patch16-224.tokenizer.model", Siglip + "tokenizer.model", "61a7b147390c64585d6c3543dd6fc636906c9af3865a5548f27f31aee1d4c8e2", 4_241_003, "Apache-2.0");
+    public static readonly ModelFile SiglipVisionFp16 = new("siglip-vision-fp16", "siglip2-base-patch16-224.vision_model_fp16.onnx", Siglip + "onnx/vision_model_fp16.onnx", "a1959f7bd3993a607e48839f6d01e25b876fe76afda301b028b78eef68aabd95", 186_039_516, "Apache-2.0");
+    public static readonly ModelFile SiglipText = new("siglip-text", "siglip2-base-patch16-224.text_model_int8.onnx", Siglip + "onnx/text_model_int8.onnx", "3a0603d3a00c05a80a6ded4743c16aaac7b1e62cdcc7e362e7ce418659b96400", 283_438_275, "Apache-2.0");
+    public static readonly ModelFile SiglipTokenizer = new("siglip-tokenizer", "siglip2-base-patch16-224.tokenizer.model", Siglip + "tokenizer.model", "61a7b147390c64585d6c3543dd6fc636906c9af3865a5548f27f31aee1d4c8e2", 4_241_003, "Apache-2.0");
 
     private const string DinoRepo = "https://huggingface.co/onnx-community/dinov2-small/resolve/main/onnx/";
     /// <summary>DINOv2-small (Meta, Apache-2.0), fp32: pixel_values [batch,3,H,W] -> last_hidden_state [batch,tokens,384]; the dino step uses token 0 (CLS).</summary>
@@ -50,15 +50,22 @@ public static class Models
     /// <summary>The fp32 SSCD for the GPU (the static int8 QDQ model is a CPU model: its quantised ops are not all on the CUDA provider).</summary>
     public static readonly ModelFile SscdFp32 = new("sscd-fp32", "sscd_disc_mixup.onnx", "https://github.com/refops-analysis/refops/releases/download/vidtest/sscd.onnx", "37971c6f6bbe318009f886e438458e3ddadbe1fd12958558238044adcf549bda", 98_158_430, "SSCD (CC-BY-NC 4.0, Meta), fp32 export");
 
-    public static ModelFile ClipVisionFor => OrtOptions.Cuda ? ClipVisionFp16 : ClipVision;
+    /// <summary>MetaCLIP 2 B/32 (facebook/metaclip-2-worldwide-b32, CC-BY-NC-4.0), the clip step's model (owner 2026-12-10).</summary>
+    public const string MetaClipModelId = "facebook/metaclip-2-worldwide-b32";
+    /// <summary>The image tower with its projection, fp16 weights and float32 inputs/outputs (pixel_values [n,3,224,224] -> image_embeds [n,512], not normalised), exported by indexnode/scripts/export_metaclip_vision.py. There is no ONNX of it on the hub: the pinned URL is where the export is hosted, the sha256 is what counts (set after the export is published).</summary>
+    public static readonly ModelFile MetaClipVision = new("metaclip-vision", "metaclip2-b32.vision_fp16.onnx", "https://UNPUBLISHED.invalid/metaclip2-b32.vision_fp16.onnx", "0000000000000000000000000000000000000000000000000000000000000000", 0, "CC-BY-NC-4.0 (Meta MetaCLIP 2)");
 
-    public static readonly ModelFile[] Clip = [ClipVision, ClipText, ClipTokenizer];
+    public static ModelFile SiglipVisionFor => OrtOptions.Cuda ? SiglipVisionFp16 : SiglipVision;
+
+    /// <summary>The clip step's model files (the vision tower; the text tower is only the check server's and `indexnode clip`'s, from the store's model folder).</summary>
+    public static readonly ModelFile[] Clip = [MetaClipVision];
+    public static readonly ModelFile[] Siglip2 = [SiglipVision, SiglipText, SiglipTokenizer];
     public static readonly ModelFile[] FaceYuNet = [YuNetDet, SFaceRec];
     public static readonly ModelFile[] FaceDefault = [ScrfdDet, ArcFaceRec];
     public static readonly ModelFile[] Ocr = [OcrDet, OcrRec, OcrDict];
     public static readonly ModelFile[] Asr = [AsrModel, AsrTokens, Vad];
     /// <summary>Everything a node needs for every step (the default face models included).</summary>
-    public static readonly ModelFile[] All = [SscdInt8, SscdFp32, ClipVisionFp16, .. Clip, .. Ocr, .. Asr, .. FaceDefault];
+    public static readonly ModelFile[] All = [SscdInt8, SscdFp32, SiglipVisionFp16, .. Siglip2, .. Clip, .. Ocr, .. Asr, .. FaceDefault];
     /// <summary>0.13.21: what `tools install --models` installs: the default pipeline (SSCD, OCR, ASR, faces). SigLIP (clip) is opt-in since 2026-11-14 and only the old CastStage path and the dev search command use it: `--all` installs it.</summary>
     public static readonly ModelFile[] Default = [SscdInt8, SscdFp32, .. Ocr, .. Asr, .. FaceDefault];
     /// <summary>0.13.21 (`tools install --models serve`): only what `indexnode serve` loads: SSCD int8 and SenseVoice with its tokens (the AI probe is built in).</summary>

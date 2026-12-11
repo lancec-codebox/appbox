@@ -53,7 +53,7 @@ public static class DevCommands
                 var t0 = sw.Elapsed.TotalSeconds; await set.ExtractAsync(tools, dir, ct); var t1 = sw.Elapsed.TotalSeconds; Console.Error.WriteLine($"{t1:F1}s extracted {set.Count} frames to images in {t1 - t0:F1}s");
                 byte[] rows;
                 if ((a.Get("step") ?? "sscd") == "sscd") rows = await Sscd.DescribeAsync(tools, a.Get("model") ?? await Sscd.EnsureModelAsync(cfg, http, ct), dir, set.Count, threads, p => { if (p.EndsWith("00/" + set.Count + " frames") || p.StartsWith(set.Count + "/")) Console.Error.WriteLine($"{sw.Elapsed.TotalSeconds:F1}s {p}"); }, ct);
-                else rows = await Clip.EmbedFramesAsync(tools, a.Get("model") ?? await Models.EnsureAsync(Models.ClipVision, http, ct), dir, set.Count, threads, p => Console.Error.WriteLine($"{sw.Elapsed.TotalSeconds:F1}s {p}"), ct);
+                else rows = await Clip.EmbedFramesAsync(tools, a.Get("model") ?? await Models.EnsureAsync(Models.MetaClipVision, http, ct), dir, set.Count, threads, p => Console.Error.WriteLine($"{sw.Elapsed.TotalSeconds:F1}s {p}"), ct);
                 File.WriteAllBytes(Path.Combine(outDir, (a.Get("step") ?? "sscd") + ".f16"), rows);
                 Console.WriteLine($"{a.Get("step") ?? "sscd"}: {set.Count} frames, decode {t1 - t0:F0}s, embed {sw.Elapsed.TotalSeconds - t1:F0}s");
                 break;
@@ -169,7 +169,7 @@ public static class DevCommands
                 float[][] Rows(byte[] b, int dim) => Enumerable.Range(0, b.Length / (dim * 2)).Select(i => Enumerable.Range(0, dim).Select(d => (float)BitConverter.ToHalf(b, (i * dim + d) * 2)).ToArray()).ToArray();
                 var orig = Path.Combine(outDir, "sweep-orig"); Directory.CreateDirectory(orig);
                 for (int k = 0; k < n; k++) File.Copy(Path.Combine(src, $"{k + 1:D6}.jpg"), Path.Combine(orig, $"{k:D6}.jpg"), true);
-                var model = a.Get("model") ?? await Sscd.EnsureModelAsync(cfg, http, ct); var vision = await Models.EnsureAsync(Models.ClipVision, http, ct);
+                var model = a.Get("model") ?? await Sscd.EnsureModelAsync(cfg, http, ct); var vision = a.Get("model") is { } vm ? vm : await Models.EnsureAsync(Models.MetaClipVision, http, ct);
                 var so = Rows(await Sscd.DescribeAsync(tools, model, orig, n, threads, _ => { }, ct), Sscd.Dim); var co = Clip.FromF16Bytes(await Clip.EmbedFramesAsync(tools, vision, orig, n, threads, _ => { }, ct));
                 string Stat(double[] v) { var o = v.OrderBy(x => x).ToArray(); return $"median {o[o.Length / 2]:F3}, p1 {o[(int)(o.Length * 0.01)]:F3}, min {o[0]:F3}"; }
                 foreach (var crf in (a.Get("crfs") ?? "26,30,34").Split(',').Select(int.Parse))
@@ -182,7 +182,7 @@ public static class DevCommands
                     for (int k = 0; k < n; k++) File.Move(Path.Combine(dec, $"{k + 1:D6}.jpg"), Path.Combine(dec, $"{k:D6}.jpg"), true);
                     var sd = Rows(await Sscd.DescribeAsync(tools, model, dec, n, threads, _ => { }, ct), Sscd.Dim); var cd = Clip.FromF16Bytes(await Clip.EmbedFramesAsync(tools, vision, dec, n, threads, _ => { }, ct));
                     var cs = Enumerable.Range(0, n).Select(i => (double)Clip.Dot(sd[i], so[i])).ToArray(); var cc = Enumerable.Range(0, n).Select(i => (double)Clip.Dot(cd[i], co[i])).ToArray();
-                    Console.WriteLine($"crf {crf}: {new FileInfo(mp4).Length / 1048576.0:F1} MB for {n} frames; SSCD {Stat(cs)}; SigLIP {Stat(cc)}");
+                    Console.WriteLine($"crf {crf}: {new FileInfo(mp4).Length / 1048576.0:F1} MB for {n} frames; SSCD {Stat(cs)}; MetaCLIP {Stat(cc)}");
                 }
                 break;
             }
@@ -199,28 +199,28 @@ public static class DevCommands
                 var duration = await Frames.DurationAsync(tools, video!, ct);
                 var frames = await Frames.ExtractAsync(tools, video!, outDir, Path.Combine(outDir, "frames"), threads, duration, _ => { }, ct);
                 File.WriteAllBytes(Path.Combine(outDir, "frames.json"), Frames.ToJson(frames));
-                var vision = await Models.EnsureAsync(Models.ClipVision, http, ct);
+                var vision = a.Get("model") is { } vm ? vm : await Models.EnsureAsync(Models.MetaClipVision, http, ct);
                 var t0 = sw.Elapsed.TotalSeconds;
                 var bytes = await Clip.EmbedFramesAsync(tools, vision, Path.Combine(outDir, "frames"), frames.Count, threads, _ => { }, ct);
                 File.WriteAllBytes(Path.Combine(outDir, "clip.f16"), bytes);
-                File.WriteAllBytes(Path.Combine(outDir, "clip.json"), Clip.InfoJson());
+                File.WriteAllBytes(Path.Combine(outDir, "clip.json"), JsonSerializer.SerializeToUtf8Bytes(new { v = 1, model = Clip.ModelId, dim = Clip.Dim, dtype = "float16", normalised = true, preprocessing = Clip.Preprocessing, rows = "row i matches frames.json[i]" }));
                 Console.WriteLine($"clip: {frames.Count} frames, embed {sw.Elapsed.TotalSeconds - t0:F1}s ({frames.Count / (sw.Elapsed.TotalSeconds - t0):F1} frames/s)");
                 break;
             }
             case "embed-text":
             {
                 var q = string.Join(' ', a.Positional.Skip(1));
-                var textModel = await Models.EnsureAsync(Models.ClipText, http, ct);
-                var tok = Clip.LoadTokenizer(await Models.EnsureAsync(Models.ClipTokenizer, http, ct));
-                Console.WriteLine(JsonSerializer.Serialize(new { ids = Clip.Tokenize(tok, q), vec = Clip.EmbedText(textModel, tok, q) }));
+                var (textModel, tokPath) = ClipTextEncoder.LocalPaths(a.Get("model-dir"));
+                var tok = Clip.LoadTokenizer(tokPath);
+                Console.WriteLine(JsonSerializer.Serialize(new { ids = Clip.Tokenize(tok, q).Ids, vec = Clip.EmbedText(textModel, tok, q) }));
                 break;
             }
             case "search":
             {
                 var rows = Clip.FromF16Bytes(File.ReadAllBytes(Path.Combine(outDir, "clip.f16")));
                 var times = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(outDir, "frames.json"))).RootElement.EnumerateArray().Select(e => e.GetProperty("t").GetDouble()).ToList();
-                var textModel = await Models.EnsureAsync(Models.ClipText, http, ct);
-                var tok = Clip.LoadTokenizer(await Models.EnsureAsync(Models.ClipTokenizer, http, ct));
+                var (textModel, tokPath) = ClipTextEncoder.LocalPaths(a.Get("model-dir"));
+                var tok = Clip.LoadTokenizer(tokPath);
                 var q = Clip.EmbedText(textModel, tok, string.Join(' ', a.Positional.Skip(1)));
                 foreach (var h in Clip.Search(rows, times, q, a.Get("top") is { } tp ? int.Parse(tp) : 8))
                     Console.WriteLine($"{Clip.Stamp(h.T + offset)}  {h.Score:F3}  shot of {h.ShotFrames}");

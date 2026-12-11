@@ -185,9 +185,9 @@ public static class CastFrames
     static void ScoreMasksParallel(IReadOnlyList<FaceRec> faces, Func<FaceRec, Rgb> crop, string visionModel, string textModel, string tokenizer, int threads, Action<string> progress, CancellationToken ct)
     {
         if (faces.Count == 0) return;
-        var tok = Clip.LoadTokenizer(tokenizer);
-        var tm = Clip.EmbedText(textModel, tok, CastStage.MaskPrompt, threads); var tb = Clip.EmbedText(textModel, tok, CastStage.BarePrompt, threads);
-        int parts = Math.Min(threads, faces.Count), done = 0, S = Clip.Size;
+        var tok = Siglip.LoadTokenizer(tokenizer);
+        var tm = Siglip.EmbedText(textModel, tok, CastStage.MaskPrompt, threads); var tb = Siglip.EmbedText(textModel, tok, CastStage.BarePrompt, threads);
+        int parts = Math.Min(threads, faces.Count), done = 0, S = Siglip.Size;
         Parallel.For(0, parts, new ParallelOptions { MaxDegreeOfParallelism = parts, CancellationToken = ct }, p =>
         {
             var s = OrtOptions.Shared(visionModel, 1, true); var name = s.InputMetadata.Keys.First();
@@ -197,8 +197,8 @@ public static class CastFrames
                 var im = Imaging.Resize(crop(f), S, S); var t = new Microsoft.ML.OnnxRuntime.Tensors.DenseTensor<float>([1, 3, S, S]);
                 for (int y = 0; y < S; y++) for (int x = 0; x < S; x++) for (int c = 0; c < 3; c++) t[0, c, y, x] = im.Data[(y * S + x) * 3 + c] / 127.5f - 1f;
                 using var r = s.Run([Microsoft.ML.OnnxRuntime.NamedOnnxValue.CreateFromTensor(name, t)]);
-                var o = r.First(q => q.Name == "pooler_output").AsTensor<float>(); var v = new float[Clip.Dim]; for (int d = 0; d < Clip.Dim; d++) v[d] = o[0, d]; Sscd.L2Normalize(v);
-                f.Vis = v; f.MaskScore = Math.Round(Clip.Dot(v, tm) - Clip.Dot(v, tb), 4); f.Masked = f.MaskScore > 0;
+                var o = r.First(q => q.Name == "pooler_output").AsTensor<float>(); var v = new float[Siglip.Dim]; for (int d = 0; d < Siglip.Dim; d++) v[d] = o[0, d]; Sscd.L2Normalize(v);
+                f.Vis = v; f.MaskScore = Math.Round(Siglip.Dot(v, tm) - Siglip.Dot(v, tb), 4); f.Masked = f.MaskScore > 0;
                 int n = Interlocked.Increment(ref done); if (n % 50 == 0 || n == faces.Count) progress($"masks {n}/{faces.Count}");
             }
         });
