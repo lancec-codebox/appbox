@@ -412,7 +412,7 @@ public sealed class ClipSegmentSearch(IStore store, ClipSegmentLayout layout, Fu
     public JsonObject Counters() => new() { ["searches"] = Interlocked.Read(ref searches), ["staleRetries"] = Interlocked.Read(ref stale), ["listGets"] = Index.ListGets, ["scan"] = Scan.Health() };
 }
 
-/// <summary>The serve command's wiring of the clip search: the segments' folder (env INDEXNODE_CLIP_PREFIX or --clip-prefix, default index/clip/), the segment count and the text tower's model folder (--clip-model-prefix).</summary>
+/// <summary>The serve command's wiring of the clip search: the segments' folder (env INDEXNODE_CLIP_PREFIX or --clip-prefix, default index/search/clip/), the segment count and the text tower's model folder (--clip-model-prefix).</summary>
 public static class ClipServing
 {
     public static ClipSegmentSearch Create(IStore store, Paths paths, Args a, int threads)

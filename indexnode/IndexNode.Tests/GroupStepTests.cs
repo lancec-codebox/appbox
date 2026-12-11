@@ -560,7 +560,7 @@ public class GroupStepTests
         // the same rows again: the same block
         await run("a2"); Assert.Equal(before!.BlockId, (await ClipStep.ReadMarkerAsync(s, P, "a2", default))!.BlockId);
         // a re-group that keeps another set (all rows): the block is replaced where it lives, still one block
-        var all = Enumerable.Range(0, 300).ToArray(); var layout = new ClipSegmentLayout("index/clip/", node: "other");
+        var all = Enumerable.Range(0, 300).ToArray(); var layout = new ClipSegmentLayout("index/search/clip/", node: "other");
         var o = await ClipSync.WriteRowsAsync(s, P, layout, "a2", ClipVecs(300, "a2".GetHashCode() & 0xff), ClipTable(300, 1.0, 50), all, default);
         Assert.Equal("replaced", o.State); Assert.Equal(before.VectorsBlob, o.Marker!.VectorsBlob); Assert.NotEqual(before.BlockId, o.Marker.BlockId);
         Assert.Equal(300, (await Seg(s, "a2")).V.Frames.Length); Assert.NotEqual(keptBefore, 300);

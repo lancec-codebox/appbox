@@ -126,7 +126,7 @@ public sealed class ClipSegmentLayout(string prefix, long capBytes = ClipSegment
     public long Cap(ClipKind kind) => kind == ClipKind.Codes ? CodesCap : VectorsCap;
     public ClipSegmentLayout WithNode(string n) => new(Prefix, CodesCap, VectorsCap, n);
 
-    public static string DefaultPrefix(Paths paths) => Environment.GetEnvironmentVariable("INDEXNODE_CLIP_PREFIX") is { Length: > 0 } p ? p : paths.Prefix + "clip/";
+    public static string DefaultPrefix(Paths paths) => Environment.GetEnvironmentVariable("INDEXNODE_CLIP_PREFIX") is { Length: > 0 } p ? p : paths.Prefix + "search/clip/";
     /// <summary>A node name that can stand in a blob name: letters, digits, dot, underscore, hyphen.</summary>
     public static string SafeNode(string? n) { var s = System.Text.RegularExpressions.Regex.Replace(n ?? "", "[^A-Za-z0-9._-]", "-").Trim('-'); return s.Length == 0 ? "local" : s; }
     /// <summary>Which name a node's segments carry, and where it came from: the run's name (--node-name / --node, else the configured NodeName that RestStore.ClientName is built from), then INDEXNODE_NODE_NAME, then the machine name (a container replica's host name changes on every restart, so only the last resort).</summary>
@@ -277,6 +277,16 @@ public sealed class ClipSegmentWriter(IStore store, ClipSegmentLayout layout)
         if (marker.VectorsBlob.Length > 0) await UpsertAsync(marker.VectorsBlob, upload, "", null, ct);
     }
 
+    /// <summary>Guard: every block id in the segment (committed or uncommitted) must be one this writer makes (VideoAggregate block id of the right length and format). A foreign id (a ghosted "gd+..." rewrite, another tool) stops the write with an error naming the blob, rather than being committed over.</summary>
+    public static void CheckBlockIds(string blob, BlockList? bl)
+    {
+        if (bl == null) return;
+        int len = BlockIdFor("dQw4w9WgXcQ", 1).Length;
+        foreach (var b in bl.Committed.Concat(bl.Uncommitted))
+            if (b.Id.Length != len || VideoAggregate.Decode(b.Id) == null)
+                throw new InvalidDataException($"clip segment {blob}: block id '{b.Id}' was not made by the clip writer (expected a {len}-character upload block id); the segment was rewritten outside the writer (ghosting?). Stopping; nothing was written to it.");
+    }
+
     /// <summary>The upload ids in the committed list, in order (blocks that are not clip blocks are skipped).</summary>
     public static List<string> UploadsOf(BlockList? bl) => (bl?.Committed ?? []).Select(b => VideoAggregate.Decode(b.Id)?.Id).Where(x => x != null).Select(x => x!).ToList();
 
@@ -290,6 +300,7 @@ public sealed class ClipSegmentWriter(IStore store, ClipSegmentLayout layout)
             // another writer's commit that did not name my block discards it: put it again (a blob with no committed block answers "not found": that case is told by the commit failing)
             if (bytes != null && bl != null && !bl.Uncommitted.Any(u => u.Id == blockId) && !bl.Committed.Any(c => c.Id == blockId)) { staged = false; continue; }
             var committed = bl?.Committed ?? [];
+            CheckBlockIds(blob, bl);
             var ids = new List<string>(committed.Count + 1); int at = -1;
             foreach (var c in committed)
             {

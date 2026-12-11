@@ -77,6 +77,35 @@ public class ClipSegmentTests
     }
 
     [Fact]
+    public void Default_prefix_is_under_index_search_which_ghosting_skips()
+    {
+        var was = Environment.GetEnvironmentVariable("INDEXNODE_CLIP_PREFIX");
+        try
+        {
+            Environment.SetEnvironmentVariable("INDEXNODE_CLIP_PREFIX", null);
+            var l = new ClipSegmentLayout(ClipSegmentLayout.DefaultPrefix(P), node: "n1");
+            Assert.Equal("index/search/clip/", l.Prefix);
+            Assert.StartsWith("index/search/", l.Blob(ClipKind.Vectors, 1)); Assert.StartsWith("index/search/", l.Blob(ClipKind.Codes, 1));
+            Environment.SetEnvironmentVariable("INDEXNODE_CLIP_PREFIX", "x/y");
+            Assert.Equal("x/y/", new ClipSegmentLayout(ClipSegmentLayout.DefaultPrefix(P), node: "n1").Prefix);
+        }
+        finally { Environment.SetEnvironmentVariable("INDEXNODE_CLIP_PREFIX", was); }
+    }
+
+    [Fact]
+    public async Task A_block_id_the_writer_did_not_make_stops_the_write_naming_the_blob()
+    {
+        var s = new FakeStore(); var l = Small(); var w = new ClipSegmentWriter(s, l); var d = Make(Id(1), 5, 7); await Put(w, l, d, 1);
+        var blob = l.Blob(ClipKind.Vectors, 0); var bl = (await s.GetBlockListAsync(blob, default))!;
+        var all = await s.GetAsync(blob, default);
+        // a ghost-style rewrite: the whole blob as one foreign block
+        var foreign = "gd+" + new string('A', ClipSegmentWriter.BlockIdFor(Id(1), 1).Length - 3);
+        await s.PutBlockAsync(blob, foreign, all!.Data, default); await s.PutBlockListAsync(blob, [foreign], null, default);
+        var e = await Assert.ThrowsAsync<InvalidDataException>(() => Put(w, l, Make(Id(2), 5, 8), 1));
+        Assert.Contains(blob, e.Message); Assert.Contains(foreign, e.Message);
+    }
+
+    [Fact]
     public async Task Dramas_fill_the_open_segment_then_start_the_next_and_closed_segments_never_change()
     {
         var s = new FakeStore(); var l = Small(vecCap: 300_000, codesCap: 30_000); var w = new ClipSegmentWriter(s, l); var ds = new List<Drama>();

@@ -100,7 +100,7 @@ public static class ClipCommand
             case "write-sample":
             {
                 bool write = sub == "write-sample";
-                if (write && !layout.Prefix.StartsWith("index-test/", StringComparison.Ordinal)) throw new ArgumentException("write-sample writes only under index-test/ (the step itself writes index/clip/)");
+                if (write && !layout.Prefix.StartsWith("index-test/", StringComparison.Ordinal)) throw new ArgumentException("write-sample writes only under index-test/ (the step itself writes index/search/clip/)");
                 if (ids.Count == 0) throw new ArgumentException("name the uploads");
                 long version = DateTimeOffset.UtcNow.ToUnixTimeSeconds(); var total = new ClipWriteStats(); var report = new JsonArray(); var writer = new ClipSegmentWriter(store, layout);
                 foreach (var id in ids)
