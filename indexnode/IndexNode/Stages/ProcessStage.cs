@@ -1,4 +1,4 @@
-﻿using System.Text.Json;
+using System.Text.Json;
 
 namespace IndexNode;
 
@@ -94,13 +94,18 @@ public sealed class ProcessStage(Tools tools, IStore store, NodeConfig config, H
 
         // 0.13.32: a repair-mode cast claim (the cast step alone, for an upload whose cast is stored) lists the folder with only cast.zip and frames.zip opened: it needs no other stage zip
         IDisposable? only = steps.Length == 1 && steps[0] == "cast" && CastRepair != null ? StageZipStore.OnlyZips("cast.zip", "frames.zip") : null;
+        // 2026-12-11: a clip-only claim needs no member of any stage zip (clip.json, video.mp4 and compact.mp4 are loose blobs): it lists the folder raw, opening no zip (the full listing opened all nine: ~40 ops) and asks for no virtual processed.json (11 HEADs)
+        bool clipOnly = steps.Length == 1 && steps[0] == "clip";
         Dictionary<string, long> listing;
-        try { listing = (await store.ListAsync(paths.VideoDir(id), false, false, ct)).ToDictionary(b => b.Name, b => b.Size); } finally { only?.Dispose(); }
+        try { listing = (clipOnly ? await StageZipStore.ListRawAsync(store, paths.VideoDir(id), ct) : await store.ListAsync(paths.VideoDir(id), false, false, ct)).ToDictionary(b => b.Name, b => b.Size); } finally { only?.Dispose(); }
         bool Has(string file) => !Redo && listing.ContainsKey(paths.Video(id, file));
         bool HasAny(string file) => listing.ContainsKey(paths.Video(id, file));
         if (Has("processed.json") && !Redo && !stepJob) return;
         // 0.13.2: the duration is video.json's (no downloaded.json / idx_summary read); a missing descriptor fails the claim and is retried after `indexnode videos backfill`
-        double duration = VideoJson.Duration((await VideoJson.RequireAsync(store, paths, id, ct)).Root) ?? 0;
+        // 2026-12-11: only a step that decodes the video needs the duration; a clip-only claim reads video.json once, in ClipSync (the grouping record), not twice
+        double duration = 0; bool durationRead = false;
+        async Task ReadDuration() { if (durationRead) return; durationRead = true; duration = VideoJson.Duration((await VideoJson.RequireAsync(store, paths, id, ct)).Root) ?? 0; }
+        if (!clipOnly) await ReadDuration();
 
         // centers: also due again when sscd.zip changed since centers.zip was built (its idx_inputs no longer matches)
         bool centersStale = steps.Contains("centers") && !Redo && Has("centers/manifest.json") && await CentersStep.StaleAsync(store, paths, id, ct);
@@ -137,6 +142,7 @@ public sealed class ProcessStage(Tools tools, IStore store, NodeConfig config, H
             long originalBytes = 0;
             if (needVideo)
             {
+                await ReadDuration();
                 ctx.Report("fetch", null);
                 if (LocalCacheStore.Unwrap(store) is RestStore rs && !(store is LocalCacheStore lc && lc.Has(videoBlob))) await NexisAccess.PrepareAsync(rs, videoBlob, ct);
                 using var keep = NexisAccess.KeepTouched(store, videoBlob);
@@ -222,7 +228,7 @@ public sealed class ProcessStage(Tools tools, IStore store, NodeConfig config, H
                 byte[] bytes;
                 using (await GpuGate.SectionAsync(OrtOptions.Device, "clip", ct)) bytes = await Clip.EmbedFramesAsync(tools, vision, fdir, fs.Count, ctx.ThreadShare(), p => ctx.Report("clip", p), ct);
                 await ClipOutput.WriteAsync(wst, paths, id, ClipOutput.Table(fs), bytes, ct);   // every frame, row i = the frames file's row i; no segment here
-                var so = await ClipSync.SyncAsync(wst, paths, id, ct);   // if the group step already decided retention, write the retained record now (else the group step does)
+                var so = await ClipSync.SyncAsync(wst, paths, id, ct, known: (bytes, ClipOutput.Numbered(ClipOutput.Table(fs))));   // the output just written is not read back   // if the group step already decided retention, write the retained record now (else the group step does)
                 Log.Info($"process {id}: clip {fs.Count} frames; segment record: {so.State}");
             }
             if (need["transcribe"])

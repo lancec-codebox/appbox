@@ -160,9 +160,12 @@ public sealed class StoreMeter
 
     /// <summary>Called before a store call: throws when the breaker is open or the step's budget is spent; otherwise counts the op and returns the site. <paramref name="name"/> is only for the example.</summary>
     public string Before(string op, string? name) => Before(op, name, null);
+    /// <summary>A diagnostic hook: every counted op (site, op, name), in order; set by `process --trace`.</summary>
+    public Action<string, string, string?>? Trace { get; set; }
     public string Before(string op, string? name, string? site)
     {
         bool computed = site == null; site ??= SiteOf();
+        Trace?.Invoke(site, op, name);
         if (computed) Sample(site);
         var sc = step.Value;
         lock (gate)

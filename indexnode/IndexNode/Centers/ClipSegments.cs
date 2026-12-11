@@ -440,10 +440,13 @@ public static class ClipOutput
     /// <summary>The table of the stored frames with each row numbered: row i is the i-th frame of the frames file.</summary>
     public static List<ClipFrame> Table(ChunkDir fs) => ClipStep.FrameTable(fs);
 
+    /// <summary>The table with each row numbered: row i is the i-th frame of the frames file (what clip.table holds and ReadAsync returns).</summary>
+    public static ClipFrame[] Numbered(IReadOnlyList<ClipFrame> table) => table.Select((f, i) => f with { Row = (uint)i }).ToArray();
+
     public static async Task WriteAsync(IStore store, Paths paths, string id, IReadOnlyList<ClipFrame> table, byte[] f16, CancellationToken ct)
     {
         if (f16.Length != table.Count * Clip.Dim * 2) throw new InvalidOperationException($"clip: {f16.Length / (Clip.Dim * 2)} vectors for {table.Count} frames");
-        var rows = table.Select((f, i) => f with { Row = (uint)i }).ToList();
+        var rows = Numbered(table).ToList();
         await store.PutAsync(paths.Video(id, VectorsFile), f16, null, null, false, ct, "application/octet-stream");
         await store.PutAsync(paths.Video(id, TableFile), TableBytes(rows), null, null, false, ct, "application/octet-stream");
         await store.PutAsync(paths.Video(id, DoneFile), DoneJson(rows.Count), null, null, false, ct, "application/json");   // the done marker last
@@ -527,10 +530,10 @@ public static class ClipSync
     /// Writes the drama's record if both halves are there. <paramref name="keepRows"/> (the group step knows them) else the grouping record's retained file decides: its frames when it has one, all rows otherwise.
     /// <paramref name="frameTimes"/> (the group step's own frames) must equal the clip output's times row for row: the 1:1 rule.
     /// </summary>
-    public static async Task<Outcome> SyncAsync(IStore store, Paths paths, string id, CancellationToken ct, ClipSegmentLayout? layout = null, IReadOnlyList<int>? keepRows = null, IReadOnlyList<float>? frameTimes = null, string? node = null)
-    {
+    public static async Task<Outcome> SyncAsync(IStore store, Paths paths, string id, CancellationToken ct, ClipSegmentLayout? layout = null, IReadOnlyList<int>? keepRows = null, IReadOnlyList<float>? frameTimes = null, string? node = null, (byte[] F16, ClipFrame[] Table)? known = null)
+    {   // known: the clip output the caller has just written (the clip step): not read back from the store (3 GETs)
         var rec = (await VideoJson.ReadAsync(store, paths, id, ct))?.Root["grouping"] as JsonObject; if (rec == null) return new("waiting for the group step", 0, 0, null, null);
-        if (await ClipOutput.ReadAsync(store, paths, id, ct) is not { } o) return new("waiting for the clip step", 0, 0, null, null);
+        if ((known ?? await ClipOutput.ReadAsync(store, paths, id, ct)) is not { } o) return new("waiting for the clip step", 0, 0, null, null);
         var (f16, table) = o; int total = (int?)rec["frames"] ?? 0;
         if (total > 0 && total != table.Length) throw new InvalidDataException($"{id}: the clip output has {table.Length} frames, the frames file {total}");
         if (frameTimes != null)

@@ -90,15 +90,33 @@ public static class SiteCommands
         foreach (var s in steps) if (!ProcessStage.KnownSteps.Contains(s)) throw new ArgumentException($"unknown step '{s}' (known: {string.Join(',', ProcessStage.KnownSteps)})");
         ProcessStage.Ai = AiConfig.Resolve(cfg.Ai, k => a.Get(k), Environment.GetEnvironmentVariable);
         if ((steps.Contains("describe") || steps.Contains("translate")) && !ProcessStage.Ai.Configured) throw new InvalidOperationException("describe and translate need an AI endpoint: ai.* in the config, INDEXNODE_AI_* or --ai-base-url/--ai-key/--ai-text-model/--ai-vision-model");
-        var http = Commands.NewHttp(); var tools = new Tools(http, cfg); var store = ProcessStore(new RestStore(http, cfg.Sas)); var paths = new Paths(a.Get("prefix") ?? "index/");   // 0.10.8: the store holds only stage zips; downloaded.json, frames/ and the rest are served from them (and a step's zip is committed whole)
+        var http = Commands.NewHttp(); var tools = new Tools(http, cfg);
+        // --shadow --out-local <dir> [--trace]: reads the live store, every write goes under <dir>; the ops a claimed step would make are counted (and listed with --trace) at the layer a RestStore sits
+        IStore raw = new RestStore(http, cfg.Sas); StoreMeter? traceMeter = null; var traceLines = new List<string>();
+        if (a.Has("shadow") || a.Has("out-local"))
+        {
+            var od = a.Get("out-local") ?? throw new ArgumentException("--shadow needs --out-local <dir>"); var sh = new ShadowStore(raw, od);
+            traceMeter = new StoreMeter(); traceMeter.Limits = new StorageLimits { MaxPerStep = 100000, MaxPerMinPerLane = 1000000 };
+            long seq = 0; traceMeter.Trace = (site, op, name) => { lock (traceLines) traceLines.Add($"{++seq,3} {op,-7} {name} <- {site}"); };
+            raw = new MeteredStore(sh, traceMeter);
+        }
+        var restTrace = new List<string>(); var restMeter = StoreMeter.Current; restMeter.Limits = new StorageLimits { MaxPerStep = 100000, MaxPerMinPerLane = 1000000 };
+        if (traceMeter != null) { long rs0 = 0; restMeter.Trace = (site, op, name) => { lock (restTrace) restTrace.Add($"{++rs0,3} {op,-7} {name} <- {site}"); }; }
+        var store = ProcessStore(raw); var paths = new Paths(a.Get("prefix") ?? "index/");   // 0.10.8: the store holds only stage zips; downloaded.json, frames/ and the rest are served from them (and a step's zip is committed whole)
         using var cts = new CancellationTokenSource(); Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
         var threads = a.Get("threads") is { } t ? int.Parse(t) : cfg.EffectiveThreads;
         var ctx = new JobContext
         {
-            Job = new JobDescriptor { Stage = "process", JobId = id, Steps = steps }, Stage = "process", BlobName = "", LeaseId = "", Worker = 0, Store = store, Paths = paths, NodeId = cfg.NodeId ?? "cli",
+            Job = a.Has("step-job") && steps.Length == 1 ? JobDescriptor.NewStep(steps[0], id) : new JobDescriptor { Stage = "process", JobId = id, Steps = steps }, Stage = a.Has("step-job") && steps.Length == 1 ? steps[0] : "process", BlobName = "", LeaseId = "", Worker = 0, Store = store, Paths = paths, NodeId = cfg.NodeId ?? "cli",
             Token = cts.Token, ThreadShare = () => threads, Report = (step, p) => Console.WriteLine($"  {step} {p}"),
         };
-        await new ProcessStage(tools, store, cfg, http) { Redo = redo }.RunAsync(ctx);
+        using (traceMeter?.BeginStep(100000, null)) await new ProcessStage(tools, store, cfg, http) { Redo = redo }.RunAsync(ctx);
+        if (traceMeter != null)
+        {
+            Console.WriteLine($"store ops of this step: {traceMeter.Total} ({traceMeter.TotalFailed} failed)");
+            if (a.Has("trace")) { Console.WriteLine("--- ops at the REST layer (what the live store sees):"); foreach (var l in restTrace) Console.WriteLine(l); }
+            Console.WriteLine(traceMeter.TableText(60));
+        }
         Console.WriteLine($"process {id}: {string.Join(',', steps)} done ({(redo ? "outputs replaced" : "missing outputs made")} in the store; run 'indexnode publish --job {id}' next)");
         return 0;
     }
