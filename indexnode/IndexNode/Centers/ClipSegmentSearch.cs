@@ -13,7 +13,12 @@ public sealed class SegInfo(string blob, string? etag, long length, SegBlock[] b
     public string Blob { get; } = blob; public string? ETag { get; } = etag; public long Length { get; } = length; public SegBlock[] Blocks { get; } = blocks;
     /// <summary>Where a scan reads the segment's bytes: the cache copy (made by Put Blob From URL, the same bytes, so the same offsets) when it is current, else null (the segment itself). ReadETag is the ETag the reads are conditional on.</summary>
     public string? ReadBlob { get; init; } public string? ReadETag { get; init; }
+    /// <summary>A STALE cache used as a prefix (owner 2026-12-11): blocks are only appended to an open segment, so a cache made at length PrefixLen still holds bytes [0, PrefixLen) as the segment has them while the block list still starts with the blocks the cache was made from. The scan reads the blocks that end within PrefixLen from the cache (PrefixETag) and the rest, the tail, from the segment itself.</summary>
+    public string? PrefixBlob { get; init; } public string? PrefixETag { get; init; } public long PrefixLen { get; init; }
     public SegInfo WithCache(string? cacheBlob, string? cacheETag) => new(Blob, ETag, Length, Blocks) { ReadBlob = cacheBlob, ReadETag = cacheETag };
+    public SegInfo WithPrefix(string cacheBlob, string cacheETag, long len) => new(Blob, ETag, Length, Blocks) { PrefixBlob = cacheBlob, PrefixETag = cacheETag, PrefixLen = len };
+    /// <summary>The same segment with other blocks (the newest-block view), keeping how it is read.</summary>
+    public SegInfo WithBlocks(SegBlock[] blocks) => new(Blob, ETag, Length, blocks) { ReadBlob = ReadBlob, ReadETag = ReadETag, PrefixBlob = PrefixBlob, PrefixETag = PrefixETag, PrefixLen = PrefixLen };
     Dictionary<string, SegBlock>? byUpload;
     public SegBlock? Find(string upload) => (byUpload ??= Blocks.ToDictionary(b => b.Upload))!.GetValueOrDefault(upload);
 
@@ -50,13 +55,13 @@ public static class ClipSegIndex
 }
 
 /// <summary>What the check server knows of a codes segment's cache copy: the cache blob's ETag and length, and the ETag of the segment it was copied from.</summary>
-public sealed record CacheState(string ETag, long Length, string SourceETag);
+public sealed record CacheState(string ETag, long Length, string SourceETag, long CopiedAtMs = 0);
 
 /// <summary>What the cache copies did: counts for the health report and the ops report.</summary>
 public sealed class CacheStats
 {
-    public int Copies, Failed412, Failed404, Errors, IndexPuts, CacheHits, CacheMisses; public long BytesCopied;
-    public override string ToString() => $"{Copies} copies ({BytesCopied / 1048576.0:0} MB), {Failed412} source-moved (412), {Failed404} source gone, {Errors} errors, {IndexPuts} cache index puts; scans read the cache for {CacheHits} segments and the raw segment for {CacheMisses}";
+    public int Copies, Failed412, Failed404, Errors, IndexPuts, CacheHits, CacheMisses, PrefixHits, PrefixMisses, YoungSkips; public long BytesCopied;
+    public override string ToString() => $"{Copies} copies ({BytesCopied / 1048576.0:0} MB), {Failed412} source-moved (412), {Failed404} source gone, {Errors} errors, {IndexPuts} cache index puts; scans read the cache for {CacheHits} segments, cache prefix + raw tail for {PrefixHits}, the raw segment for {CacheMisses - PrefixHits} ({PrefixMisses} stale caches did not match as a prefix); {YoungSkips} copies left to the writer (young stale cache)";
 }
 
 /// <summary>
@@ -85,7 +90,29 @@ public sealed class ClipSegmentIndex(IStore store, ClipSegmentLayout layout)
     /// <summary>The cache blob of a segment, in the cache folder when one is set.</summary>
     public string CacheOf(string segment) => Where(CacheBlob(segment));
     public string CacheIndexOf(string segment) => Where(CacheIndexBlob(segment));
-    public const string SourceMeta = "srcetag";
+    public const string SourceMeta = "srcetag", CopiedMeta = "copiedat";
+    /// <summary>
+    /// One copy of a segment into its cache blob: Put Blob From URL, conditional on the segment's ETag (x-ms-source-if-match; the ETag the offsets were read under), the source ETag and the copy's time in the cache's own metadata (same request); then the cache index file (the segment's
+    /// full block list at that ETag, so a reader can use the cache as a prefix of the grown segment). The writer (at a seal and for an open segment every N minutes) and the reader (the fallback) both make it; a 412 (the source moved) leaves nothing written.
+    /// </summary>
+    public static async Task<CopyResult> CopyNowAsync(IStore store, SegInfo s, string cacheBlob, string indexBlob, DateTime now, CacheStats stats, CancellationToken ct)
+    {
+        var meta = new Dictionary<string, string> { [SourceMeta] = s.ETag!, [CopiedMeta] = new DateTimeOffset(now, TimeSpan.Zero).ToUnixTimeMilliseconds().ToString() };
+        var r = await store.CopyBlobAsync(cacheBlob, s.Blob, s.ETag!, meta, ct);
+        if (r.Outcome == CopyOutcome.SourceChanged) { Interlocked.Increment(ref stats.Failed412); return r; }
+        if (r.Outcome == CopyOutcome.SourceMissing) { Interlocked.Increment(ref stats.Failed404); return r; }
+        Interlocked.Increment(ref stats.Copies); Interlocked.Add(ref stats.BytesCopied, s.Length);
+        await store.PutAsync(indexBlob, ClipSegIndex.ToJson(s), null, null, false, ct); Interlocked.Increment(ref stats.IndexPuts);
+        return r;
+    }
+
+    /// <summary>The blocks of the segment that lie within the first <paramref name="len"/> bytes, when they are exactly the blocks the cache was made from (same upload, place, length and revision, in order): then the cache's bytes [0, len) are the segment's.</summary>
+    public static bool IsPrefix(SegBlock[] current, SegBlock[] cached, long len)
+    {
+        if (cached.Length == 0) return false; int n = 0;
+        foreach (var b in current) { if (b.Off + b.Len > len) break; if (n >= cached.Length || cached[n] != b) return false; n++; }
+        return n == cached.Length;
+    }
     public readonly CacheStats Stats = new();
     public Func<DateTime> Clock { get; init; } = () => DateTime.UtcNow;
 
@@ -133,7 +160,7 @@ public sealed class ClipSegmentIndex(IStore store, ClipSegmentLayout layout)
         foreach (var e in l)
         {
             if (IsSeg(e.Name) && e.ETag != null) segETags[e.Name] = e.ETag;
-            else if (e.Name.EndsWith(CacheSuffix, StringComparison.Ordinal) && (CacheDir == null ? SegmentOfCache(e.Name) : layout.Dir(ClipKind.Codes) + SegmentOfCache(e.Name)[(e.Name.LastIndexOf('/') + 1)..]) is var s && e.ETag != null && e.Metadata.TryGetValue(SourceMeta, out var src)) { caches[s] = new CacheState(e.ETag, e.Size, src); seen.Add(s); }
+            else if (e.Name.EndsWith(CacheSuffix, StringComparison.Ordinal) && (CacheDir == null ? SegmentOfCache(e.Name) : layout.Dir(ClipKind.Codes) + SegmentOfCache(e.Name)[(e.Name.LastIndexOf('/') + 1)..]) is var s && e.ETag != null && e.Metadata.TryGetValue(SourceMeta, out var src)) { caches[s] = new CacheState(e.ETag, e.Size, src, e.Metadata.TryGetValue(CopiedMeta, out var ca) && long.TryParse(ca, out var cms) ? cms : 0); seen.Add(s); }
         }
         foreach (var k in caches.Keys) if (!seen.Contains(k)) caches.TryRemove(k, out _);
         // a node's open segment is its highest one
@@ -141,12 +168,33 @@ public sealed class ClipSegmentIndex(IStore store, ClipSegmentLayout layout)
         codeBlobs = names; listAt = DateTime.UtcNow; return (codeBlobs, true);
     }
 
-    /// <summary>Points a segment's scan reads at its cache when the cache is current (its srcetag equals the segment's ETag and it has the segment's length), and starts a background copy when it is not and one is due.</summary>
-    SegInfo Resolve(SegInfo s)
+    readonly ConcurrentDictionary<string, (string CacheETag, SegBlock[] Blocks)> cacheBlocks = new();   // the block lists the caches were made from (their index files), per segment
+
+    /// <summary>
+    /// Points a segment's scan reads at its cache when the cache is current (its srcetag equals the segment's ETag and it has the segment's length). A STALE cache is used as a prefix when the segment's block list still starts with the blocks the cache was made from (read once per
+    /// cache ETag from its index file): the scan reads the cache for [0, its length) and the segment for the tail. A copy is started when the cache is missing or stale, unless the cache is younger than <see cref="OpenRefresh"/> (the writer refreshes it: the reader then leaves it alone, so the two do not race).
+    /// </summary>
+    async Task<SegInfo> ResolveAsync(SegInfo s, CancellationToken ct)
     {
         if (!CacheEnabled || s.Blocks.Length == 0 || s.ETag == null) return s;
-        if (caches.TryGetValue(s.Blob, out var cs) && cs.SourceETag == s.ETag && cs.Length == s.Length) { Interlocked.Increment(ref Stats.CacheHits); return s.WithCache(CacheOf(s.Blob), cs.ETag); }
-        Interlocked.Increment(ref Stats.CacheMisses); StartCopy(s); return s;
+        bool have = caches.TryGetValue(s.Blob, out var cs);
+        if (have && cs!.SourceETag == s.ETag && cs.Length == s.Length) { Interlocked.Increment(ref Stats.CacheHits); return s.WithCache(CacheOf(s.Blob), cs.ETag); }
+        Interlocked.Increment(ref Stats.CacheMisses); SegInfo res = s;
+        if (have && cs!.Length < s.Length)
+        {
+            if (!cacheBlocks.TryGetValue(s.Blob, out var cb) || cb.CacheETag != cs.ETag)
+            {
+                SegBlock[]? bl = null; Interlocked.Increment(ref listGets);
+                var idx = (await store.GetAsync(CacheIndexOf(s.Blob), ct))?.Data;
+                if (idx != null) { try { var si = ClipSegIndex.ToSegInfo(idx); if (si.ETag == cs.SourceETag && si.Length == cs.Length) bl = si.Blocks; } catch (Exception e) when (e is System.Text.Json.JsonException or InvalidCastException or NullReferenceException) { } }
+                cb = (cs.ETag, bl ?? []); cacheBlocks[s.Blob] = cb;
+            }
+            if (IsPrefix(s.Blocks, cb.Blocks, cs.Length)) { Interlocked.Increment(ref Stats.PrefixHits); res = s.WithPrefix(CacheOf(s.Blob), cs.ETag, cs.Length); }
+            else Interlocked.Increment(ref Stats.PrefixMisses);
+        }
+        else if (have) Interlocked.Increment(ref Stats.PrefixMisses);
+        if (have && cs!.CopiedAtMs > 0 && Clock() - DateTimeOffset.FromUnixTimeMilliseconds(cs.CopiedAtMs).UtcDateTime < OpenRefresh) { Interlocked.Increment(ref Stats.YoungSkips); return res; }
+        StartCopy(s); return res;
     }
 
     void StartCopy(SegInfo s)
@@ -166,19 +214,16 @@ public sealed class ClipSegmentIndex(IStore store, ClipSegmentLayout layout)
     /// <summary>The copies in flight (a test, or a shutdown, waits for them).</summary>
     public Task CopiesDoneAsync() => Task.WhenAll(copying.Values.ToArray());
 
-    /// <summary>One copy of a segment into its cache: Put Blob From URL conditional on the ETag the offsets were read under, the source ETag in the cache's metadata. A source that moved (412) is tried later; the cache index file follows.</summary>
+    /// <summary>One copy of a segment into its cache (see <see cref="CopyNowAsync"/>); a source that moved (412) is tried later.</summary>
     public async Task<CopyOutcome> CopyAsync(SegInfo s, CancellationToken ct)
     {
-        var cb = CacheOf(s.Blob);
-        var r = await store.CopyBlobAsync(cb, s.Blob, s.ETag!, new Dictionary<string, string> { [SourceMeta] = s.ETag! }, ct);
-        if (r.Outcome == CopyOutcome.SourceChanged) { Interlocked.Increment(ref Stats.Failed412); notBefore[s.Blob] = Clock() + RetryAfterFail; Log.Info($"clip segments: {s.Blob} moved during its cache copy; trying later"); return r.Outcome; }
-        if (r.Outcome == CopyOutcome.SourceMissing) { Interlocked.Increment(ref Stats.Failed404); notBefore[s.Blob] = Clock() + RetryAfterFail; return r.Outcome; }
-        Interlocked.Increment(ref Stats.Copies); Interlocked.Add(ref Stats.BytesCopied, s.Length);
+        var cr = await CopyNowAsync(store, s, CacheOf(s.Blob), CacheIndexOf(s.Blob), Clock(), Stats, ct); var r = cr.Outcome;
+        if (r != CopyOutcome.Ok) { notBefore[s.Blob] = Clock() + RetryAfterFail; if (r == CopyOutcome.SourceChanged) Log.Info($"clip segments: {s.Blob} moved during its cache copy; trying later"); return r; }
         // an open segment is refreshed at most every OpenRefresh; a sealed one is copied once (not again unless its ETag moved)
         notBefore[s.Blob] = openSegs.Contains(s.Blob) ? Clock() + OpenRefresh : Clock();
-        await store.PutAsync(CacheIndexOf(s.Blob), ClipSegIndex.ToJson(s), null, null, false, ct); Interlocked.Increment(ref Stats.IndexPuts);
-        if (r.ETag != null) caches[s.Blob] = new CacheState(r.ETag, s.Length, s.ETag!);
-        return r.Outcome;
+        if (cr.ETag != null) caches[s.Blob] = new CacheState(cr.ETag, s.Length, s.ETag!, new DateTimeOffset(Clock(), TimeSpan.Zero).ToUnixTimeMilliseconds());
+        if (cr.ETag != null) cacheBlocks[s.Blob] = (cr.ETag, s.Blocks);
+        return r;
     }
 
     public async Task<(SegInfo[] Segs, int Fetched)> AllAsync(ClipKind kind, bool refresh, CancellationToken ct)
@@ -186,7 +231,7 @@ public sealed class ClipSegmentIndex(IStore store, ClipSegmentLayout layout)
         var (names, sf) = await ListAsync(refresh, ct);
         var r = await Task.WhenAll(names.Select(n => GetAsync(n, refresh, ct)));
         // the cache is resolved on each segment's own full block list (the cache index file holds that list); the newest-block view is applied after, so the cache's offsets come from the same view
-        return (Dedupe(r.Select(x => Resolve(x.Info)).ToArray()), r.Count(x => x.Fetched) + (sf ? 1 : 0));
+        return (Dedupe(await Task.WhenAll(r.Select(x => ResolveAsync(x.Info, ct)))), r.Count(x => x.Fetched) + (sf ? 1 : 0));
     }
 
     /// <summary>A drama may have a block in more than one segment (a re-code lands in the re-coding node's own segment while an older copy stays where it was, e.g. the first copies written before the marker was kept). Only its newest block (highest revision; the later segment name on a tie) is searched, so it can never be returned twice. The segments keep their length and ETag, so reads stay conditional.</summary>
@@ -195,7 +240,7 @@ public sealed class ClipSegmentIndex(IStore store, ClipSegmentLayout layout)
         var best = new Dictionary<string, (long Rev, string Blob)>();
         foreach (var s in segs) foreach (var b in s.Blocks)
                 if (!best.TryGetValue(b.Upload, out var w) || b.Rev > w.Rev || b.Rev == w.Rev && string.CompareOrdinal(s.Blob, w.Blob) > 0) best[b.Upload] = (b.Rev, s.Blob);
-        return segs.Select(s => s.Blocks.All(b => best[b.Upload].Blob == s.Blob) ? s : new SegInfo(s.Blob, s.ETag, s.Length, s.Blocks.Where(b => best[b.Upload].Blob == s.Blob).ToArray()) { ReadBlob = s.ReadBlob, ReadETag = s.ReadETag }).ToArray();
+        return segs.Select(s => s.Blocks.All(b => best[b.Upload].Blob == s.Blob) ? s : s.WithBlocks(s.Blocks.Where(b => best[b.Upload].Blob == s.Blob).ToArray())).ToArray();
     }
 }
 
@@ -259,16 +304,17 @@ public sealed class ClipCodesScan(IStore store)
         {
             this.batch = batch; this.threads = threads;
             lanes = Enumerable.Range(0, threads).Select(_ => batch.Select(_ => new PriorityQueue<ClipCand, float>()).ToArray()).ToArray();
-            var groups = new Dictionary<(string, string?, string?), Group>(); var blobs = new List<ScanBlob>();
+            var groups = new Dictionary<(string, string?, string?, string?), Group>(); var blobs = new List<ScanBlob>();
             for (int ri = 0; ri < batch.Count; ri++)
                 foreach (var seg in batch[ri].Segs)
                 {
                     if (seg.Blocks.Length == 0) continue;
-                    if (!groups.TryGetValue((seg.Blob, seg.ETag, seg.ReadBlob), out var g))
+                    if (!groups.TryGetValue((seg.Blob, seg.ETag, seg.ReadBlob, seg.PrefixBlob), out var g))
                     {
-                        groups[(seg.Blob, seg.ETag, seg.ReadBlob)] = g = new Group(seg);
-                        var recs = new List<ScanRecord>(seg.Blocks.Length);
-                        foreach (var b in seg.Blocks) { recs.Add(new ScanRecord(b.Off, items.Count)); items.Add((g, b)); }
+                        groups[(seg.Blob, seg.ETag, seg.ReadBlob, seg.PrefixBlob)] = g = new Group(seg);
+                        var recs = new List<ScanRecord>(seg.Blocks.Length); var pre = new List<ScanRecord>();
+                        foreach (var b in seg.Blocks) { (seg.PrefixBlob != null && b.Off + b.Len <= seg.PrefixLen ? pre : recs).Add(new ScanRecord(b.Off, items.Count)); items.Add((g, b)); }
+                        if (pre.Count > 0) blobs.Add(new ScanBlob(seg.PrefixBlob!, pre, seg.PrefixLen, seg.PrefixETag));   // a stale cache's bytes [0, its length)
                         blobs.Add(new ScanBlob(seg.ReadBlob ?? seg.Blob, recs, seg.Length, seg.ReadETag ?? seg.ETag));
                     }
                     g.Reqs.Add(ri);
