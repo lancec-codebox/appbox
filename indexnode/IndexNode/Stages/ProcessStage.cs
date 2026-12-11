@@ -218,7 +218,7 @@ public sealed class ProcessStage(Tools tools, IStore store, NodeConfig config, H
             {
                 ctx.Report("clip", null);
                 var vision = await Models.EnsureAsync(Models.MetaClipVision, http, ct);
-                var fs = await FrameSet(); var fdir = await FramesDir();
+                ChunkDir fs; string fdir; using (StageZipStore.WholeZips()) { fs = await FrameSet(); fdir = await FramesDir(); }   // as sscd (0.13.37): frames.zip comes down whole, once, not in ~30-40 ranged reads (the clip backfill runs clip alone)
                 byte[] bytes;
                 using (await GpuGate.SectionAsync(OrtOptions.Device, "clip", ct)) bytes = await Clip.EmbedFramesAsync(tools, vision, fdir, fs.Count, ctx.ThreadShare(), p => ctx.Report("clip", p), ct);
                 await ClipOutput.WriteAsync(wst, paths, id, ClipOutput.Table(fs), bytes, ct);   // every frame, row i = the frames file's row i; no segment here
