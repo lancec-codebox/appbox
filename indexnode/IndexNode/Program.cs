@@ -355,6 +355,7 @@ public static class Commands
         int workers = lanes;
         int? workerThreads = a.Get("worker-threads") is { } wt ? int.Parse(wt) : cfg.WorkerThreads;
         int threads = a.Get("threads") is { } t ? int.Parse(t) : cfg.EffectiveThreads;
+        if (!string.IsNullOrWhiteSpace(a.Get("node-name"))) ClipSegmentLayout.RunNode = a.Get("node-name");   // 0.13.185: the run's --node-name names its clip segments (seg-t4-N-NNNN), ahead of config, env and machine name
         var (nodeId, nodeName) = cfg.ResolveIdentity(a.Get("node-name"), Environment.GetEnvironmentVariable(NodeConfig.NodeNameEnv));
         try { var lf = RollingFile.FileFor(Environment.GetEnvironmentVariable("INDEXNODE_LOG_DIR") ?? RollingFile.DefaultDir(), nodeName); Log.UseFile(new RollingFile(lf)); Log.Info($"logging to {lf}"); } catch (Exception e) { Console.Error.WriteLine("indexnode: no log file (" + e.Message + ")"); }
 

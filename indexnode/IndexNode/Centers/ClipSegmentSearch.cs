@@ -5,7 +5,7 @@ using System.Text.Json.Nodes;
 namespace IndexNode;
 
 /// <summary>One drama's block in a segment: its upload id (from the block id), where it starts in the blob and how long it is.</summary>
-public sealed record SegBlock(string Upload, long Off, int Len);
+public sealed record SegBlock(string Upload, long Off, int Len, long Rev = 0);
 
 /// <summary>A segment as its block list shows it: the ETag it was read under (every later read is conditional on it), its length and the dramas' blocks in order.</summary>
 public sealed class SegInfo(string blob, string? etag, long length, SegBlock[] blocks)
@@ -18,7 +18,7 @@ public sealed class SegInfo(string blob, string? etag, long length, SegBlock[] b
     {
         if (bl == null) return new SegInfo(blob, null, 0, []);
         var blocks = new List<SegBlock>(bl.Committed.Count); long off = 0;
-        foreach (var c in bl.Committed) { if (VideoAggregate.Decode(c.Id) is { } d) blocks.Add(new SegBlock(d.Id, off, (int)c.Size)); off += c.Size; }
+        foreach (var c in bl.Committed) { if (VideoAggregate.Decode(c.Id) is { } d) blocks.Add(new SegBlock(d.Id, off, (int)c.Size, d.Rev)); off += c.Size; }
         return new SegInfo(blob, bl.ETag, off, [.. blocks]);
     }
 }
@@ -32,13 +32,13 @@ public static class ClipSegIndex
     public static byte[] ToJson(SegInfo s) => System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new
     {
         v = 1, blob = s.Blob, etag = s.ETag, length = s.Length,
-        records = s.Blocks.Select(b => new { upload = b.Upload, off = b.Off, len = b.Len }),
+        records = s.Blocks.Select(b => new { upload = b.Upload, off = b.Off, len = b.Len, rev = b.Rev }),
     }, new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
 
     public static SegInfo ToSegInfo(byte[] json)
     {
         var j = JsonNode.Parse(json)!.AsObject();
-        var blocks = j["records"]!.AsArray().Select(r => new SegBlock((string)r!["upload"]!, (long)r["off"]!, (int)r["len"]!)).ToArray();
+        var blocks = j["records"]!.AsArray().Select(r => new SegBlock((string)r!["upload"]!, (long)r["off"]!, (int)r["len"]!, (long?)r["rev"] ?? 0)).ToArray();
         return new SegInfo((string)j["blob"]!, (string?)j["etag"], (long)j["length"]!, blocks);
     }
 
@@ -86,7 +86,16 @@ public sealed class ClipSegmentIndex(IStore store, ClipSegmentLayout layout)
     {
         var (names, sf) = await ListAsync(refresh, ct);
         var r = await Task.WhenAll(names.Select(n => GetAsync(n, refresh, ct)));
-        return (r.Select(x => x.Info).ToArray(), r.Count(x => x.Fetched) + (sf ? 1 : 0));
+        return (Dedupe(r.Select(x => x.Info).ToArray()), r.Count(x => x.Fetched) + (sf ? 1 : 0));
+    }
+
+    /// <summary>A drama may have a block in more than one segment (a re-code lands in the re-coding node's own segment while an older copy stays where it was, e.g. the first copies written before the marker was kept). Only its newest block (highest revision; the later segment name on a tie) is searched, so it can never be returned twice. The segments keep their length and ETag, so reads stay conditional.</summary>
+    public static SegInfo[] Dedupe(SegInfo[] segs)
+    {
+        var best = new Dictionary<string, (long Rev, string Blob)>();
+        foreach (var s in segs) foreach (var b in s.Blocks)
+                if (!best.TryGetValue(b.Upload, out var w) || b.Rev > w.Rev || b.Rev == w.Rev && string.CompareOrdinal(s.Blob, w.Blob) > 0) best[b.Upload] = (b.Rev, s.Blob);
+        return segs.Select(s => s.Blocks.All(b => best[b.Upload].Blob == s.Blob) ? s : new SegInfo(s.Blob, s.ETag, s.Length, s.Blocks.Where(b => best[b.Upload].Blob == s.Blob).ToArray())).ToArray();
     }
 }
 

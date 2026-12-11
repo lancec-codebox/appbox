@@ -27,6 +27,16 @@ public static class ClipCommand
         var ids = a.Positional.Skip(1).ToList();
         switch (sub)
         {
+            case "segments":
+            {   // clip segments drop --node <name> [--dry-run]
+                if (ids.FirstOrDefault() != "drop") throw new ArgumentException("clip segments drop --node <name> [--dry-run]");
+                var node = a.Get("node") ?? throw new ArgumentException("clip segments drop needs --node <name>");
+                bool dry = a.Has("dry-run");
+                var hit = await ClipSegmentDrop.RunAsync(store, layout, node, dry, default);
+                foreach (var n in hit) Console.WriteLine((dry ? "would delete " : "deleted ") + n);
+                Console.WriteLine($"{(dry ? "dry run: " : "")}{hit.Count} blob(s) of node '{node}' under {layout.Prefix}{(dry ? "; nothing deleted (run again without --dry-run)" : "")}");
+                return 0;
+            }
             case "text-model":
             {
                 var (m, t) = await ClipTextEncoder.EnsureLocalAsync(store, a.Get("model-prefix") ?? ClipTextEncoder.TestModelPrefix, default);

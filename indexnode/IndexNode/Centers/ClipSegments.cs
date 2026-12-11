@@ -91,7 +91,7 @@ public static class ClipRecord
         {
             int n = LengthAt(seg[(int)off..]);
             if (off + n > seg.Length) throw new InvalidDataException($"the record at {off} runs past the end of the segment ({off + n} > {seg.Length})");
-            r.Add(new SegBlock(Parse(seg.Slice((int)off, n)).Upload, off, n)); off += n;
+            { var ph = Parse(seg.Slice((int)off, n)); r.Add(new SegBlock(ph.Upload, off, n, ph.RecVersion)); } off += n;
         }
         return [.. r];
     }
@@ -134,11 +134,13 @@ public sealed class ClipSegmentLayout(string prefix, long capBytes = ClipSegment
         => !string.IsNullOrWhiteSpace(flag) ? (SafeNode(flag), "--node-name") : !string.IsNullOrWhiteSpace(configured) ? (SafeNode(configured), "node config NodeName")
          : !string.IsNullOrWhiteSpace(env) ? (SafeNode(env), "INDEXNODE_NODE_NAME") : (SafeNode(machine), "machine name");
     static string? loggedNode;
+    /// <summary>The name given to this process's run (`indexnode run --node-name t4-3`), set once at startup; it comes ahead of the config, the environment and the machine name. Null outside a run.</summary>
+    public static string? RunNode { get; set; }
     /// <summary>The node of this process (see <see cref="ResolveNode"/>); the source is logged once per name.</summary>
     public static string DefaultNode(string? name = null)
     {
         string? cfg = null; try { cfg = NodeConfig.Load().NodeName; } catch (Exception e) when (e is not OperationCanceledException) { }
-        var (node, source) = ResolveNode(name, cfg, Environment.GetEnvironmentVariable("INDEXNODE_NODE_NAME"), Environment.MachineName);
+        var (node, source) = ResolveNode(name ?? RunNode, cfg, Environment.GetEnvironmentVariable("INDEXNODE_NODE_NAME"), Environment.MachineName);
         if (loggedNode != node) { loggedNode = node; Log.Info($"clip segments: node name '{node}' from {source}"); }
         return node;
     }
@@ -430,6 +432,25 @@ public static class ClipOutput
 /// result and writes; the first finds nothing to do and returns. The block id is derived from the kept rows, the model and the scheme, so writing twice, in either order, leaves one block and the second write is a no-op; a re-group that changes the kept set
 /// replaces the drama's block in place (the ETag-conditional commit). Every row carries its frames-file row.
 /// </summary>
+/// <summary>`clip segments drop --node N [--dry-run]`: retires a node's segments (codes and vectors, and their mirrored .idx.json) from the clip search index. This is search index data, not upload data: the dramas' own clip output and markers are untouched, and a backfill re-codes them into the running nodes' segments.</summary>
+public static class ClipSegmentDrop
+{
+    public static async Task<List<string>> RunAsync(IStore store, ClipSegmentLayout layout, string node, bool dryRun, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(node) || node != ClipSegmentLayout.SafeNode(node)) throw new ArgumentException("--node must be a plain node name (letters, digits, . _ -)");
+        var hit = new List<string>();
+        foreach (var kind in new[] { ClipKind.Codes, ClipKind.Vectors })
+            foreach (var e in await store.ListAsync(layout.Dir(kind), false, false, ct))
+            {
+                var bin = e.Name.EndsWith(".idx.json", StringComparison.Ordinal) ? e.Name[..^".idx.json".Length] : e.Name;
+                if (ClipSegmentLayout.NodeOf(bin) == node && bin.EndsWith(".bin", StringComparison.Ordinal)) hit.Add(e.Name);
+            }
+        hit.Sort(StringComparer.Ordinal);
+        if (!dryRun) foreach (var n in hit) await store.DeleteAsync(n, ct);
+        return hit;
+    }
+}
+
 public static class ClipSync
 {
     public sealed record Outcome(string State, int Kept, int Total, ClipMarker? Marker, ClipWriteStats? Stats);

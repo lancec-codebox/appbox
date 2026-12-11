@@ -37,6 +37,59 @@ public class ClipSegmentTests
     static float[] Rand(int seed) { var r = new Random(seed); var q = new float[Clip.Dim]; for (int d = 0; d < q.Length; d++) q[d] = (float)(r.NextDouble() - .5); Sscd.L2Normalize(q); return q; }
 
     [Fact]
+    public async Task The_clip_output_and_segment_marker_are_loose_blobs_through_a_stage_zip_store()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "clipzs-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(dir);
+        try
+        {
+            var inner = new FakeStore(); var wst = new StageZipStore(inner, dir); var d = Make("dQw4w9WgXcQ", 6, 3);
+            foreach (var f in new[] { "clip.json", "clip.f16", "clip.table", "clipseg.json" }) { Assert.True(StageLayout.IsPassThrough(f)); Assert.Null(StageLayout.StageOf(f)); }
+            await VideoJson.UpdateAsync(wst, P, d.Id, r => r["grouping"] = new JsonObject { ["v"] = 1, ["frames"] = 6, ["retainedFile"] = null }, default);   // the group step's record (loose video.json)
+            await ClipOutput.WriteAsync(wst, P, d.Id, d.Frames, d.F16, default);
+            var o = await ClipSync.SyncAsync(wst, P, d.Id, default, Small(node: "t4-1"), Enumerable.Range(0, 6).ToArray());   // no CommitStageAsync anywhere
+            Assert.Equal("written", o.State);
+            foreach (var f in new[] { "clip.json", "clip.f16", "clip.table", "clipseg.json" }) Assert.NotNull(await inner.GetAsync(P.Video(d.Id, f), default));
+            Assert.Empty((await inner.ListAsync(P.Video(d.Id, ""), false, false, default)).Where(b => b.Name.EndsWith(".zip")));   // nothing staged into a download.zip
+            Assert.Contains("seg-t4-1-", (await Segs(inner, Small(node: "t4-1"), ClipKind.Codes))[0]);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public void The_runs_node_name_comes_ahead_of_config_env_and_machine()
+    {
+        var was = ClipSegmentLayout.RunNode;
+        try
+        {
+            ClipSegmentLayout.RunNode = "t4-7";
+            Assert.Equal("t4-7", ClipSegmentLayout.DefaultNode());
+            Assert.Equal("flag", ClipSegmentLayout.DefaultNode("flag"));   // an explicit name still wins
+            ClipSegmentLayout.RunNode = null;
+            Assert.Equal("a-b", ClipSegmentLayout.ResolveNode(null, null, "a b", "m").Node);
+        }
+        finally { ClipSegmentLayout.RunNode = was; }
+    }
+
+    [Fact]
+    public async Task Orphan_copies_are_not_searched_twice_and_drop_retires_a_nodes_segments()
+    {
+        var s = new FakeStore(); var old = Small(node: "0a1b2c3d"); var cur = Small(node: "t4-1");
+        var d = Make(Id(1), 5, 7); var other = Make(Id(2), 5, 8);
+        await Put(new ClipSegmentWriter(s, old), old, d, 1); await Put(new ClipSegmentWriter(s, old), old, other, 1);
+        d.M = null; await Put(new ClipSegmentWriter(s, cur), cur, d, 2);   // the backfill re-codes it (no marker): a newer block in t4-1's segment
+        var idx = new ClipSegmentIndex(s, cur); var (segs, _) = await idx.AllAsync(ClipKind.Codes, true, default);
+        var all = segs.SelectMany(g => g.Blocks.Select(b => (g.Blob, b.Upload))).ToList();
+        Assert.Equal(2, all.Count); Assert.Single(all, x => x.Upload == Id(1)); Assert.Contains(all, x => x.Upload == Id(1) && x.Blob.Contains("t4-1"));
+        Assert.Contains(all, x => x.Upload == Id(2) && x.Blob.Contains("0a1b2c3d"));
+
+        var dry = await ClipSegmentDrop.RunAsync(s, cur, "0a1b2c3d", true, default);
+        Assert.Equal(2, dry.Count); Assert.Equal(4, (await Segs(s, cur, ClipKind.Codes)).Count + (await Segs(s, cur, ClipKind.Vectors)).Count);   // the dry run deleted nothing
+        await ClipSegmentDrop.RunAsync(s, cur, "0a1b2c3d", false, default);
+        Assert.DoesNotContain(await Segs(s, cur, ClipKind.Codes), n => n.Contains("0a1b2c3d")); Assert.DoesNotContain(await Segs(s, cur, ClipKind.Vectors), n => n.Contains("0a1b2c3d"));
+        Assert.Contains("t4-1", (await Segs(s, cur, ClipKind.Codes))[0]);
+    }
+
+    [Fact]
     public void A_record_round_trips_and_says_what_it_is()
     {
         var d = Make("abcdefghijk", 50, 1);
