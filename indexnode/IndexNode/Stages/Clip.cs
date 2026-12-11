@@ -104,23 +104,53 @@ public static class Clip
         return SentencePieceTokenizer.Create(fs, addBeginningOfSentence: false, addEndOfSentence: false);
     }
 
-    /// <summary>One query through an open text-tower session (input_ids, attention_mask: 1 x 77 -> text_embeds), L2-normalised.</summary>
-    public static float[] EmbedText(InferenceSession session, SentencePieceTokenizer tok, string text)
+    /// <summary>The token-embedding table (fp16, row-major, 901,629 x 512): memory-mapped, a query reads its (at most 77) rows by byte range; nothing of it is held in RAM.</summary>
+    public sealed class TokenTable : IDisposable
+    {
+        public const int Dim = 512; public const long Rows = 901_629;
+        readonly System.IO.MemoryMappedFiles.MemoryMappedFile mmf; readonly System.IO.MemoryMappedFiles.MemoryMappedViewAccessor view;
+        public TokenTable(string path)
+        {
+            if (new FileInfo(path).Length != Rows * Dim * 2) throw new InvalidDataException($"{path}: not a {Rows} x {Dim} fp16 table");
+            mmf = System.IO.MemoryMappedFiles.MemoryMappedFile.CreateFromFile(path, FileMode.Open, null, 0, System.IO.MemoryMappedFiles.MemoryMappedFileAccess.Read);
+            view = mmf.CreateViewAccessor(0, 0, System.IO.MemoryMappedFiles.MemoryMappedFileAccess.Read);
+        }
+        /// <summary>Row-per-token embeddings as float32, [ids.Length * 512].</summary>
+        public float[] Lookup(long[] ids)
+        {
+            var o = new float[ids.Length * Dim]; var row = new Half[Dim];
+            for (int i = 0; i < ids.Length; i++)
+            {
+                if (ids[i] < 0 || ids[i] >= Rows) throw new ArgumentOutOfRangeException(nameof(ids), $"token id {ids[i]}");
+                view.ReadArray(ids[i] * Dim * 2, row, 0, Dim);
+                for (int d = 0; d < Dim; d++) o[i * Dim + d] = (float)row[d];
+            }
+            return o;
+        }
+        public void Dispose() { view.Dispose(); mmf.Dispose(); }
+    }
+
+    /// <summary>The table file that goes with a text body model: in the same folder.</summary>
+    public static string TablePathNextTo(string textBodyModel) => Path.Combine(Path.GetDirectoryName(textBodyModel)!, Models.MetaClipTokenTable.File);
+
+    /// <summary>One query through an open text-body session (token_embeds 1 x 77 x 512 from the table + attention_mask -> text_embeds), L2-normalised.</summary>
+    public static float[] EmbedText(InferenceSession session, TokenTable table, SentencePieceTokenizer tok, string text)
     {
         var (ids, mask) = Tokenize(tok, text);
-        using var r = session.Run([NamedOnnxValue.CreateFromTensor("input_ids", new DenseTensor<long>(ids, [1, TextLength])), NamedOnnxValue.CreateFromTensor("attention_mask", new DenseTensor<long>(mask, [1, TextLength]))]);
+        using var r = session.Run([NamedOnnxValue.CreateFromTensor("token_embeds", new DenseTensor<float>(table.Lookup(ids), [1, TextLength, TokenTable.Dim])), NamedOnnxValue.CreateFromTensor("attention_mask", new DenseTensor<long>(mask, [1, TextLength]))]);
         var o = r.First().AsTensor<float>(); var v = new float[o.Dimensions[^1]];
         for (int i = 0; i < v.Length; i++) v[i] = o[0, i];
         Sscd.L2Normalize(v);
         return v;
     }
 
-    /// <summary>One-off text embedding for the CLI (loads the 2 GB text tower: a server keeps its session open instead).</summary>
+    /// <summary>One-off text embedding for the CLI (the table sits beside the body model).</summary>
     public static float[] EmbedText(string textModel, SentencePieceTokenizer tok, string text, int threads = 0)
     {
         using var so = OrtOptions.Make(Math.Max(1, threads));
         using var s = new InferenceSession(textModel, so);
-        return EmbedText(s, tok, text);
+        using var table = new TokenTable(TablePathNextTo(textModel));
+        return EmbedText(s, table, tok, text);
     }
 
     /// <summary>Shot id per row: a new shot starts where the cosine between neighbouring rows falls below <see cref="ShotCosine"/>.</summary>

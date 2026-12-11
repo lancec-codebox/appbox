@@ -55,6 +55,11 @@ public static class Models
     /// <summary>The image tower with its projection, fp16 weights and float32 inputs/outputs (pixel_values [n,3,224,224] -> image_embeds [n,512], not normalised), exported by indexnode/scripts/export_metaclip_vision.py. There is no ONNX of it on the hub: the pinned URL is where the export is hosted, the sha256 is what counts (set after the export is published).</summary>
     public static readonly ModelFile MetaClipVision = new("metaclip-vision", "metaclip2-b32.vision_fp16.onnx", "https://github.com/refops-analysis/refops/releases/download/vidtest/metaclip2-b32.vision_fp16.onnx", "55c99446a3d8b22b2874c3663c02637a5bb0a78a6bfdcf5f89310b0e62c64ea2", 175903248, "CC-BY-NC-4.0 (Meta MetaCLIP 2)");
 
+    /// <summary>The text tower split (owner 2026-12-11), exported by indexnode/scripts/export_metaclip_text.py: the transformer body (token_embeds [1,77,512] + attention_mask -> text_embeds, fp16 weights, float32 io; 76 MB) and the token-embedding table as a plain row-major fp16 file (901,629 x 512, 923 MB) of which a query reads at most 77 rows by byte range. The dynamic int8 body came out larger (152 MB) at the same cosine, so fp16 is shipped.</summary>
+    public static readonly ModelFile MetaClipTextBody = new("metaclip-text-body", "metaclip2-b32.text_body_fp16.onnx", "https://github.com/refops-analysis/refops/releases/download/vidtest/metaclip2-b32.text_body_fp16.onnx", "4fae10a5348a23a9a287356af0f4a407d66de664877a57449784d8262e684633", 76_348_116, "CC-BY-NC-4.0 (Meta MetaCLIP 2)");
+    public static readonly ModelFile MetaClipTokenTable = new("metaclip-token-embedding", "metaclip2-b32.token_embedding_fp16.bin", "https://github.com/refops-analysis/refops/releases/download/vidtest/metaclip2-b32.token_embedding_fp16.bin", "156859e356f8c9e56f961bd3537307c6d8249ea6a1eb326fdba2ffc71fbab251", 923_268_096, "CC-BY-NC-4.0 (Meta MetaCLIP 2)");
+    public static readonly ModelFile[] ClipText = [MetaClipTextBody, MetaClipTokenTable];
+
     public static ModelFile SiglipVisionFor => OrtOptions.Cuda ? SiglipVisionFp16 : SiglipVision;
 
     /// <summary>The clip step's model files (the vision tower; the text tower is only the check server's and `indexnode clip`'s, from the store's model folder).</summary>

@@ -172,29 +172,32 @@ public sealed class ClipTextEncoder(IStore store, int threads, string modelPrefi
 {
     public const string TestModelPrefix = "index-test/clip-metaclip2/model/";
     public static string ModelDir => Path.Combine(NodeConfig.ConfigDir(), "clip-metaclip2");
-    /// <summary>The text tower files in a local folder (default <see cref="ModelDir"/>): text.onnx (+ text.onnx.data) and sentencepiece.bpe.model.</summary>
+    /// <summary>The text tower files in a local folder (default <see cref="ModelDir"/>): the body (metaclip2-b32.text_body_fp16.onnx), the token table beside it and sentencepiece.bpe.model.</summary>
     public static (string Model, string Tokenizer) LocalPaths(string? dir = null)
     {
-        dir ??= ModelDir; var m = Path.Combine(dir, "text.onnx"); var t = Path.Combine(dir, "sentencepiece.bpe.model");
-        if (!File.Exists(m) || !File.Exists(t)) throw new FileNotFoundException($"the MetaCLIP text tower is not in {dir}");
+        dir ??= ModelDir; var m = Path.Combine(dir, Models.MetaClipTextBody.File); var t = Path.Combine(dir, "sentencepiece.bpe.model");
+        if (!File.Exists(m) || !File.Exists(t) || !File.Exists(Clip.TablePathNextTo(m))) throw new FileNotFoundException($"the MetaCLIP text tower (body, token table, tokenizer) is not in {dir}");
         return (m, t);
     }
 
-    /// <summary>Downloads the text tower from the store's model folder when it is not in <see cref="ModelDir"/> yet.</summary>
+    /// <summary>Gets what is missing into <see cref="ModelDir"/>: the tokenizer from the store's model folder, the body and the token table from their pinned URLs (sha256 checked).</summary>
     public static async Task<(string Model, string Tokenizer)> EnsureLocalAsync(IStore store, string modelPrefix, CancellationToken ct)
     {
         Directory.CreateDirectory(ModelDir);
-        foreach (var f in new[] { "sentencepiece.bpe.model", "text.onnx", "text.onnx.data" })
+        var tokPath = Path.Combine(ModelDir, "sentencepiece.bpe.model");
+        if (!File.Exists(tokPath)) { await store.DownloadToFileAsync(modelPrefix + "sentencepiece.bpe.model", tokPath + ".part", ct); File.Move(tokPath + ".part", tokPath, true); }
+        using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(30) };
+        foreach (var m in Models.ClipText)
         {
-            var path = Path.Combine(ModelDir, f); if (File.Exists(path)) continue;
-            var sw = Stopwatch.StartNew(); await store.DownloadToFileAsync(modelPrefix + f, path + ".part", ct); File.Move(path + ".part", path, true);
-            Log.Info($"clip: model/{f} downloaded ({new FileInfo(path).Length / 1048576.0:0} MB) in {sw.Elapsed.TotalSeconds:0.0}s");
+            var path = Path.Combine(ModelDir, m.File); if (File.Exists(path)) continue;
+            var sw = Stopwatch.StartNew(); await Fetch.VerifiedAsync(http, m.Url, path, m.Sha256, ct);
+            Log.Info($"clip: {m.File} downloaded ({new FileInfo(path).Length / 1048576.0:0} MB) in {sw.Elapsed.TotalSeconds:0.0}s");
         }
         return LocalPaths();
     }
 
     readonly SemaphoreSlim gate = new(1, 1);
-    Microsoft.ML.OnnxRuntime.InferenceSession? text; Microsoft.ML.Tokenizers.SentencePieceTokenizer? tok;
+    Microsoft.ML.OnnxRuntime.InferenceSession? text; Microsoft.ML.Tokenizers.SentencePieceTokenizer? tok; Clip.TokenTable? table;
 
     public async Task<float[]> EmbedAsync(string q, CancellationToken ct)
     {
@@ -206,14 +209,14 @@ public sealed class ClipTextEncoder(IStore store, int threads, string modelPrefi
                 if (text == null || tok == null)
                 {
                     var (model, tokPath) = await EnsureLocalAsync(store, modelPrefix, ct);
-                    tok = Clip.LoadTokenizer(tokPath);
+                    tok = Clip.LoadTokenizer(tokPath); table = new Clip.TokenTable(Clip.TablePathNextTo(model));
                     var so = new Microsoft.ML.OnnxRuntime.SessionOptions { IntraOpNumThreads = Math.Max(1, threads), GraphOptimizationLevel = Microsoft.ML.OnnxRuntime.GraphOptimizationLevel.ORT_ENABLE_ALL };
                     text = new Microsoft.ML.OnnxRuntime.InferenceSession(model, so);   // CPU: the CUDA provider stays with the stages
                 }
             }
             finally { gate.Release(); }
         }
-        return Clip.EmbedText(text, tok, q);
+        return Clip.EmbedText(text, table!, tok, q);
     }
 }
 
