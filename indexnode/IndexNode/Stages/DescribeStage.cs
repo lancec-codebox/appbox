@@ -40,6 +40,12 @@ public sealed class DescribeStage(HttpClient http, DescribeRunConfig cfg, Descri
         // 0.13.174 (owner): the entry belongs to the drama group; when none of the group is described yet, the canonical is the one to describe
         var groups = await EntryDrama.LoadAsync(ctx.Store, ctx.Paths, ct);
         if (!EntryDrama.ShouldDescribe(groups, id, out var notMe)) { Log.Info($"describe {id}: not described: {notMe}"); ctx.StepVersion = StepVersions.DescribeWindowed; return; }
+        // 0.13.190 (owner, write mode): the version check BEFORE any model call (and before the gather): one read of the group's drama row; skip when it already has this entryVersion and entrySource (the imported entries are not redone)
+        var table = MediaTables.For(ctx.Store) ?? throw new InvalidOperationException("describe: no media table attached");
+        var pickKey = EntryDrama.For(groups, id).DramaKey;
+        await StoreMeter.Current.PaceAsync("describe version check", ct);
+        if (DescribeImport.Current(await table.GetAsync(Entry.DramaPartition, pickKey, Entry.VersionFields, ct), Entry.EntryVersion, Entry.ExpectedDramaSource()))
+        { Log.Info($"describe {id}: skip: drama {pickKey} already has entryVersion {Entry.EntryVersion} from this source (no model call)"); ctx.StepVersion = StepVersions.DescribeWindowed; return; }
         var prev = Directory.Exists(src) && File.Exists(Path.Combine(run, "claims.windowed.json")) && File.Exists(Path.Combine(run, "result.json")) ? JsonNode.Parse(File.ReadAllText(Path.Combine(run, "result.json"))) as JsonObject : null;
         if ((string?)prev?["state"] == "held") from = (string?)prev["repair"] == "held" ? "critic" : "fixup";   // an earlier held run: the fix-up again from the writer's files, or (0.13.171) only the repair
         else
@@ -50,7 +56,14 @@ public sealed class DescribeStage(HttpClient http, DescribeRunConfig cfg, Descri
             if (g.FramesNote is { } fn) Log.Info($"describe {id}: {fn}");
         }
         ctx.Report("describe", from == "fixup" ? "fixup (resumed)" : "windows");
-        var res = await new WindowedRun(http, cfg, error: s => Log.Info($"describe {id}: {s}")) { GatheredSource = true, RulesHash = rules.Hash }.RunAsync(id, src, run, from, ct);
+        JsonObject res;
+        try { res = await new WindowedRun(http, cfg, error: s => Log.Info($"describe {id}: {s}")) { GatheredSource = true, RulesHash = rules.Hash }.RunAsync(id, src, run, from, ct); }
+        catch (Exception e) when (e is IndexNode.Copilot.CopilotDeniedException or HttpRequestException)
+        {   // 0.13.190 (owner): the model calls failed (Copilot denied, 5xx after the retries): nothing is written, the drama stays due (not a failed attempt) and is tried again later
+            var at = DateTime.UtcNow.AddMinutes(15);
+            Log.Info($"describe {id}: model calls failed ({e.GetType().Name}: {e.Message}); nothing written; due again {at:yyyy-MM-ddTHH:mm:ssZ}");
+            ctx.NextDue = at.ToString("yyyy-MM-ddTHH:mm:ssZ"); return;
+        }
         var state = Windowed.PyStr(res["state"]);
         if (state == "held")
         {
@@ -70,14 +83,11 @@ public sealed class DescribeStage(HttpClient http, DescribeRunConfig cfg, Descri
         var (plan, bad) = WindowedEntry.Plan(run, id, Protocol.NowUtc(), Path.Combine(dir, "entry"), cfg.AllowUnfixed == true, dramaKey: pick.DramaKey, problems: []);
         if (plan == null) throw new InvalidOperationException($"describe {id}: missing input for the entry: {string.Join("; ", bad)}");
         var pr = res["problems"] as JsonObject; int pf = (int?)pr?["found"] ?? 0, prp = (int?)pr?["repaired"] ?? 0, pst = (int?)pr?["standing"] ?? 0, pop = (int?)pr?["open"] ?? 0;
-        var table = MediaTables.For(ctx.Store) ?? throw new InvalidOperationException("describe: no media table attached");
         plan.Upload.Row["entryVersion"] = Entry.EntryVersion;
-        // 0.13.174 (owner): the same version check as describe import: one get of the group's drama row; skip when it already has this entryVersion and entrySource
-        if (DescribeImport.Current(await table.GetAsync(Entry.DramaPartition, pick.DramaKey, Entry.VersionFields, ct), plan.DramaRow))
-        { Log.Info($"describe {id}: skip: drama {pick.DramaKey} already has entryVersion {Entry.EntryVersion} from this source"); ctx.StepVersion = StepVersions.DescribeWindowed; return; }
-        using (StageZipStore.OnlyZips("cast.zip"))
-            foreach (var n in (await EntryPictures.AddAsync(plan.Upload, new StoreJob(StageZipStore.Wrap(ctx.Store), ctx.Paths, id), DescribeImport.Screen(run), Detector, ct)).Notes) Log.Info($"describe {id}: {n}");
-        var ops = await Entry.WriteV3CountedAsync(ctx.Store, ctx.Paths, table, plan, ct);
+        // the SAME write as `describe import` (DescribeImport.CommitAsync: cover, portraits, blobs, upload row, drama row last), each write paced by the store meter
+        var (wnotes, _, wops) = await DescribeImport.CommitAsync(ctx.Store, table, ctx.Paths, id, run, plan, Detector, false, p => StoreMeter.Current.PaceAsync("describe write", p), ct);
+        foreach (var n in wnotes) Log.Info($"describe {id}: {n}");
+        var ops = wops!;
         Interlocked.Increment(ref written);
         Interlocked.Add(ref found, pf); Interlocked.Add(ref repaired, prp); Interlocked.Add(ref standing, pst); Interlocked.Add(ref open, pop);
         if (pop > 0) Interlocked.Increment(ref withOpen);
