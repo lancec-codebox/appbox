@@ -23,7 +23,7 @@ public static class ClipCommand
         var store = new RestStore(http, Environment.GetEnvironmentVariable("INDEXNODE_STORE_SAS") ?? cfg.Sas);
         var paths = new Paths(a.Get("store-prefix") ?? "index/");
         var prefix = a.Get("clip-prefix") ?? ClipSegmentLayout.DefaultPrefix(paths);
-        var layout = new ClipSegmentLayout(prefix, a.Get("cap-mb") is { } sg ? long.Parse(sg) << 20 : ClipSegmentLayout.DefaultCapBytes, null, ClipSegmentLayout.DefaultNode(a.Get("node")));
+        var layout = new ClipSegmentLayout(prefix, a.Get("cap-mb") is { } sg ? long.Parse(sg) << 20 : ClipSegmentLayout.DefaultCapBytes, null, ClipSegmentLayout.DefaultNode(a.Get("node-name") ?? a.Get("node")));
         var ids = a.Positional.Skip(1).ToList();
         switch (sub)
         {

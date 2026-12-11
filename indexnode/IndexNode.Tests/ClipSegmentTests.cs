@@ -392,4 +392,26 @@ public class ClipSegmentTests
         }
         finally { try { Directory.Delete(dir, true); } catch { } }
     }
+
+    [Fact]
+    public async Task A_node_with_a_configured_name_keeps_its_open_segment_across_a_restart_and_the_name_comes_from_the_run_first()
+    {
+        Assert.Equal(("cfg-a", "node config NodeName"), ClipSegmentLayout.ResolveNode(null, "cfg-a", "env-b", "replica-123"));
+        Assert.Equal(("flag-c", "--node-name"), ClipSegmentLayout.ResolveNode("flag-c", "cfg-a", "env-b", "replica-123"));
+        Assert.Equal(("env-b", "INDEXNODE_NODE_NAME"), ClipSegmentLayout.ResolveNode(null, " ", "env-b", "replica-123"));
+        Assert.Equal(("replica-123", "machine name"), ClipSegmentLayout.ResolveNode(null, null, null, "replica-123"));
+        // two processes with the same config but different host names (replicas): one node name, one open segment
+        string Node(string host) => ClipSegmentLayout.ResolveNode(null, "t4-lab", null, host).Node;
+        var st = new FakeStore(); var l1 = Small(vecCap: 150_000, codesCap: 20_000, node: Node("replica-aaa")); var l2 = Small(vecCap: 150_000, codesCap: 20_000, node: Node("replica-bbb"));
+        Assert.Equal("t4-lab", l1.Node); Assert.Equal(l1.Node, l2.Node);
+        var w1 = new ClipSegmentWriter(st, l1); await Put(w1, l1, Make(Id(1), 60, 51), 1);
+        var before = await Segs(st, l1, ClipKind.Vectors); Assert.Single(before);
+        var w2 = new ClipSegmentWriter(st, l2);   // the restart: new process, new host name, same config
+        await Put(w2, l2, Make(Id(3), 60, 53), 2);
+        var after = await Segs(st, l2, ClipKind.Vectors); Assert.Equal(before, after);   // no new segment, no leftover small one
+        Assert.Contains(Id(3), ClipSegmentWriter.UploadsOf((await st.GetBlockListAsync(after[0], default))!));
+        // and the machine name alone would have opened another
+        var l3 = Small(vecCap: 150_000, codesCap: 20_000, node: ClipSegmentLayout.ResolveNode(null, null, null, "replica-ccc").Node);
+        await Put(new ClipSegmentWriter(st, l3), l3, Make(Id(4), 60, 54), 3); Assert.Equal(2, (await Segs(st, l3, ClipKind.Vectors)).Count);
+    }
 }

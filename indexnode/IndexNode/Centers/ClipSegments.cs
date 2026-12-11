@@ -129,8 +129,19 @@ public sealed class ClipSegmentLayout(string prefix, long capBytes = ClipSegment
     public static string DefaultPrefix(Paths paths) => Environment.GetEnvironmentVariable("INDEXNODE_CLIP_PREFIX") is { Length: > 0 } p ? p : paths.Prefix + "clip/";
     /// <summary>A node name that can stand in a blob name: letters, digits, dot, underscore, hyphen.</summary>
     public static string SafeNode(string? n) { var s = System.Text.RegularExpressions.Regex.Replace(n ?? "", "[^A-Za-z0-9._-]", "-").Trim('-'); return s.Length == 0 ? "local" : s; }
-    /// <summary>The node of this process: the given name, else INDEXNODE_NODE_NAME, else the machine name.</summary>
-    public static string DefaultNode(string? name = null) => SafeNode(name ?? Environment.GetEnvironmentVariable("INDEXNODE_NODE_NAME") ?? Environment.MachineName);
+    /// <summary>Which name a node's segments carry, and where it came from: the run's name (--node-name / --node, else the configured NodeName that RestStore.ClientName is built from), then INDEXNODE_NODE_NAME, then the machine name (a container replica's host name changes on every restart, so only the last resort).</summary>
+    public static (string Node, string Source) ResolveNode(string? flag, string? configured, string? env, string machine)
+        => !string.IsNullOrWhiteSpace(flag) ? (SafeNode(flag), "--node-name") : !string.IsNullOrWhiteSpace(configured) ? (SafeNode(configured), "node config NodeName")
+         : !string.IsNullOrWhiteSpace(env) ? (SafeNode(env), "INDEXNODE_NODE_NAME") : (SafeNode(machine), "machine name");
+    static string? loggedNode;
+    /// <summary>The node of this process (see <see cref="ResolveNode"/>); the source is logged once per name.</summary>
+    public static string DefaultNode(string? name = null)
+    {
+        string? cfg = null; try { cfg = NodeConfig.Load().NodeName; } catch (Exception e) when (e is not OperationCanceledException) { }
+        var (node, source) = ResolveNode(name, cfg, Environment.GetEnvironmentVariable("INDEXNODE_NODE_NAME"), Environment.MachineName);
+        if (loggedNode != node) { loggedNode = node; Log.Info($"clip segments: node name '{node}' from {source}"); }
+        return node;
+    }
 
     public string Dir(ClipKind kind, string scheme = ClipCodes.Scheme) => kind == ClipKind.Codes ? $"{Prefix}codes-{scheme}/" : $"{Prefix}vectors/";
     public string Blob(ClipKind kind, int segment, string scheme = ClipCodes.Scheme) => Blob(kind, Node, segment, scheme);
