@@ -98,6 +98,12 @@ public static class SiteCommands
             var od = a.Get("out-local") ?? throw new ArgumentException("--shadow needs --out-local <dir>"); var sh = new ShadowStore(raw, od);
             traceMeter = new StoreMeter(); traceMeter.Limits = new StorageLimits { MaxPerStep = 100000, MaxPerMinPerLane = 1000000 };
             long seq = 0; traceMeter.Trace = (site, op, name) => { lock (traceLines) traceLines.Add($"{++seq,3} {op,-7} {name} <- {site}"); };
+            // the node's media table (host config MediaTableSas, never printed): reads hit the real table, every write lands under <dir>/table/ (ReadOnlyMediaTable refuses it first); reads on, as on a live node
+            if (!string.IsNullOrWhiteSpace(cfg.MediaTableSas) && !a.Has("no-table"))
+            {
+                IMediaTable real = new RestMediaTable(http, cfg.MediaTableSas);
+                MediaTables.Attach(sh, new MeteredMediaTable(new ShadowMediaTable(new ReadOnlyMediaTable(real), od), traceMeter)); MediaTables.SetReads(sh, true);
+            }
             raw = new MeteredStore(sh, traceMeter);
         }
         var restTrace = new List<string>(); var restMeter = StoreMeter.Current; restMeter.Limits = new StorageLimits { MaxPerStep = 100000, MaxPerMinPerLane = 1000000 };
@@ -110,7 +116,7 @@ public static class SiteCommands
             Job = a.Has("step-job") && steps.Length == 1 ? JobDescriptor.NewStep(steps[0], id) : new JobDescriptor { Stage = "process", JobId = id, Steps = steps }, Stage = a.Has("step-job") && steps.Length == 1 ? steps[0] : "process", BlobName = "", LeaseId = "", Worker = 0, Store = store, Paths = paths, NodeId = cfg.NodeId ?? "cli",
             Token = cts.Token, ThreadShare = () => threads, Report = (step, p) => Console.WriteLine($"  {step} {p}"),
         };
-        using (traceMeter?.BeginStep(100000, null)) await new ProcessStage(tools, store, cfg, http) { Redo = redo }.RunAsync(ctx);
+        using (traceMeter?.BeginStep(100000, a.Has("step-job") && steps.Length == 1 ? $"[process:{steps[0]}#1] {id}" : $"[process#1] {id}")) await new ProcessStage(tools, store, cfg, http) { Redo = redo }.RunAsync(ctx);
         if (traceMeter != null)
         {
             Console.WriteLine($"store ops of this step: {traceMeter.Total} ({traceMeter.TotalFailed} failed)");
