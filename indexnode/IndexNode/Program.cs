@@ -1338,7 +1338,7 @@ public static class Commands
         int top = a.Get("top") is { } tp ? int.Parse(tp) : 8;
         var (cfg, store, paths, http) = Open(a);
         var sj = new StoreJob(store, paths, job);
-        var cv = await ClipSegmentReader.ReadVectorsAsync(sj, null, default) ?? throw new InvalidOperationException($"{job} has no clip vectors for {Clip.ModelId} yet (run the clip step)");
+        var cv = await ClipSegmentReader.ReadVectorsAsync(sj, default) ?? throw new InvalidOperationException($"{job} has no clip vectors for {Clip.ModelId} yet (run the clip step)");
         var times = cv.Frames.Select(f => (double)f.T).ToList();
         var rows = Clip.FromF16Bytes(cv.F16);
         var (textModel, tokPath) = await ClipTextEncoder.EnsureLocalAsync(store, ClipTextEncoder.TestModelPrefix, default);

@@ -249,7 +249,7 @@ public static class Publish
                 File.WriteAllBytes(Path.Combine(tmp, "sscd.f16"), Rows(sscd, rows, Sscd));
                 File.WriteAllText(Path.Combine(tmp, "frames.json"), JsonSerializer.Serialize(rows.Select(r => Math.Round(times[r], 2))));
             }
-            if ((await ClipSegmentReader.ReadVectorsAsync(src, null, ct))?.F16 is { } clipB || (src is not StoreJob && await src.ReadAsync("clip.f16", ct) is { } clipB2 && (clipB = clipB2) != null))
+            if ((await ClipSegmentReader.ReadVectorsAsync(src, ct))?.F16 is { } clipB || (src is not StoreJob && await src.ReadAsync("clip.f16", ct) is { } clipB2 && (clipB = clipB2) != null))
             {   // 2026-12-10: the clip vectors are the drama's block in the vectors segment (clip.json says where); its frame table is the stored frames, so the rows line up with times
                 var crow = Clip.FromF16Bytes(clipB); var n = Math.Min(crow.Length, times.Count);
                 var pick = ShotMiddles(crow.Take(n).ToList(), times.Take(n).ToList());

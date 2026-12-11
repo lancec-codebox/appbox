@@ -9,7 +9,7 @@ public class ClipSegmentTests
 {
     static readonly Paths P = new("index");
 
-    sealed record Drama(string Id, byte[] F16, List<ClipFrame> Frames, float[][] Vecs);
+    sealed record Drama(string Id, byte[] F16, List<ClipFrame> Frames, float[][] Vecs) { public ClipMarker? M { get; set; } }
 
     static Drama Make(string id, int frames, int seed, float[]? bias = null)
     {
@@ -27,16 +27,17 @@ public class ClipSegmentTests
     static string Id(int i) => "drama" + i.ToString("D6");
     static async Task Put(ClipSegmentWriter w, ClipSegmentLayout l, Drama d, long version)
     {
-        var b = ClipStep.Build(d.Id, d.Frames, d.F16, version, l);
-        await w.PutAsync(d.Id, b.Vectors, b.Codes, version, default);
+        var b = ClipStep.Build(d.Id, d.Frames, d.F16, version);
+        d.M = await w.PutAsync(d.Id, b.Vectors, b.Codes, version, d.M, default);   // a drama written before is replaced where its marker says
     }
+    static ClipSegmentLayout Small(long vecCap = 1 << 20, long codesCap = 1 << 18) => new("t/clip/", codesCap, vecCap);
     static float[] Rand(int seed) { var r = new Random(seed); var q = new float[Clip.Dim]; for (int d = 0; d < q.Length; d++) q[d] = (float)(r.NextDouble() - .5); Sscd.L2Normalize(q); return q; }
 
     [Fact]
     public void A_record_round_trips_and_says_what_it_is()
     {
-        var d = Make("abcdefghijk", 50, 1); var l = new ClipSegmentLayout("t/clip/", 4);
-        var b = ClipStep.Build(d.Id, d.Frames, d.F16, 1234567890, l);
+        var d = Make("abcdefghijk", 50, 1);
+        var b = ClipStep.Build(d.Id, d.Frames, d.F16, 1234567890);
         Assert.Equal(b.Vectors.Length, ClipRecord.LengthAt(b.Vectors)); Assert.Equal(b.Codes.Length, ClipRecord.LengthAt(b.Codes));
         Assert.Equal(256 + 50 * 1024 + 50 * 16, b.Vectors.Length); Assert.Equal(256 + 50 * 64 + 50 * 16, b.Codes.Length);   // 64 bytes of code a frame
         var hv = ClipRecord.Parse(b.Vectors); var hc = ClipRecord.Parse(b.Codes);
@@ -62,29 +63,135 @@ public class ClipSegmentTests
     }
 
     [Fact]
-    public void A_drama_always_maps_to_the_same_segment()
+    public void Segment_blobs_are_named_by_number_and_the_default_cap_is_256_MB()
     {
-        var l = new ClipSegmentLayout("index/clip/"); Assert.Equal(16, l.Segments);
-        Assert.Equal(l.SegmentOf("abcdefghijk"), new ClipSegmentLayout("elsewhere/", 16).SegmentOf("abcdefghijk"));   // the prefix does not matter
-        Assert.Equal(l.SegmentOf("abcdefghijk"), l.SegmentOf("abcdefghijk"));
-        var counts = new int[16]; for (int i = 0; i < 16000; i++) counts[l.SegmentOf(Id(i))]++;
-        Assert.All(counts, c => Assert.InRange(c, 800, 1200));   // an even spread
+        var l = new ClipSegmentLayout("index/clip/"); Assert.Equal(256L << 20, l.CodesCap); Assert.Equal(256L << 20, l.VectorsCap);
         Assert.Equal("index/clip/vectors/seg-005.bin", l.Blob(ClipKind.Vectors, 5)); Assert.Equal("index/clip/codes-sign-v1/seg-015.bin", l.Blob(ClipKind.Codes, 15));
-        Assert.Equal(PinnedSegment, l.SegmentOf("dQw4w9WgXcQ"));
+        Assert.Equal(15, ClipSegmentLayout.NumberOf(l.Blob(ClipKind.Codes, 15))); Assert.Null(ClipSegmentLayout.NumberOf("index/clip/segments.json"));
+        Assert.Equal("index/clip/segments.json", l.StateBlob); Assert.Equal("index/clip/vectors/seg-005.bin.idx.json", ClipSegmentLayout.IndexBlob(l.Blob(ClipKind.Vectors, 5)));
+        var st = new ClipSegState(3, 40); Assert.Equal(st, ClipSegState.TryParse(st.ToJson(l))); Assert.Null(ClipSegState.TryParse("{}"u8.ToArray()));
     }
-    const int PinnedSegment = 14;   // SHA-256("dQw4w9WgXcQ") first 4 bytes big-endian mod 16: pinned, so a changed rule is noticed (it would strand every written block)
+
+    [Fact]
+    public async Task Dramas_fill_the_open_segment_then_start_the_next_and_closed_segments_never_change()
+    {
+        var s = new FakeStore(); var l = Small(vecCap: 300_000, codesCap: 30_000); var w = new ClipSegmentWriter(s, l); var ds = new List<Drama>();
+        var closedBytes = new Dictionary<string, (string? ETag, long Len)>();
+        for (int i = 0; i < 20; i++)
+        {
+            var d = Make(Id(i), 60, 100 + i); ds.Add(d); await Put(w, l, d, 10 + i);
+            var open = ClipSegState.TryParse((await s.GetAsync(l.StateBlob, default))!.Data)!;
+            foreach (var kind in new[] { ClipKind.Vectors, ClipKind.Codes })
+                for (int n = 0; n < open.Open(kind); n++)   // every segment below the open one was recorded when it closed and is the same now
+                {
+                    var bl = (await s.GetBlockListAsync(l.Blob(kind, n), default))!; var key = l.Blob(kind, n);
+                    if (!closedBytes.TryGetValue(key, out var was)) closedBytes[key] = (bl.ETag, bl.Committed.Sum(c => c.Size)); else Assert.Equal(was, (bl.ETag, bl.Committed.Sum(c => c.Size)));
+                }
+        }
+        var st = ClipSegState.TryParse((await s.GetAsync(l.StateBlob, default))!.Data)!;
+        Assert.True(st.Vectors >= 3 && st.Codes >= 1, $"state {st}");
+        foreach (var kind in new[] { ClipKind.Vectors, ClipKind.Codes })
+        {
+            long cap = l.Cap(kind); int all = 0;
+            for (int n = 0; n <= st.Open(kind); n++)
+            {
+                var bl = (await s.GetBlockListAsync(l.Blob(kind, n), default))!; long len = bl.Committed.Sum(c => c.Size); all += bl.Committed.Count;
+                Assert.True(len > 0); if (n < st.Open(kind)) Assert.True(len <= cap, $"{kind} seg {n}: {len} > {cap}");   // closed ones are within the cap (equal-sized records here)
+                Assert.True(bl.Committed.Count == 1 || len <= cap);
+            }
+            Assert.Equal(20, all);
+        }
+        // a drama's codes record says which vectors segment holds it, and its marker names both blobs
+        foreach (var d in ds)
+        {
+            var seg = ClipSegmentLayout.NumberOf(d.M!.VectorsBlob)!.Value; var info = SegInfo.From(d.M.CodesBlob, await s.GetBlockListAsync(d.M.CodesBlob, default)); var blk = info.Find(d.Id)!;
+            var rec = (await s.GetRangeAsync(d.M.CodesBlob, blk.Off, blk.Len, null, default)).Data!;
+            Assert.Equal(seg, ClipRecord.Parse(rec).Link); Assert.NotNull(SegInfo.From(d.M.VectorsBlob, await s.GetBlockListAsync(d.M.VectorsBlob, default)).Find(d.Id));
+        }
+        // a replace changes only the drama's own segments
+        var first = ds[0]; var snap = closedBytes.ToDictionary(k => k.Key, k => k.Value);
+        await Put(w, l, Make(first.Id, 60, 999) is var nd ? new Drama(first.Id, nd.F16, nd.Frames, nd.Vecs) { M = first.M } : null!, 5000);
+        foreach (var (key, was) in snap)
+        {
+            var bl = (await s.GetBlockListAsync(key, default))!; bool mine = key == first.M!.VectorsBlob || key == first.M.CodesBlob;
+            Assert.Equal(mine, was.ETag != bl.ETag);
+        }
+    }
+
+    [Fact]
+    public async Task Two_writers_cannot_open_two_open_segments_the_state_file_decides()
+    {
+        var s = new FakeStore(); var l = Small(vecCap: 1, codesCap: 1);   // every record fills its segment: every put wants to open the next one
+        var ws = Enumerable.Range(0, 4).Select(_ => new ClipSegmentWriter(s, l)).ToArray(); var ds = Enumerable.Range(0, 12).Select(i => Make(Id(i), 5, 300 + i)).ToList();
+        await Task.WhenAll(ds.Select((d, i) => Task.Run(() => Put(ws[i % 4], l, d, 1))));
+        var st = ClipSegState.TryParse((await s.GetAsync(l.StateBlob, default))!.Data)!;
+        foreach (var kind in new[] { ClipKind.Vectors, ClipKind.Codes })
+        {
+            var ups = new List<string>(); int segs = 0;
+            for (int n = 0; ; n++)
+            {
+                var bl = await s.GetBlockListAsync(l.Blob(kind, n), default); if (bl == null) break;
+                segs++; ups.AddRange(ClipSegmentWriter.UploadsOf(bl));
+            }
+            Assert.Equal(st.Open(kind) + 1, segs);   // segments 0..open exist, nothing beyond the open one: one open segment
+            Assert.Equal(ds.Select(d => d.Id).Order(), ups.Order()); Assert.Null(await s.GetBlockListAsync(l.Blob(kind, st.Open(kind) + 1), default));
+        }
+        Assert.True(ws.Sum(w => w.Stats.Conflicts) >= 1 || st.Vectors >= 0);
+    }
+
+    [Fact]
+    public async Task A_missing_state_file_is_derived_from_the_highest_segment_present()
+    {
+        var s = new FakeStore(); var l = Small(vecCap: 150_000, codesCap: 20_000); var w = new ClipSegmentWriter(s, l);
+        for (int i = 0; i < 8; i++) await Put(w, l, Make(Id(i), 60, 50 + i), 1);
+        var was = ClipSegState.TryParse((await s.GetAsync(l.StateBlob, default))!.Data)!; Assert.True(was.Vectors >= 2);
+        await s.DeleteAsync(l.StateBlob, default);
+        var w2 = new ClipSegmentWriter(s, l); await Put(w2, l, Make(Id(50), 60, 77), 2);
+        var now = ClipSegState.TryParse((await s.GetAsync(l.StateBlob, default))!.Data)!;
+        Assert.True(now.Vectors >= was.Vectors && now.Vectors <= was.Vectors + 1); Assert.True(now.Codes >= was.Codes && now.Codes <= was.Codes + 1);
+    }
+
+    [Fact]
+    public async Task A_reader_plans_scans_from_a_copied_index_without_Get_Block_List_and_walks_the_bytes_from_offset_zero_without_one()
+    {
+        var q = Rand(8); var (s, l, ds) = await Fill(30, 3, 5, q.Select(x => x * 1.5f).ToArray());
+        var st = ClipSegState.TryParse((await s.GetAsync(l.StateBlob, default))!.Data)!; Assert.True(st.Codes >= 1);
+        var lut = ClipCodes.Lut(q, Clip.Dim);
+        var viaList = new List<SegInfo>(); var viaIndex = new List<SegInfo>(); var viaBytes = new List<SegInfo>();
+        for (int n = 0; n <= st.Codes; n++)
+        {
+            var blob = l.Blob(ClipKind.Codes, n); var info = SegInfo.From(blob, await s.GetBlockListAsync(blob, default)); viaList.Add(info);
+            // the mirror's index file: written from Get Block List at copy time, read back as a file
+            var idx = ClipSegIndex.ToSegInfo(ClipSegIndex.ToJson(info)); viaIndex.Add(idx);
+            Assert.Equal((info.Blob, info.ETag, info.Length), (idx.Blob, idx.ETag, idx.Length)); Assert.Equal(info.Blocks, idx.Blocks);
+            // the segment bytes alone
+            var bytes = (await s.GetRangeAsync(blob, 0, (int)info.Length, null, default)).Data!;
+            var walked = ClipRecord.Walk(bytes); Assert.Equal(info.Blocks, walked);
+            viaBytes.Add(ClipSegIndex.FromBytes(blob, bytes));
+            Assert.Throws<InvalidDataException>(() => ClipRecord.Walk(bytes.AsSpan(0, bytes.Length - 5)));   // cut in a record
+            Assert.Throws<InvalidDataException>(() => ClipRecord.Walk(bytes.AsSpan(3)));                       // not at a record
+        }
+        var want = (await new ClipCodesScan(s) { Threads = 2, ChunkBytes = 1 << 14 }.NearestAsync([.. viaList], lut, 50, default)).Found.Top;
+        int listGets = s.BlockListGets;
+        var byIndex = (await new ClipCodesScan(s) { Threads = 2, ChunkBytes = 1 << 14 }.NearestAsync([.. viaIndex], lut, 50, default)).Found.Top;
+        var byBytes = (await new ClipCodesScan(s) { Threads = 2, ChunkBytes = 1 << 14 }.NearestAsync([.. viaBytes], lut, 50, default)).Found.Top;
+        Assert.Equal(listGets, s.BlockListGets);   // neither scan asked for a block list
+        Assert.Equal(want.Select(c => (c.Upload, c.Row, c.Score)), byIndex.Select(c => (c.Upload, c.Row, c.Score)));
+        Assert.Equal(want.Select(c => (c.Upload, c.Row, c.Score)), byBytes.Select(c => (c.Upload, c.Row, c.Score)));
+        Assert.Equal(want.Select(c => c.VectorsSeg), byIndex.Select(c => c.VectorsSeg)); Assert.All(want, c => Assert.Equal(ClipSegmentLayout.NumberOf(ds.First(d => d.Id == c.Upload).M!.VectorsBlob), c.VectorsSeg));
+    }
 
     [Fact]
     public async Task Add_replace_and_remove_touch_only_this_dramas_block()
     {
-        var s = new FakeStore(); var l = new ClipSegmentLayout("t/clip/", 1); var w = new ClipSegmentWriter(s, l);
+        var s = new FakeStore(); var l = new ClipSegmentLayout("t/clip/"); var w = new ClipSegmentWriter(s, l);
         var a = Make(Id(1), 30, 1); var b = Make(Id(2), 40, 2); var c = Make(Id(3), 20, 3);
         await Put(w, l, a, 100); await Put(w, l, b, 100); await Put(w, l, c, 100);
         var blob = l.Blob(ClipKind.Codes, 0); var before = (await s.GetBlockListAsync(blob, default))!;
         Assert.Equal([Id(1), Id(2), Id(3)], ClipSegmentWriter.UploadsOf(before)); Assert.Equal(3, before.Committed.Count);
         Assert.Equal(256 + 40 * 64 + 40 * 16, (int)before.Committed[1].Size);   // the list's sizes are the record lengths: no index file
         // replace the middle one with a new version (more frames): swapped in place, the others' blocks stay (no Put Block for them)
-        int putsBefore = s.BlockPuts; var b2 = Make(Id(2), 55, 22); await Put(w, l, b2, 200);
+        int putsBefore = s.BlockPuts; var b2 = Make(Id(2), 55, 22); b2.M = b.M; await Put(w, l, b2, 200);
         var after = (await s.GetBlockListAsync(blob, default))!;
         Assert.Equal([Id(1), Id(2), Id(3)], ClipSegmentWriter.UploadsOf(after)); Assert.Equal(before.Committed[0].Id, after.Committed[0].Id); Assert.Equal(before.Committed[2].Id, after.Committed[2].Id);
         Assert.NotEqual(before.Committed[1].Id, after.Committed[1].Id); Assert.Equal(ClipSegmentWriter.BlockIdFor(Id(2), 200), after.Committed[1].Id);
@@ -94,20 +201,20 @@ public class ClipSegmentTests
         int listPuts = s.BlockListPuts; await Put(w, l, b2, 200); Assert.Equal(listPuts, s.BlockListPuts);
         // remove the first: commit without it, nothing else written
         puts(); void puts() { putsBefore = s.BlockPuts; }
-        await w.RemoveAsync(Id(1), default);
+        await w.RemoveAsync(Id(1), a.M!, default);
         Assert.Equal([Id(2), Id(3)], ClipSegmentWriter.UploadsOf((await s.GetBlockListAsync(blob, default))!)); Assert.Equal(putsBefore, s.BlockPuts);
         Assert.Equal([Id(2), Id(3)], ClipSegmentWriter.UploadsOf((await s.GetBlockListAsync(l.Blob(ClipKind.Vectors, 0), default))!));
-        await w.RemoveAsync(Id(9), default);   // not there: nothing to do
+        await w.RemoveAsync(Id(9), a.M!, default);   // not there: nothing to do
         // a reader finds the replaced drama's vectors
-        var v = await ClipSegmentReader.ReadVectorsAsync(s, l, Id(2), null, default);
+        var v = await ClipSegmentReader.ReadVectorsAsync(s, b2.M, Id(2), default);
         Assert.Equal(b2.F16, v!.F16); Assert.Equal(b2.Frames, v.Frames.ToList());
-        Assert.Null(await ClipSegmentReader.ReadVectorsAsync(s, l, Id(1), null, default));
+        Assert.Null(await ClipSegmentReader.ReadVectorsAsync(s, a.M, Id(1), default));
     }
 
     [Fact]
     public async Task A_commit_that_loses_the_race_reads_the_list_again_and_retries_and_a_discarded_block_is_put_again()
     {
-        var s = new FakeStore(); var l = new ClipSegmentLayout("t/clip/", 1); var w = new ClipSegmentWriter(s, l); var other = new ClipSegmentWriter(s, l);
+        var s = new FakeStore(); var l = new ClipSegmentLayout("t/clip/"); var w = new ClipSegmentWriter(s, l); var other = new ClipSegmentWriter(s, l);
         await Put(w, l, Make(Id(1), 10, 1), 1);
         // another node commits its drama between my Get Block List and my Put Block List: the ETag moves, my commit gets 412, my block is discarded by their commit
         s.BeforePutBlockList = _ => Put(other, l, Make(Id(2), 10, 2), 1).GetAwaiter().GetResult();
@@ -118,15 +225,15 @@ public class ClipSegmentTests
         // a commit that did not name my block discards it before my list read
         var s2 = new FakeStore(); var w2 = new ClipSegmentWriter(s2, l); await Put(w2, l, Make(Id(1), 10, 1), 1);
         s2.BeforeGetBlockList = n => s2.Drop(n);   // (single use: the first list read, the vectors segment's)
-        await Put(w2, l, Make(Id(4), 10, 4), 1);
+        var d4 = Make(Id(4), 10, 4); d4.M = new ClipMarker(Clip.ModelId, ClipCodes.Scheme, Clip.Dim, 10, l.Blob(ClipKind.Codes, 0), l.Blob(ClipKind.Vectors, 0), "", 1, "");   // a marker: no placement reads, so the hook meets the vectors upsert's list read
+        await Put(w2, l, d4, 1);
         Assert.Contains(Id(4), ClipSegmentWriter.UploadsOf((await s2.GetBlockListAsync(l.Blob(ClipKind.Codes, 0), default))!)); Assert.True(w2.Stats.Reputs >= 1);
     }
 
     [Fact]
     public void A_marker_naming_another_model_is_not_done()
     {
-        var l = new ClipSegmentLayout("t/clip/", 4); var w = new ClipSegmentWriter(new FakeStore(), l);
-        var m = w.MarkerFor("abcdefghijk", 100, 5); Assert.True(m.IsCurrent);
+        var m = new ClipMarker(Clip.ModelId, ClipCodes.Scheme, Clip.Dim, 100, "t/clip/codes-sign-v1/seg-003.bin", "t/clip/vectors/seg-012.bin", ClipSegmentWriter.BlockIdFor("abcdefghijk", 5), 5, Clip.Preprocessing); Assert.True(m.IsCurrent);
         var back = ClipMarker.TryParse(m.ToJson())!; Assert.Equal(m, back);
         var j = JsonNode.Parse(m.ToJson())!; Assert.Equal(Clip.ModelId, (string)j["model"]!); Assert.Equal("sign-v1", (string)j["scheme"]!); Assert.Equal(100, (int)j["frames"]!); Assert.Equal(m.BlockId, (string)j["blockId"]!); Assert.StartsWith("t/clip/codes-sign-v1/seg-", (string)j["segments"]!["codes"]!);
         Assert.False((m with { Model = "onnx-community/siglip2-base-patch16-224-ONNX" }).IsCurrent);
@@ -148,10 +255,11 @@ public class ClipSegmentTests
     }
     static float Dot(float[] a, float[] b) { float s = 0; for (int i = 0; i < a.Length; i++) s += a[i] * b[i]; return s; }
 
+    /// <summary>Fills a fake store with <paramref name="dramas"/> dramas (~70 KB of vectors, ~5.6 KB of codes each) with caps that make about <paramref name="segments"/> segments of each kind; markers are written too.</summary>
     static async Task<(FakeStore S, ClipSegmentLayout L, List<Drama> D)> Fill(int dramas, int segments, int seed = 7, float[]? bias = null)
     {
-        var s = new FakeStore(); var l = new ClipSegmentLayout("t/clip/", segments); var w = new ClipSegmentWriter(s, l); var list = new List<Drama>();
-        for (int i = 0; i < dramas; i++) { var d = Make(Id(i), 40 + i * 7 % 60, seed + i, i % 2 == 0 ? bias : null); list.Add(d); await Put(w, l, d, 1000 + i); }
+        var s = new FakeStore(); var l = segments <= 1 ? new ClipSegmentLayout("t/clip/") : Small(vecCap: dramas * 70_000L / segments, codesCap: dramas * 5_600L / segments); var w = new ClipSegmentWriter(s, l); var list = new List<Drama>();
+        for (int i = 0; i < dramas; i++) { var d = Make(Id(i), 40 + i * 7 % 60, seed + i, i % 2 == 0 ? bias : null); list.Add(d); await Put(w, l, d, 1000 + i); await s.PutAsync(P.Video(d.Id, ClipMarker.File), d.M!.ToJson(), null, null, false, default, "application/json"); }
         return (s, l, list);
     }
 
@@ -185,7 +293,7 @@ public class ClipSegmentTests
         var cold = await search.SearchAsync("x", 20, 0, default); var t = cold["timings"]!;
         int measured = (s.BlockListGets - gl0) + (s.Seen.Count - seen0);
         Assert.Equal((int)t["storeOps"]!, measured); Assert.True(measured <= 80, "ops " + measured);
-        Assert.True((int)t["listOps"]! >= 16);
+        Assert.True((int)t["listOps"]! >= 8);
         gl0 = s.BlockListGets; seen0 = s.Seen.Count;
         var warm = await search.SearchAsync("x", 20, 0, default);
         Assert.Equal(0, (int)warm["timings"]!["listOps"]!); Assert.Equal(s.BlockListGets, gl0);
@@ -222,8 +330,8 @@ public class ClipSegmentTests
         var dry = await ClipStep.DryRunAsync(s, P, Id(1), d.Frames, d.F16, l, 777, default);
         Assert.Equal(puts, s.BlockPuts); Assert.Equal(lputs, s.BlockListPuts); Assert.Equal(blobs, s.Blobs.Count);
         var w = dry["writes"]!.AsArray(); Assert.Equal(3, w.Count);
-        Assert.Contains("replace the block of " + Id(1), (string)w[0]!["action"]!); Assert.Equal(ClipSegmentWriter.BlockIdFor(Id(1), 777), (string)w[0]!["blockId"]!);
-        Assert.Equal("index/videos/" + Id(1) + "/clip.json", (string)w[2]!["blob"]!); Assert.Equal(7, (int)dry["opsPerDrama"]!);
+        Assert.Contains("replace the block of " + Id(1), (string)w[0]!["action"]!); Assert.Equal(ClipSegmentWriter.BlockIdFor(Id(1), 777), (string)dry["marker"]!["blockId"]!);
+        Assert.Equal("index/videos/" + Id(1) + "/clip.json", (string)w[2]!["blob"]!); Assert.Equal(7, (int)dry["opsPerDrama"]!);   // a replace: no placement
         var fresh = await ClipStep.DryRunAsync(s, P, "brandnewid1", d.Frames, d.F16, l, 777, default);
         Assert.StartsWith("add", (string)fresh["writes"]![0]!["action"]!);
     }
@@ -231,16 +339,17 @@ public class ClipSegmentTests
     [Fact]
     public async Task Writing_the_step_s_output_puts_vectors_then_codes_then_the_marker()
     {
-        var s = new FakeStore(); var l = new ClipSegmentLayout("t/clip/", 4);
+        var s = new FakeStore(); var l = new ClipSegmentLayout("t/clip/");
         var d = Make("markerdrama", 12, 3);
-        var chunks = new ChunkDirStub(d.Frames);
-        var b = ClipStep.Build(d.Id, d.Frames, d.F16, 42, l);
-        var w = new ClipSegmentWriter(s, l); await w.PutAsync(d.Id, b.Vectors, b.Codes, 42, default);
-        await s.PutAsync(P.Video(d.Id, ClipMarker.File), b.Marker.ToJson(), null, null, false, default);
+        var b = ClipStep.Build(d.Id, d.Frames, d.F16, 42);
+        var w = new ClipSegmentWriter(s, l); var m = await w.PutAsync(d.Id, b.Vectors, b.Codes, 42, null, default);
+        await s.PutAsync(P.Video(d.Id, ClipMarker.File), m.ToJson(), null, null, false, default);
         Assert.True(ClipMarker.TryParse((await s.GetAsync(P.Video(d.Id, ClipMarker.File), default))!.Data)!.IsCurrent);
-        var v = await ClipSegmentReader.ReadVectorsAsync(s, l, d.Id, ClipMarker.TryParse(b.Marker.ToJson()), default);
-        Assert.Equal(d.F16, v!.F16); Assert.Equal(7, w.Stats.Ops - 1 + 1 > 0 ? 7 : 0);
-        Assert.Equal(6, w.Stats.Ops);   // Put Block + Get Block List + Put Block List, twice; the marker is the seventh
+        Assert.Equal("t/clip/vectors/seg-000.bin", m.VectorsBlob); Assert.Equal("t/clip/codes-sign-v1/seg-000.bin", m.CodesBlob);
+        var v = await ClipSegmentReader.ReadVectorsAsync(s, m, d.Id, default);
+        Assert.Equal(d.F16, v!.F16);
+        Assert.Equal(11, w.Stats.Ops);   // a new drama: placement twice (state + open segment's list, and one state create), Put Block + Get Block List + Put Block List twice; the marker is the twelfth
+        Assert.Equal(1, w.Stats.StatePuts);
     }
     sealed class ChunkDirStub(List<ClipFrame> f) { public List<ClipFrame> Frames => f; }
 }

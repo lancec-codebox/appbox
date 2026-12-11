@@ -23,7 +23,7 @@ public static class ClipCommand
         var store = new RestStore(http, Environment.GetEnvironmentVariable("INDEXNODE_STORE_SAS") ?? cfg.Sas);
         var paths = new Paths(a.Get("store-prefix") ?? "index/");
         var prefix = a.Get("clip-prefix") ?? ClipSegmentLayout.DefaultPrefix(paths);
-        var layout = new ClipSegmentLayout(prefix, a.Get("segments") is { } sg ? int.Parse(sg) : ClipSegmentLayout.DefaultSegments);
+        var layout = new ClipSegmentLayout(prefix, a.Get("cap-mb") is { } sg ? long.Parse(sg) << 20 : ClipSegmentLayout.DefaultCapBytes);
         var ids = a.Positional.Skip(1).ToList();
         switch (sub)
         {
@@ -44,11 +44,38 @@ public static class ClipCommand
                 {
                     var (f16, frames) = await LoadTestVectorsAsync(store, a.Get("test-prefix") ?? "index-test/clip-metaclip2/", id);
                     if (!write) { report.Add(await ClipStep.DryRunAsync(store, paths, id, frames, f16, layout, version, default)); continue; }
-                    var b = ClipStep.Build(id, frames, f16, version, layout);
-                    await writer.PutAsync(id, b.Vectors, b.Codes, version, default);
-                    report.Add(new JsonObject { ["upload"] = id, ["frames"] = frames.Count, ["segment"] = layout.SegmentOf(id), ["vectorsBytes"] = b.Vectors.Length, ["codesBytes"] = b.Codes.Length, ["blockId"] = b.Marker.BlockId });
+                    var b = ClipStep.Build(id, frames, f16, version);
+                    var m = await writer.PutAsync(id, b.Vectors, b.Codes, version, await ClipStep.ReadMarkerAsync(store, paths, id, default), default);
+                    await store.PutAsync(paths.Video(id, ClipMarker.File), m.ToJson(), null, null, false, default, "application/json");
+                    report.Add(new JsonObject { ["upload"] = id, ["frames"] = frames.Count, ["codes"] = m.CodesBlob, ["vectors"] = m.VectorsBlob, ["vectorsBytes"] = b.Vectors.Length, ["codesBytes"] = b.Codes.Length, ["blockId"] = m.BlockId });
                 }
-                Console.WriteLine(new JsonObject { ["mode"] = write ? "written" : "dry run: nothing written", ["prefix"] = layout.Prefix, ["segments"] = layout.Segments, ["dramas"] = report, ["writerStats"] = write ? writer.Stats.ToString() : null }.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+                Console.WriteLine(new JsonObject { ["mode"] = write ? "written" : "dry run: nothing written", ["prefix"] = layout.Prefix, ["capMB"] = layout.CodesCap >> 20, ["dramas"] = report, ["writerStats"] = write ? writer.Stats.ToString() : null }.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+                return 0;
+            }
+            case "embed-check":
+            {
+                // clip embed-check <upload>... [--threads N]: the real step's embedding (stored frames -> vision model, C#) against the owner's test vectors of the same upload (index-test/clip-metaclip2/vec/):
+                // per-frame cosine (median / p1 / min) and the speed (frames/s, seconds per drama)
+                var tools = new Tools(http, cfg); int thr = a.Get("threads") is { } tt ? int.Parse(tt) : Math.Max(1, Environment.ProcessorCount / 2);
+                var vision = await Models.EnsureAsync(Models.MetaClipVision, http, default);
+                foreach (var id in ids)
+                {
+                    var work = Path.Combine(Path.GetTempPath(), "clipcheck-" + id); if (Directory.Exists(work)) Directory.Delete(work, true);
+                    var (tf16, tframes) = await LoadTestVectorsAsync(store, a.Get("test-prefix") ?? "index-test/clip-metaclip2/", id);
+                    var fdir = Path.Combine(work, "frames"); Directory.CreateDirectory(fdir);
+                    var sas = Environment.GetEnvironmentVariable("INDEXNODE_STORE_SAS") ?? cfg.Sas; var zf = new ClipFrames(store) { RawSas = sas, Hydrator = store as RestStore };
+                    var dl = System.Diagnostics.Stopwatch.StartNew(); int k = 0;
+                    await Parallel.ForEachAsync(Enumerable.Range(0, tframes.Count), new ParallelOptions { MaxDegreeOfParallelism = 8 }, async (i, ct2) =>
+                    { var fr = tframes[i]; await File.WriteAllBytesAsync(Path.Combine(fdir, $"{i:D6}.jpg"), await zf.FrameAsync(paths, id, fr.Chunk.ToString("D4"), fr.Off, (int)fr.Len, ct2), ct2); Interlocked.Increment(ref k); });
+                    Console.WriteLine($"{id}: {tframes.Count} frames read from frames.zip in {dl.Elapsed.TotalSeconds:F1}s");
+                    var sw = System.Diagnostics.Stopwatch.StartNew();
+                    var mine = Clip.FromF16Bytes(await Clip.EmbedFramesAsync(tools, vision, fdir, tframes.Count, thr, _ => { }, default)); var secs = sw.Elapsed.TotalSeconds;
+                    var theirs = Clip.FromF16Bytes(tf16);
+                    var n = Math.Min(mine.Length, theirs.Length);
+                    var cs = Enumerable.Range(0, n).Select(i => (double)Clip.Dot(mine[i], theirs[i])).OrderBy(x => x).ToArray();
+                    Console.WriteLine($"{id}: frames {tframes.Count} (test vectors {theirs.Length}), cosine median {cs[n / 2]:F4} p1 {cs[(int)(n * 0.01)]:F4} min {cs[0]:F4}, embed {secs:F1}s = {tframes.Count / secs:F1} frames/s on {thr} threads");
+                    try { Directory.Delete(work, true); } catch { }
+                }
                 return 0;
             }
             case "search":

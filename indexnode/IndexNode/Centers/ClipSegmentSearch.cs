@@ -23,6 +23,29 @@ public sealed class SegInfo(string blob, string? etag, long length, SegBlock[] b
     }
 }
 
+/// <summary>
+/// The per-segment index the mirror job writes beside a segment copy (seg-NNN.bin.idx.json) from Get Block List when it copies: the segment's ETag, its length and its records in order (upload, offset, length).
+/// A reader with this file plans record-aligned reads exactly as one with a block list does (<see cref="ToSegInfo"/>); a reader with only the segment bytes walks them with <see cref="ClipRecord.Walk"/>.
+/// </summary>
+public static class ClipSegIndex
+{
+    public static byte[] ToJson(SegInfo s) => System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new
+    {
+        v = 1, blob = s.Blob, etag = s.ETag, length = s.Length,
+        records = s.Blocks.Select(b => new { upload = b.Upload, off = b.Off, len = b.Len }),
+    }, new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
+
+    public static SegInfo ToSegInfo(byte[] json)
+    {
+        var j = JsonNode.Parse(json)!.AsObject();
+        var blocks = j["records"]!.AsArray().Select(r => new SegBlock((string)r!["upload"]!, (long)r["off"]!, (int)r["len"]!)).ToArray();
+        return new SegInfo((string)j["blob"]!, (string?)j["etag"], (long)j["length"]!, blocks);
+    }
+
+    /// <summary>The same plan from the segment bytes alone (no index file): ETag unknown.</summary>
+    public static SegInfo FromBytes(string blob, byte[] seg) => new(blob, null, seg.Length, ClipRecord.Walk(seg));
+}
+
 /// <summary>The block lists of the segments, kept for <see cref="Ttl"/>: a search needs them for record offsets and costs one Get Block List a segment only when they are older. Every read of a segment is conditional on its ETag, so a stale list is caught, not trusted.</summary>
 public sealed class ClipSegmentIndex(IStore store, ClipSegmentLayout layout)
 {
@@ -39,15 +62,25 @@ public sealed class ClipSegmentIndex(IStore store, ClipSegmentLayout layout)
         return (info, true);
     }
 
+    ClipSegState? state; DateTime stateAt;
+    /// <summary>segments.json (cached like the lists): how many segments of a kind there are. Without the file, segment 0 only.</summary>
+    public async Task<(ClipSegState State, bool Fetched)> StateAsync(bool refresh, CancellationToken ct)
+    {
+        if (!refresh && state != null && DateTime.UtcNow - stateAt < Ttl) return (state, false);
+        var c = await store.GetAsync(layout.StateBlob, ct); Interlocked.Increment(ref listGets);
+        state = ClipSegState.TryParse(c?.Data) ?? new ClipSegState(0, 0); stateAt = DateTime.UtcNow; return (state, true);
+    }
+
     public async Task<(SegInfo[] Segs, int Fetched)> AllAsync(ClipKind kind, bool refresh, CancellationToken ct)
     {
-        var r = await Task.WhenAll(Enumerable.Range(0, layout.Segments).Select(i => GetAsync(kind, i, refresh, ct)));
-        return (r.Select(x => x.Info).ToArray(), r.Count(x => x.Fetched));
+        var (st, sf) = await StateAsync(refresh, ct);
+        var r = await Task.WhenAll(Enumerable.Range(0, st.Open(kind) + 1).Select(i => GetAsync(kind, i, refresh, ct)));
+        return (r.Select(x => x.Info).ToArray(), r.Count(x => x.Fetched) + (sf ? 1 : 0));
     }
 }
 
 /// <summary>One candidate of the codes pass: its code score and the frame (time and where its JPEG lies), so the vectors read after the scan needs nothing of the codes.</summary>
-public sealed record ClipCand(float Score, string Upload, int Row, ClipFrame Frame);
+public sealed record ClipCand(float Score, string Upload, int Row, ClipFrame Frame, int VectorsSeg);
 
 /// <summary>
 /// The second flavor of <see cref="BatchedBlobScan{TReq,TRes}"/> (the first is <see cref="StreamedCodesScan"/>): the clip codes segments. A request is a query's lookup table and K; the scan reads every drama's record in every codes segment
@@ -152,7 +185,7 @@ public sealed class ClipCodesScan(IStore store)
                         {
                             float sc = ClipCodes.Score(rec.Slice(ClipRecord.HeaderBytes + row * h.RowBytes, h.RowBytes), q.Lut);
                             if (heap.Count >= k) { if (!heap.TryPeek(out _, out var min) || sc <= min) continue; heap.Dequeue(); }
-                            heap.Enqueue(new ClipCand(sc, b.Upload, row, ClipRecord.Frame(rec, h, row)), sc);
+                            heap.Enqueue(new ClipCand(sc, b.Upload, row, ClipRecord.Frame(rec, h, row), h.Link), sc);
                         }
                     }
                 }
@@ -265,19 +298,19 @@ public sealed class ClipSegmentSearch(IStore store, ClipSegmentLayout layout, Fu
         var cands = found.Top;
 
         // the vectors segments that hold candidates: their block lists (cached), then one read per run of rows of a drama's block
-        var segsNeeded = cands.Select(c => layout.SegmentOf(c.Upload)).Distinct().ToList();
+        var segsNeeded = cands.Select(c => c.VectorsSeg).Distinct().ToList();
         var vecInfos = new Dictionary<int, SegInfo>();
         foreach (var r in await Task.WhenAll(segsNeeded.Select(async s => (s, (await Index.GetAsync(ClipKind.Vectors, s, refresh, ct))))))
         { vecInfos[r.s] = r.Item2.Info; if (r.Item2.Fetched) listOps++; }
         int left = OpBudget - listOps - info.Reads - 1;
         var plans = new List<(string Upload, SegInfo Seg, SegBlock Block, List<ClipCand> Cands, List<(int From, int To)> Ranges)>();
-        foreach (var g in cands.GroupBy(c => c.Upload).OrderByDescending(g => g.Max(c => c.Score)))
+        foreach (var g in cands.GroupBy(c => (c.Upload, c.VectorsSeg)).OrderByDescending(g => g.Max(c => c.Score)))
         {
-            var seg = vecInfos[layout.SegmentOf(g.Key)]; var blk = seg.Find(g.Key);
+            var seg = vecInfos[g.Key.VectorsSeg]; var blk = seg.Find(g.Key.Upload);
             if (blk == null) continue;   // its vectors are not there (yet): no rerank for it
             var rows = g.OrderBy(c => c.Row).ToList(); var ranges = new List<(int From, int To)>();
             foreach (var c in rows) { if (ranges.Count > 0 && c.Row - ranges[^1].To <= GapRows) ranges[^1] = (ranges[^1].From, c.Row); else ranges.Add((c.Row, c.Row)); }
-            plans.Add((g.Key, seg, blk, rows, ranges));
+            plans.Add((g.Key.Upload, seg, blk, rows, ranges));
         }
         var chosen = new List<(string Upload, SegInfo Seg, SegBlock Block, List<ClipCand> Cands, List<(int From, int To)> Ranges)>(); int used = 0, dropped = 0;
         foreach (var p in plans) { if (used + p.Ranges.Count <= Math.Max(0, left)) { chosen.Add(p); used += p.Ranges.Count; } else dropped++; }
@@ -349,9 +382,9 @@ public static class ClipServing
 {
     public static ClipSegmentSearch Create(IStore store, Paths paths, Args a, int threads)
     {
-        var layout = new ClipSegmentLayout(a.Get("clip-prefix") ?? ClipSegmentLayout.DefaultPrefix(paths), a.Get("clip-segments") is { } n ? int.Parse(n) : ClipSegmentLayout.DefaultSegments);
+        var layout = new ClipSegmentLayout(a.Get("clip-prefix") ?? ClipSegmentLayout.DefaultPrefix(paths), a.Get("clip-cap-mb") is { } n ? long.Parse(n) << 20 : ClipSegmentLayout.DefaultCapBytes);
         var enc = new ClipTextEncoder(store, threads, a.Get("clip-model-prefix") ?? ClipTextEncoder.TestModelPrefix);
-        Console.WriteLine($"serve: clip search over {layout.Prefix} ({layout.Segments} segments), text tower from {a.Get("clip-model-prefix") ?? ClipTextEncoder.TestModelPrefix}");
+        Console.WriteLine($"serve: clip search over {layout.Prefix} (fill-order segments, cap {layout.CodesCap >> 20} MB), text tower from {a.Get("clip-model-prefix") ?? ClipTextEncoder.TestModelPrefix}");
         return new ClipSegmentSearch(store, layout, enc.EmbedAsync) { Scan = new ClipCodesScan(store) { Threads = threads, OpBudget = a.Get("clip-op-budget") is { } ob ? int.Parse(ob) : 80 }, OpBudget = a.Get("clip-op-budget") is { } ob2 ? int.Parse(ob2) : 80 };
     }
 }
