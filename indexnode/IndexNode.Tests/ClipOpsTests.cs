@@ -97,4 +97,17 @@ public class ClipOpsTests(ITestOutputHelper output)
         }
         finally { try { Directory.Delete(dir, true); } catch { } }
     }
+
+    [Fact]
+    public async Task The_four_clip_outputs_are_one_Put_Blob_each_with_no_head_tags_or_hydrate()
+    {
+        var fs = new FakeStore(); var rest = FakeBlobHttp.Rest(fs, new StoreMeter(), out var http);
+        var frames = Enumerable.Range(0, 16).Select(i => new ClipFrame(i, 0, (uint)i, 10, (uint)i)).ToList(); var f16 = new byte[16 * Clip.Dim * 2];
+        const string id = "wOnly";
+        await ClipOutput.WriteAsync(rest, P, id, frames, f16, default);
+        var m = new ClipMarker(Clip.ModelId, ClipCodes.Scheme, Clip.Dim, 16, "c", "v", "b", 1, Clip.Preprocessing);
+        await rest.PutAsync(P.Video(id, ClipMarker.File), m.ToJson(), null, null, false, default, "application/json");
+        var log = http.Log.ToList(); output.WriteLine(string.Join(" | ", log));
+        Assert.Equal(4, log.Count); Assert.All(log, l => Assert.StartsWith("PUT ", l)); Assert.DoesNotContain(log, l => l.Contains('?'));   // no tags, metadata, block or head call: a Put Blob replaces the blob, its ghost tags and metadata with it (no x-ms-tags sent)
+    }
 }
