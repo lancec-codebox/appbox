@@ -441,7 +441,25 @@ public sealed class FakeStore : IStore
     public Action<string>? BeforePutBlockList, BeforeGetBlockList;
     /// <summary>Test hook: runs after a ranged read's ETag check passed is not needed; this one runs right before a ranged read is served (a commit can land between a reader's block list and its read).</summary>
     public Action<string>? BeforeRange;
-    public int BlockPuts, BlockListGets, BlockListPuts, BlockListConflicts;
+    public int BlockPuts, BlockListGets, BlockListPuts, BlockListConflicts, Copies, CopyConflicts;
+    /// <summary>Called with the destination just before a copy checks its source's ETag (a test moves the source here: the copy then fails 412).</summary>
+    public Action<string>? BeforeCopy;
+    public Task<CopyResult> CopyBlobAsync(string dest, string source, string sourceETag, IReadOnlyDictionary<string, string> meta, CancellationToken ct)
+    {
+        Action<string>? hook; lock (gate) { hook = BeforeCopy; BeforeCopy = null; }
+        hook?.Invoke(dest);
+        lock (gate)
+        {
+            Op("put"); Copies++; T("copy", dest, source);
+            if (!Blobs.TryGetValue(source, out var s)) return Task.FromResult(new CopyResult(CopyOutcome.SourceMissing));
+            var etag = "\"v" + s.Version + "\"";
+            if (etag != sourceETag) { CopyConflicts++; return Task.FromResult(new CopyResult(CopyOutcome.SourceChanged)); }
+            Blobs.TryGetValue(dest, out var d); var v = (d?.Version ?? 0) + 1;
+            Blobs[dest] = new Blob { Created = Now, Data = s.Data.ToArray(), Version = v, Meta = new(meta) };   // one committed block: the same bytes
+            Puts[dest] = Puts.GetValueOrDefault(dest) + 1;
+            return Task.FromResult(new CopyResult(CopyOutcome.Ok, "\"v" + v + "\"", s.Data.Length));
+        }
+    }
     public IReadOnlyList<string> StagedIds(string name) { lock (gate) return staged.TryGetValue(name, out var l) ? l.Select(x => x.Id).ToList() : []; }
     public void Drop(string name) { lock (gate) staged.Remove(name); }
 

@@ -117,6 +117,7 @@ public sealed class RedirectStore(IStore inner, string from, string to) : IStore
     public Task<AppendInfo?> GetAppendInfoAsync(string name, CancellationToken ct) => inner.GetAppendInfoAsync(name, ct);
     public Task PutBlockAsync(string name, string blockId, byte[] data, CancellationToken ct) => inner.PutBlockAsync(W(name), blockId, data, ct);
     public Task<BlockList?> GetBlockListAsync(string name, CancellationToken ct) => inner.GetBlockListAsync(W(name), ct);
+    public Task<CopyResult> CopyBlobAsync(string dest, string source, string sourceETag, IReadOnlyDictionary<string, string> meta, CancellationToken ct) => inner.CopyBlobAsync(W(dest), W(source), sourceETag, meta, ct);
     public Task<bool> PutBlockListAsync(string name, IReadOnlyList<string> blockIds, string? etag, CancellationToken ct) => inner.PutBlockListAsync(W(name), blockIds, etag, ct);
     public Task<(bool Ok, string? ETag)> PutIfMatchWithETagAsync(string name, byte[] data, string? etag, CancellationToken ct) => inner.PutIfMatchWithETagAsync(W(name), data, etag, ct);
     public Task<BlobProps?> HeadAsync(string name, CancellationToken ct) => inner.HeadAsync(W(name), ct);

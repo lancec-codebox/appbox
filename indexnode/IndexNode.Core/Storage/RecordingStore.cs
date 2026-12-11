@@ -12,6 +12,7 @@ public sealed class RecordingStore(IStore inner) : IStore
     public Task<AppendInfo?> GetAppendInfoAsync(string name, CancellationToken ct) => inner.GetAppendInfoAsync(name, ct);
     public Task PutBlockAsync(string name, string blockId, byte[] data, CancellationToken ct) => inner.PutBlockAsync(name, blockId, data, ct);
     public Task<BlockList?> GetBlockListAsync(string name, CancellationToken ct) => inner.GetBlockListAsync(name, ct);
+    public Task<CopyResult> CopyBlobAsync(string dest, string source, string sourceETag, IReadOnlyDictionary<string, string> meta, CancellationToken ct) { Note(dest); return inner.CopyBlobAsync(dest, source, sourceETag, meta, ct); }
     public Task<bool> PutBlockListAsync(string name, IReadOnlyList<string> blockIds, string? etag, CancellationToken ct) => inner.PutBlockListAsync(name, blockIds, etag, ct);
     public Task<(bool Ok, string? ETag)> PutIfMatchWithETagAsync(string name, byte[] data, string? etag, CancellationToken ct) => inner.PutIfMatchWithETagAsync(name, data, etag, ct);
     public IStore Inner => inner;

@@ -16,6 +16,7 @@ public sealed class SplitStore(IStore input, IStore output, string videosPrefix)
     public Task<AppendInfo?> GetAppendInfoAsync(string name, CancellationToken ct) => output.GetAppendInfoAsync(name, ct);
     public Task PutBlockAsync(string name, string blockId, byte[] data, CancellationToken ct) => output.PutBlockAsync(name, blockId, data, ct);
     public Task<BlockList?> GetBlockListAsync(string name, CancellationToken ct) => output.GetBlockListAsync(name, ct);
+    public Task<CopyResult> CopyBlobAsync(string dest, string source, string sourceETag, IReadOnlyDictionary<string, string> meta, CancellationToken ct) => output.CopyBlobAsync(dest, source, sourceETag, meta, ct);
     public Task<bool> PutBlockListAsync(string name, IReadOnlyList<string> blockIds, string? etag, CancellationToken ct) => output.PutBlockListAsync(name, blockIds, etag, ct);
     public Task<(bool Ok, string? ETag)> PutIfMatchWithETagAsync(string name, byte[] data, string? etag, CancellationToken ct) => output.PutIfMatchWithETagAsync(name, data, etag, ct);
     /// <summary>True for a blob that belongs to the input side.</summary>

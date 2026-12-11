@@ -875,6 +875,25 @@ public async Task<RangeRead> GetRangeAsync(string name, long off, int len, strin
         if (!r.IsSuccessStatusCode) throw await Fail(r, "Put Block");
     }
 
+    /// <summary>Put Blob From URL, one request: the destination becomes a copy of the source (same container, read with the container's own SAS) only while the source's ETag is the one given (x-ms-source-if-match); the metadata rides the same request. Azure copies server side (a 256 MiB segment takes about 20 s); the answer is 201 with the new blob's ETag.</summary>
+    public async Task<CopyResult> CopyBlobAsync(string dest, string source, string sourceETag, IReadOnlyDictionary<string, string> meta, CancellationToken ct)
+    {
+        using var r = await SendAsync(() =>
+        {
+            var q = Req(HttpMethod.Put, BlobUri(dest));
+            q.Headers.TryAddWithoutValidation("x-ms-blob-type", "BlockBlob");
+            q.Headers.TryAddWithoutValidation("x-ms-copy-source", BlobUri(source).ToString());
+            q.Headers.TryAddWithoutValidation("x-ms-source-if-match", sourceETag);
+            foreach (var kv in meta) q.Headers.TryAddWithoutValidation("x-ms-meta-" + kv.Key, kv.Value);
+            q.Content = new ByteArrayContent([]);
+            return q;
+        }, ct, retries: 1);
+        if (r.StatusCode == HttpStatusCode.PreconditionFailed) return new CopyResult(CopyOutcome.SourceChanged);
+        if (r.StatusCode == HttpStatusCode.NotFound) return new CopyResult(CopyOutcome.SourceMissing);
+        if (!r.IsSuccessStatusCode) throw await Fail(r, "Put Blob From URL");
+        return new CopyResult(CopyOutcome.Ok, r.Headers.ETag?.Tag);
+    }
+
     public async Task<BlockList?> GetBlockListAsync(string name, CancellationToken ct)
     {
         using var r = await SendAsync(() => Req(HttpMethod.Get, BlobUri(name, "comp=blocklist&blocklisttype=all")), ct);

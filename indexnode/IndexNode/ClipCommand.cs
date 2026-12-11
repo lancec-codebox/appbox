@@ -15,6 +15,8 @@ namespace IndexNode;
 public static class ClipCommand
 {
     public const string TestPrefix = "index-test/clip-segments/";
+        /// <summary>The only places a sample command may write: index-test/ and index/search/test/.</summary>
+        public static bool IsTestPrefix(string p) => p.StartsWith("index-test/", StringComparison.Ordinal) || p.StartsWith("index/search/test/", StringComparison.Ordinal);
 
     public static async Task<int> RunAsync(Args a)
     {
@@ -159,6 +161,37 @@ public static class ClipCommand
                     }
                     try { Directory.Delete(work, true); } catch { }
                 }
+                return 0;
+            }
+            case "cache-bench":
+            {   // owner 2026-12-11: samples + synthetic dramas written as block-blob segments under index/search/test/ (one block a drama), then a scan of the raw segments, the cache copies, a scan of the caches, and a comparison
+                if (!IsTestPrefix(layout.Prefix)) throw new ArgumentException("cache-bench works only under index-test/ or index/search/test/");
+                int synth = a.Get("synthetic") is { } sy ? int.Parse(sy) : 0, frames = a.Get("frames") is { } fr ? int.Parse(fr) : 4600, inflight = a.Get("in-flight") is { } inf ? int.Parse(inf) : 8;
+                var writer = new ClipSegmentWriter(store, layout); long version = DateTimeOffset.UtcNow.ToUnixTimeSeconds(); long bytes = 0; int n = 0; var rnd = new Random(a.Get("seed") is { } sd ? int.Parse(sd) : 5);
+                async Task Put1(string id, byte[] f16, IReadOnlyList<ClipFrame> fs) { var b = ClipStep.Build(id, fs.Select((x, i) => new ClipFrame(x.T, x.Chunk, x.Off, x.Len, (uint)i)).ToList(), f16, version); await writer.PutAsync(id, b.Vectors, b.Codes, version, null, default); bytes += b.Codes.Length; n++; }
+                if (a.Get("write") != "false")
+                {
+                    foreach (var id in ids) { var (f16, fs) = await LoadTestVectorsAsync(store, a.Get("test-prefix") ?? "index-test/clip-metaclip2/", id); await Put1(id, f16, fs); }
+                    for (int i = 0; i < synth; i++)
+                    {
+                        var f16 = new byte[frames * Clip.Dim * 2]; var h = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, Half>(f16.AsSpan()); for (int j = 0; j < h.Length; j++) h[j] = (Half)(float)(rnd.NextDouble() * 2 - 1);
+                        var fs = Enumerable.Range(0, frames).Select(j => new ClipFrame(j * 2f, 0, (uint)j * 300, 300)).ToList();
+                        await Put1("synth" + i.ToString("D6"), f16, fs);
+                    }
+                    Console.WriteLine($"written {n} dramas, codes {bytes / 1048576.0:0} MB; writer: {writer.Stats}");
+                }
+                var ix = new ClipSegmentIndex(store, layout) { OpenRefresh = TimeSpan.Zero, RetryAfterFail = TimeSpan.Zero };
+                var scan = new ClipCodesScan(store) { InFlight = inflight, Threads = Math.Max(1, Environment.ProcessorCount), ChunkBytes = a.Get("chunk-mb") is { } cm ? int.Parse(cm) << 20 : 8 << 20 };
+                var lut = ClipCodes.Lut(Enumerable.Range(0, Clip.Dim).Select(i => (float)Math.Sin(i)).ToArray(), Clip.Dim);
+                async Task<(List<ClipCand> Top, double Sec, long Mb, int Reads)> Scan(SegInfo[] segs) { var sw = System.Diagnostics.Stopwatch.StartNew(); var (fo, info) = await scan.NearestAsync(segs, lut, 50, default); sw.Stop(); return (fo.Top, sw.Elapsed.TotalSeconds, info.Bytes >> 20, info.Reads); }
+                var (raw, _) = await ix.AllAsync(ClipKind.Codes, true, default);
+                var r1 = await Scan(raw); Console.WriteLine($"scan of raw segments ({raw.Length}): {r1.Mb} MiB in {r1.Sec:0.0} s = {r1.Mb / r1.Sec:0} MiB/s, {r1.Reads} reads, {inflight} in flight");
+                var sw2 = System.Diagnostics.Stopwatch.StartNew(); await ix.CopiesDoneAsync(); Console.WriteLine($"cache copies: {ix.Stats} in {sw2.Elapsed.TotalSeconds:0.0} s");
+                var (cached, _) = await ix.AllAsync(ClipKind.Codes, true, default); Console.WriteLine($"{cached.Count(x => x.ReadBlob != null)} of {cached.Length} segments have a current cache");
+                var r2 = await Scan(cached); Console.WriteLine($"scan of caches: {r2.Mb} MiB in {r2.Sec:0.0} s = {r2.Mb / r2.Sec:0} MiB/s, {r2.Reads} reads");
+                var r3 = await Scan(cached); Console.WriteLine($"scan of caches again: {r3.Mb / r3.Sec:0} MiB/s");
+                var r4 = await Scan(raw); Console.WriteLine($"scan of raw segments again: {r4.Mb / r4.Sec:0} MiB/s");
+                Console.WriteLine($"same answer raw vs cache: {raw.Length == cached.Length && r1.Top.Select(c => (c.Upload, c.Row, c.Score)).SequenceEqual(r2.Top.Select(c => (c.Upload, c.Row, c.Score)))}; offsets equal: {raw.Zip(cached).All(p => p.First.Blocks.SequenceEqual(p.Second.Blocks))}");
                 return 0;
             }
             case "search":

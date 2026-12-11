@@ -442,7 +442,8 @@ public static class ClipSegmentDrop
         foreach (var kind in new[] { ClipKind.Codes, ClipKind.Vectors })
             foreach (var e in await store.ListAsync(layout.Dir(kind), false, false, ct))
             {
-                var bin = e.Name.EndsWith(".idx.json", StringComparison.Ordinal) ? e.Name[..^".idx.json".Length] : e.Name;
+                // the node's cache copies (<seg>.cache.bin, <seg>.cache.idx.json) go with its segments
+                  var bin = e.Name.EndsWith(ClipSegmentIndex.CacheIndexSuffix, StringComparison.Ordinal) ? e.Name[..^ClipSegmentIndex.CacheIndexSuffix.Length] : e.Name.EndsWith(ClipSegmentIndex.CacheSuffix, StringComparison.Ordinal) ? e.Name[..^ClipSegmentIndex.CacheSuffix.Length] : e.Name.EndsWith(".idx.json", StringComparison.Ordinal) ? e.Name[..^".idx.json".Length] : e.Name;
                 if (ClipSegmentLayout.NodeOf(bin) == node && bin.EndsWith(".bin", StringComparison.Ordinal)) hit.Add(e.Name);
             }
         hit.Sort(StringComparer.Ordinal);

@@ -166,5 +166,6 @@ public sealed class ShadowStore : IStore
     // ---- block blobs (the aggregate): reads pass through, writes are dropped
     public Task PutBlockAsync(string name, string blockId, byte[] data, CancellationToken ct) { Interlocked.Increment(ref BlockedWrites); return Task.CompletedTask; }
     public Task<BlockList?> GetBlockListAsync(string name, CancellationToken ct) => real.GetBlockListAsync(name, ct);
+    public Task<CopyResult> CopyBlobAsync(string dest, string source, string sourceETag, IReadOnlyDictionary<string, string> meta, CancellationToken ct) { Interlocked.Increment(ref BlockedWrites); return Task.FromResult(new CopyResult(CopyOutcome.Ok)); }
     public Task<bool> PutBlockListAsync(string name, IReadOnlyList<string> blockIds, string? etag, CancellationToken ct) { Interlocked.Increment(ref BlockedWrites); return Task.FromResult(true); }
 }

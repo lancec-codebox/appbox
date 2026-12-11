@@ -55,6 +55,9 @@ public sealed class LeaseLostException(string message) : StorageException(409, "
 public sealed class ForbiddenException(string message) : StorageException(403, "AuthorizationPermissionMismatch", message);
 
 /// <summary>One block of a block blob's list: its id (base64, as Azure names it) and size in bytes.</summary>
+/// <summary>How a server-side copy ended: Ok (the new blob's ETag and length), SourceChanged (the source's ETag was not the expected one: 412, nothing written) or SourceMissing (404).</summary>
+public enum CopyOutcome { Ok, SourceChanged, SourceMissing }
+public sealed record CopyResult(CopyOutcome Outcome, string? ETag = null, long Length = 0);
 public sealed record BlockItem(string Id, long Size);
 
 /// <summary>Get Block List (all): the blob's ETag (null while nothing is committed) and its committed and uncommitted blocks, in list order.</summary>
@@ -160,6 +163,8 @@ public interface IStore
     Task<BlockList?> GetBlockListAsync(string name, CancellationToken ct) => throw new NotSupportedException("this store has no block blobs");
     /// <summary>Put Block List with every id as Latest (the uncommitted block of that id wins, else the committed one); uncommitted blocks not named are discarded. Conditional on <paramref name="etag"/> (If-Match; null: only while the blob has no committed content, If-None-Match: *). False on 412/409.</summary>
     Task<bool> PutBlockListAsync(string name, IReadOnlyList<string> blockIds, string? etag, CancellationToken ct) => throw new NotSupportedException("this store has no block blobs");
+    /// <summary>Put Blob From URL (one request, server side): makes <paramref name="dest"/> a one-block copy of <paramref name="source"/> of the same container, only while the source's ETag still equals <paramref name="sourceETag"/> (x-ms-source-if-match), with <paramref name="meta"/> set in the same request. The bytes are identical, so offsets of the source apply to the copy.</summary>
+    Task<CopyResult> CopyBlobAsync(string dest, string source, string sourceETag, IReadOnlyDictionary<string, string> meta, CancellationToken ct) => throw new NotSupportedException("this store cannot copy a blob server side");
     /// <summary>PutIfMatchAsync that also says the ETag of the blob it wrote (null when it did not write). The default Puts, then Heads (racy); RestStore and FakeStore take it from the write itself.</summary>
     async Task<(bool Ok, string? ETag)> PutIfMatchWithETagAsync(string name, byte[] data, string? etag, CancellationToken ct)
     {

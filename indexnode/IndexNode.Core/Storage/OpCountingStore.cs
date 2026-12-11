@@ -28,6 +28,7 @@ public sealed class OpCountingStore(IStore inner, bool readOnly) : IStore
     public Task<AppendInfo?> GetAppendInfoAsync(string name, CancellationToken ct) { R("GetAppendInfoAsync"); return inner.GetAppendInfoAsync(name, ct); }
     public Task PutBlockAsync(string name, string blockId, byte[] data, CancellationToken ct) { W("PutBlockAsync"); return inner.PutBlockAsync(name, blockId, data, ct); }
     public Task<BlockList?> GetBlockListAsync(string name, CancellationToken ct) { R("GetBlockListAsync"); return inner.GetBlockListAsync(name, ct); }
+    public Task<CopyResult> CopyBlobAsync(string dest, string source, string sourceETag, IReadOnlyDictionary<string, string> meta, CancellationToken ct) { W("CopyBlobAsync"); return inner.CopyBlobAsync(dest, source, sourceETag, meta, ct); }
     public Task<bool> PutBlockListAsync(string name, IReadOnlyList<string> blockIds, string? etag, CancellationToken ct) { W("PutBlockListAsync"); return inner.PutBlockListAsync(name, blockIds, etag, ct); }
     public Task<(bool Ok, string? ETag)> PutIfMatchWithETagAsync(string name, byte[] data, string? etag, CancellationToken ct) { W("PutIfMatchWithETagAsync"); return inner.PutIfMatchWithETagAsync(name, data, etag, ct); }
     public Task<BlobProps?> HeadAsync(string name, CancellationToken ct) { R("HeadAsync"); return inner.HeadAsync(name, ct); }

@@ -413,7 +413,7 @@ public class ClipSegmentTests
     public async Task A_segment_swapped_during_the_scan_fails_its_conditional_read_and_the_search_lists_again()
     {
         var q = Rand(3); var (s, l, ds) = await Fill(10, 2, 21, q.Select(x => x * 1.5f).ToArray());
-        var w = new ClipSegmentWriter(s, l); var search = new ClipSegmentSearch(s, l, (_, _) => Task.FromResult(q)) { Scan = new ClipCodesScan(s) { ChunkBytes = 1 << 16, Threads = 2, Retries = 0 } };
+        var w = new ClipSegmentWriter(s, l); var search = new ClipSegmentSearch(s, l, (_, _) => Task.FromResult(q)) { Index = new ClipSegmentIndex(s, l) { CacheEnabled = false }, Scan = new ClipCodesScan(s) { ChunkBytes = 1 << 16, Threads = 2, Retries = 0 } };
         await search.SearchAsync("x", 5, 0, default);   // lists are cached now
         var nd = Make(Id(0), 80, 4242, q.Select(x => x * 3f).ToArray());
         s.BeforeRange = _ => Put(w, l, nd, 5000).GetAwaiter().GetResult();   // a replace lands after the lists were read, before the first range
@@ -495,5 +495,104 @@ public class ClipSegmentTests
         // and the machine name alone would have opened another
         var l3 = Small(vecCap: 150_000, codesCap: 20_000, node: ClipSegmentLayout.ResolveNode(null, null, null, "replica-ccc").Node);
         await Put(new ClipSegmentWriter(st, l3), l3, Make(Id(4), 60, 54), 3); Assert.Equal(2, (await Segs(st, l3, ClipKind.Vectors)).Count);
+    }
+
+    // ---- the check server's cache copies (Put Blob From URL, conditional on the segment's ETag)
+
+    static async Task<(FakeStore S, ClipSegmentLayout L, ClipSegmentIndex Ix, SegInfo[] Segs)> Cached(int dramas = 12, TimeSpan? openRefresh = null, DateTime[]? clock = null)
+    {
+        var (s, l, _) = await Fill(dramas, 2);
+        var ix = new ClipSegmentIndex(s, l) { OpenRefresh = openRefresh ?? TimeSpan.FromMinutes(10), RetryAfterFail = TimeSpan.FromSeconds(30), Clock = () => clock == null ? DateTime.UtcNow : clock[0] };
+        var segs = (await ix.AllAsync(ClipKind.Codes, true, default)).Segs;
+        return (s, l, ix, segs);
+    }
+
+    [Fact]
+    public async Task A_cache_is_copied_with_the_source_etag_in_its_metadata_and_scans_read_it_with_the_same_offsets()
+    {
+        var clock = new[] { new DateTime(2026, 12, 11, 12, 0, 0, DateTimeKind.Utc) };
+        var (s, l, ix, first) = await Cached(clock: clock); Assert.True(first.Length >= 2);
+        Assert.All(first, x => Assert.Null(x.ReadBlob));          // nothing cached yet: scans read the segments
+        await ix.CopiesDoneAsync();
+        Assert.Equal(first.Length, ix.Stats.Copies); var bp = s.BlockPuts + s.BlockListPuts;   // the copies are no block writes of ours
+        foreach (var seg in first)
+        {
+            var c = (await s.HeadAsync(ClipSegmentIndex.CacheBlob(seg.Blob), default))!;
+            Assert.Equal(seg.ETag, c.Metadata["srcetag"]); Assert.Equal(seg.Length, c.Size);
+            Assert.Equal((await s.GetAsync(seg.Blob, default))!.Data, (await s.GetAsync(ClipSegmentIndex.CacheBlob(seg.Blob), default))!.Data);   // identical bytes
+            Assert.NotNull(await s.GetAsync(ClipSegmentIndex.CacheIndexBlob(seg.Blob), default));
+        }
+        var again = (await ix.AllAsync(ClipKind.Codes, true, default)).Segs;                    // the listing now shows the caches
+        Assert.All(again, x => { Assert.NotNull(x.ReadBlob); Assert.Equal(ClipSegmentIndex.CacheBlob(x.Blob), x.ReadBlob); });
+        for (int i = 0; i < again.Length; i++) Assert.Equal(first[i].Blocks, again[i].Blocks);   // the same offsets
+        // the scan over the caches finds what the scan over the raw segments finds
+        var q = Rand(5); var lut = ClipCodes.Lut(q, Clip.Dim);
+        var raw = (await new ClipCodesScan(s) { Threads = 2, ChunkBytes = 1 << 14 }.NearestAsync(first, lut, 30, default)).Found.Top;
+        var viaCache = (await new ClipCodesScan(s) { Threads = 2, ChunkBytes = 1 << 14 }.NearestAsync(again, lut, 30, default)).Found.Top;
+        Assert.Equal(raw.Select(c => (c.Upload, c.Row, c.Score)), viaCache.Select(c => (c.Upload, c.Row, c.Score)));
+        Assert.Equal(again.Length, ix.Stats.CacheHits);
+        // a sealed segment is copied once: asking again copies nothing
+        var copies = ix.Stats.Copies; await ix.AllAsync(ClipKind.Codes, true, default); await ix.CopiesDoneAsync(); Assert.Equal(copies, ix.Stats.Copies);
+    }
+
+    [Fact]
+    public async Task A_stale_cache_is_ignored_and_refreshed_after_the_segment_changes_the_open_one_at_most_every_N_minutes()
+    {
+        var clock = new[] { new DateTime(2026, 12, 11, 12, 0, 0, DateTimeKind.Utc) };
+        var (s, l, ds) = await Fill(12, 2); var w = new ClipSegmentWriter(s, l);
+        var ix = new ClipSegmentIndex(s, l) { OpenRefresh = TimeSpan.FromMinutes(10), Clock = () => clock[0] };
+        await ix.AllAsync(ClipKind.Codes, true, default); await ix.CopiesDoneAsync();
+        var segs = (await ix.AllAsync(ClipKind.Codes, true, default)).Segs; Assert.All(segs, x => Assert.NotNull(x.ReadBlob));
+        var open = (await Segs(s, l, ClipKind.Codes)).Last(); int copies0 = ix.Stats.Copies;
+        // a drama is written to the open segment: its ETag moves, the cache says the old one
+        var nd = Make(Id(99), 10, 99); await Put(w, l, nd, 7);
+        var after = (await ix.AllAsync(ClipKind.Codes, true, default)).Segs;
+        Assert.Null(after.Single(x => x.Blob == open).ReadBlob);                                   // the stale cache is not read
+        Assert.All(after.Where(x => x.Blob != open), x => Assert.NotNull(x.ReadBlob));           // the sealed ones' caches still are
+        Assert.Contains(after.Single(x => x.Blob == open).Blocks, b => b.Upload == Id(99));       // the raw segment has the new drama
+        await ix.CopiesDoneAsync(); Assert.Equal(copies0, ix.Stats.Copies);                       // the open segment was copied a moment ago: not again before N minutes
+        clock[0] += TimeSpan.FromMinutes(11);
+        await ix.AllAsync(ClipKind.Codes, true, default); await ix.CopiesDoneAsync(); Assert.Equal(copies0 + 1, ix.Stats.Copies);
+        var fresh = (await ix.AllAsync(ClipKind.Codes, true, default)).Segs.Single(x => x.Blob == open); Assert.NotNull(fresh.ReadBlob); Assert.Contains(fresh.Blocks, b => b.Upload == Id(99));
+        // a re-code of a drama in a SEALED segment (the rare in-place replace) changes that one: its cache is stale and it is copied again
+        var sealedBlob = (await Segs(s, l, ClipKind.Codes)).First(); var inSealed = ds.First(d => d.M!.CodesBlob == sealedBlob);
+        var re = Make(inSealed.Id, 9, 1234); re.M = inSealed.M; await Put(w, l, re, 8);
+        var seen = (await ix.AllAsync(ClipKind.Codes, true, default)).Segs.Single(x => x.Blob == sealedBlob); Assert.Null(seen.ReadBlob);
+        await ix.CopiesDoneAsync(); Assert.NotNull((await ix.AllAsync(ClipKind.Codes, true, default)).Segs.Single(x => x.Blob == sealedBlob).ReadBlob);
+    }
+
+    [Fact]
+    public async Task A_copy_whose_source_moved_mid_copy_fails_412_leaves_no_cache_and_is_retried_later()
+    {
+        var clock = new[] { new DateTime(2026, 12, 11, 12, 0, 0, DateTimeKind.Utc) };
+        var (s, l, ds) = await Fill(12, 2); var w = new ClipSegmentWriter(s, l);
+        var ix = new ClipSegmentIndex(s, l) { RetryAfterFail = TimeSpan.FromSeconds(30), Clock = () => clock[0] };
+        var segs = (await ix.AllAsync(ClipKind.Codes, true, default)).Segs; await ix.CopiesDoneAsync();     // starts the copies; wait for them, then:
+        var open = (await Segs(s, l, ClipKind.Codes)).Last(); var target = segs.Single(x => x.Blob == open);
+        await s.DeleteAsync(ClipSegmentIndex.CacheBlob(open), default); await s.DeleteAsync(ClipSegmentIndex.CacheIndexBlob(open), default);
+        s.BeforeCopy = _ => { var d = Make(Id(77), 5, 77); Put(w, l, d, 3).GetAwaiter().GetResult(); };   // a node appends between the ETag read and the copy
+        var r = await ix.CopyAsync(target, default);
+        Assert.Equal(CopyOutcome.SourceChanged, r); Assert.Equal(1, ix.Stats.Failed412); Assert.Null(await s.HeadAsync(ClipSegmentIndex.CacheBlob(open), default));   // nothing was written
+        // inside the retry delay a search starts no copy; after it the next search copies the segment as it is now
+        var c0 = s.Copies; await ix.AllAsync(ClipKind.Codes, true, default); await ix.CopiesDoneAsync(); Assert.Equal(c0, s.Copies);
+        clock[0] += TimeSpan.FromSeconds(31); await ix.AllAsync(ClipKind.Codes, true, default); await ix.CopiesDoneAsync();
+        var cb = (await s.HeadAsync(ClipSegmentIndex.CacheBlob(open), default))!; Assert.Equal((await s.HeadAsync(open, default))!.ETag, cb.Metadata["srcetag"]);
+        var now = (await ix.AllAsync(ClipKind.Codes, true, default)).Segs.Single(x => x.Blob == open); Assert.Equal(ClipSegmentIndex.CacheBlob(open), now.ReadBlob);
+        Assert.Contains(now.Blocks, b => b.Upload == Id(77));
+    }
+
+    [Fact]
+    public async Task A_restart_takes_a_valid_cache_s_offsets_from_its_index_file_with_no_get_block_list_and_ignores_it_when_its_etag_is_old()
+    {
+        var (s, l, ix0, _) = await Cached(); await ix0.CopiesDoneAsync();
+        var gl = s.BlockListGets; var ix = new ClipSegmentIndex(s, l);                       // a new process: nothing in memory
+        var segs = (await ix.AllAsync(ClipKind.Codes, true, default)).Segs;
+        Assert.Equal(gl, s.BlockListGets); Assert.All(segs, x => { Assert.NotNull(x.ReadBlob); Assert.NotEmpty(x.Blocks); });
+        var want = (await new ClipSegmentIndex(s, l) { CacheEnabled = false }.AllAsync(ClipKind.Codes, true, default)).Segs;
+        for (int i = 0; i < segs.Length; i++) { Assert.Equal(want[i].Blocks, segs[i].Blocks); Assert.Equal(want[i].Length, segs[i].Length); }
+        // an index file left from an older ETag is not trusted: the block list is read
+        var open = segs.Last().Blob; var d = Make(Id(55), 4, 55); await Put(new ClipSegmentWriter(s, l), l, d, 5);
+        var ix2 = new ClipSegmentIndex(s, l) { CacheEnabled = true }; var gl2 = s.BlockListGets; var got = (await ix2.AllAsync(ClipKind.Codes, true, default)).Segs.Single(x => x.Blob == open);
+        Assert.True(s.BlockListGets > gl2); Assert.Null(got.ReadBlob); Assert.Contains(got.Blocks, b => b.Upload == Id(55));
     }
 }
