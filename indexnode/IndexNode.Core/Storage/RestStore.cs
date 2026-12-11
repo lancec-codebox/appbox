@@ -506,43 +506,66 @@ public sealed class RestStore : IStore
     /// An empty answer (416, or no bytes) from a blob that is a ghost or transitioning is settled (hydrate, or read the snapshot, or wait for a vanished snapshot's blob to settle) and read again.
     /// Only a 404 on the base blob (data null) or different content (Mismatch) is an error.
     /// </summary>
-    public async Task<RangeRead> GetRangeAsync(string name, long off, int len, string? ifMatch, CancellationToken ct)
-    {
-        if (len <= 0) return new([], false);
-        if (KnownMissing(name)) return new(null, false);
-        for (int attempt = 0; attempt < 8; attempt++)
-        {
-            var tag = ifMatch != null && etagAlias.TryGetValue(K(name, ifMatch), out var al) ? al : ifMatch;
-            using var r = await SendReadAsync(name, () =>
-            {
-                var q = Req(HttpMethod.Get, ReadUri(name)); q.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(off, off + len - 1);
-                if (tag != null && !ReadSnapshots.ContainsKey(name)) q.Headers.TryAddWithoutValidation("If-Match", tag);   // a snapshot has its own ETag: content identity is checked below instead
-                return q;
-            }, ct);
-            if (r.StatusCode == HttpStatusCode.NotFound) { NoteMissing(name); return new(null, false); }
-            if (r.StatusCode == HttpStatusCode.PreconditionFailed)
-            {
-                var h = await HeadAsync(name, ct);
-                if (h == null) return new(null, false);
-                if (ifMatch == null || h.ETag == null) { if (attempt < 7) continue; return new(null, true); }
-                if (!idents.TryGetValue(K(name, ifMatch), out var id)) return new(null, true);                                   // an ETag we never saw: cannot prove it is the same content
-                var sha = h.Metadata.GetValueOrDefault("idx_sha256");
-                if (id.Length != h.Size || (id.Sha != null && !string.IsNullOrEmpty(sha) && id.Sha != sha)) return new(null, true);   // different bytes
-                etagAlias[K(name, ifMatch)] = h.ETag; Know(name, h.ETag, id.Length, id.Sha ?? (string.IsNullOrEmpty(sha) ? null : sha));
-                Log.Info($"{name}: ETag changed without a change of content (ghost transition): reading on with the new ETag");
-                continue;
-            }
-            if (r.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable)
-            {   // nothing at that offset: a ghost has 0 committed bytes. Settle it and ask again; the state may also have changed since (so look a few times before believing the blob is short)
-                if (attempt < 5) { await SettleAsync(name, ct); continue; }
-                return new([], false);
-            }
-            if (!r.IsSuccessStatusCode) throw await Fail(r, "Get Blob (range)");
-            var data = await r.Content.ReadAsByteArrayAsync(ct);
-            if (data.Length == 0 && attempt < 5) { await SettleAsync(name, ct); continue; }
-            return new(data, false);
-        }
-        throw new PermanentFailure($"blob {name} kept changing while it was being read; not retrying");
+public async Task<RangeRead> GetRangeAsync(string name, long off, int len, string? ifMatch, CancellationToken ct)
+      {
+          var c = await RangeCoreAsync(name, off, len, ifMatch, default, ct);
+          return new(c.Count >= 0 ? c.Data : null, c.Mismatch);
+      }
+
+      /// <summary>0.13.182: the ranged read into the caller's buffer: the response body streams straight into <paramref name="dest"/> (no array per read, no copy). The same ghost handling as <see cref="GetRangeAsync(string, long, int, string?, CancellationToken)"/>.</summary>
+      public async Task<RangeFill> GetRangeIntoAsync(string name, long off, Memory<byte> dest, string? ifMatch, CancellationToken ct)
+      {
+          var c = await RangeCoreAsync(name, off, dest.Length, ifMatch, dest, ct);
+          return new(c.Count, c.Mismatch);
+      }
+
+      /// <summary>One implementation of both: with <paramref name="into"/> empty the bytes come back as an array, else they are read into it. Count -1: gone or changed (Mismatch says which).</summary>
+      private async Task<(byte[]? Data, int Count, bool Mismatch)> RangeCoreAsync(string name, long off, int len, string? ifMatch, Memory<byte> into, CancellationToken ct)
+      {
+          bool direct = !into.IsEmpty;
+          if (len <= 0) return ([], 0, false);
+          if (KnownMissing(name)) return (null, -1, false);
+          for (int attempt = 0; attempt < 8; attempt++)
+          {
+              var tag = ifMatch != null && etagAlias.TryGetValue(K(name, ifMatch), out var al) ? al : ifMatch;
+              using var r = await SendReadAsync(name, () =>
+              {
+                  var q = Req(HttpMethod.Get, ReadUri(name)); q.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(off, off + len - 1);
+                  if (tag != null && !ReadSnapshots.ContainsKey(name)) q.Headers.TryAddWithoutValidation("If-Match", tag);   // a snapshot has its own ETag: content identity is checked below instead
+                  return q;
+              }, ct, direct ? HttpCompletionOption.ResponseHeadersRead : HttpCompletionOption.ResponseContentRead);
+              if (r.StatusCode == HttpStatusCode.NotFound) { NoteMissing(name); return (null, -1, false); }
+              if (r.StatusCode == HttpStatusCode.PreconditionFailed)
+              {
+                  var h = await HeadAsync(name, ct);
+                  if (h == null) return (null, -1, false);
+                  if (ifMatch == null || h.ETag == null) { if (attempt < 7) continue; return (null, -1, true); }
+                  if (!idents.TryGetValue(K(name, ifMatch), out var id)) return (null, -1, true);                                   // an ETag we never saw: cannot prove it is the same content
+                  var sha = h.Metadata.GetValueOrDefault("idx_sha256");
+                  if (id.Length != h.Size || (id.Sha != null && !string.IsNullOrEmpty(sha) && id.Sha != sha)) return (null, -1, true);   // different bytes
+                  etagAlias[K(name, ifMatch)] = h.ETag; Know(name, h.ETag, id.Length, id.Sha ?? (string.IsNullOrEmpty(sha) ? null : sha));
+                  Log.Info($"{name}: ETag changed without a change of content (ghost transition): reading on with the new ETag");
+                  continue;
+              }
+              if (r.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable)
+              {   // nothing at that offset: a ghost has 0 committed bytes. Settle it and ask again; the state may also have changed since (so look a few times before believing the blob is short)
+                  if (attempt < 5) { await SettleAsync(name, ct); continue; }
+                  return ([], 0, false);
+              }
+              if (!r.IsSuccessStatusCode) throw await Fail(r, "Get Blob (range)");
+              if (direct)
+              {
+                  int got = 0;
+                  await using (var body = await r.Content.ReadAsStreamAsync(ct))
+                      while (got < len) { int n = await body.ReadAsync(into.Slice(got, len - got), ct); if (n == 0) break; got += n; }
+                  if (got == 0 && attempt < 5) { await SettleAsync(name, ct); continue; }
+                  return (null, got, false);
+              }
+              var data = await r.Content.ReadAsByteArrayAsync(ct);
+              if (data.Length == 0 && attempt < 5) { await SettleAsync(name, ct); continue; }
+              return (data, data.Length, false);
+          }
+          throw new PermanentFailure($"blob {name} kept changing while it was being read; not retrying");
     }
 
     /// <summary>True when the blob is a Nexis ghost or mid-transition with nothing committed (its content is in blocks or a snapshot).</summary>

@@ -29,6 +29,17 @@ public sealed record BlobProps(long Size, string? ETag, IReadOnlyDictionary<stri
 /// <summary>A range read pinned to an ETag: <see cref="Mismatch"/> when the blob changed since (412), <see cref="Data"/> null when it is gone.</summary>
 public sealed record RangeRead(byte[]? Data, bool Mismatch);
 
+/// <summary>0.13.182: the answer of a range read into a caller's buffer: the bytes written (-1: the blob is gone), or Mismatch when it changed.</summary>
+public readonly record struct RangeFill(int Count, bool Mismatch)
+{
+    public static RangeFill From(RangeRead r, Memory<byte> dest)
+    {
+        if (r.Data == null) return new(-1, r.Mismatch);
+        int n = Math.Min(r.Data.Length, dest.Length); r.Data.AsMemory(0, n).CopyTo(dest); return new(n, false);
+    }
+}
+
+
 public sealed record ConditionalResult(bool Changed, bool Exists, byte[]? Data, string? ETag, IReadOnlyDictionary<string, string>? Meta = null);
 
 public class StorageException(int status, string? code, string message) : Exception(message)
@@ -95,6 +106,8 @@ public interface IStore
         if (ifMatch != null && c.ETag != null && c.ETag != ifMatch) return new(null, true);
         return new(c.Data.AsSpan((int)Math.Min(off, c.Data.Length), (int)Math.Max(0, Math.Min(len, c.Data.Length - off))).ToArray(), false);
     }
+    /// <summary>0.13.182: the same read as <see cref="GetRangeAsync"/> into the caller's buffer (<paramref name="dest"/>'s length is the range's): no array per read. The default reads and copies; RestStore streams the body straight in.</summary>
+    async Task<RangeFill> GetRangeIntoAsync(string name, long off, Memory<byte> dest, string? ifMatch, CancellationToken ct) => RangeFill.From(await GetRangeAsync(name, off, dest.Length, ifMatch, ct), dest);
     /// <summary>Uploads a local file whole with its metadata (and tags) in one write; with <paramref name="onlyIfNew"/> false when the blob exists. A Put keeps neither metadata nor tags unless they are re-sent, so callers send all of both. The default is Put, then Set Metadata.</summary>
     async Task<bool> PutZipAsync(string name, string path, IReadOnlyDictionary<string, string> metadata, IReadOnlyDictionary<string, string>? tags, bool onlyIfNew, CancellationToken ct)
     {

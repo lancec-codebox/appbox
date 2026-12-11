@@ -162,7 +162,7 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
     public const int StartingRetryAfterSeconds = 5;
 
     /// <summary>0.13.181: what a request saw of its streamed codes scan (null: the local copy).</summary>
-    public static JsonObject? ScanJson(CodesScanInfo? s) => s == null ? null : new JsonObject { ["scan"] = s.Scan, ["queueMs"] = Math.Round(s.QueueMs, 1), ["scanMs"] = Math.Round(s.ScanMs, 1), ["batch"] = s.Batch, ["reads"] = s.Reads, ["bytes"] = s.Bytes, ["length"] = s.Length, ["parts"] = s.Parts, ["missing"] = s.Missing };
+    public static JsonObject? ScanJson(CodesScanInfo? s) => s == null ? null : new JsonObject { ["scan"] = s.Scan, ["queueMs"] = Math.Round(s.QueueMs, 1), ["scanMs"] = Math.Round(s.ScanMs, 1), ["batch"] = s.Batch, ["reads"] = s.Reads, ["bytes"] = s.Bytes, ["length"] = s.Length, ["parts"] = s.Parts, ["missing"] = s.Missing, ["readWaitMs"] = Math.Round(s.ReadWaitMs, 1), ["compareMs"] = Math.Round(s.CompareMs, 1), ["copyMs"] = Math.Round(s.CopyMs, 1) };
 
     public JsonObject Health()
 
@@ -581,7 +581,7 @@ public static class ServeCommand
         // 0.13.181 (owner 2026-12-10): the frame codes are streamed from the store, one batched scan at a time, no local copy of the log; --codes-local keeps the memory-mapped local copy (dev runs)
         if (!a.Has("codes-local"))
         {
-            StreamedCodesScan.Current = new StreamedCodesScan(store, paths) { ChunkBytes = (a.Get("codes-chunk-mb") is { } cm ? int.Parse(cm) : 64) << 20, InFlight = a.Get("codes-in-flight") is { } ci ? int.Parse(ci) : 4, Threads = threads };
+            StreamedCodesScan.Current = new StreamedCodesScan(store, paths) { ChunkBytes = (a.Get("codes-chunk-mb") is { } cm ? int.Parse(cm) : 64) << 20, InFlight = a.Get("codes-in-flight") is { } ci ? int.Parse(ci) : 8, Threads = threads };
             Console.WriteLine($"serve: frame codes streamed from the store ({StreamedCodesScan.Current.ChunkBytes >> 20} MB ranges, {StreamedCodesScan.Current.InFlight} in flight, one scan at a time); --codes-local for the local copy");
         }
         var analyzer = new PreCheckAnalyzer(tools, cfg, http, store, paths, cache) { Blocks = blocks, InProcess = true };

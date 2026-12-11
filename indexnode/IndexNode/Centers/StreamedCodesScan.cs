@@ -7,7 +7,7 @@ namespace IndexNode;
 public sealed record CodeHit(int Upload, int Row, int Dist, uint Offset, float Time);
 
 /// <summary>0.13.181: what one request saw of its scan.</summary>
-public sealed record CodesScanInfo(long Scan, double QueueMs, double ScanMs, int Batch, int Reads, long Bytes, long Length, int Parts, int Missing);
+public sealed record CodesScanInfo(long Scan, double QueueMs, double ScanMs, int Batch, int Reads, long Bytes, long Length, int Parts, int Missing, double ReadWaitMs = 0, double CompareMs = 0, double CopyMs = 0);
 
 /// <summary>
 /// 0.13.181 (owner 2026-12-10): the frame codes flavor of <see cref="BatchedBlobScan{TReq,TRes}"/>: the codes scanned straight from the log in standard blob, no local copy. A request names its index version,
@@ -20,7 +20,7 @@ public sealed class StreamedCodesScan(IStore store, Paths paths)
     public static StreamedCodesScan? Current { get; set; }
 
     public int ChunkBytes { get; init; } = 64 << 20;
-    public int InFlight { get; init; } = 4;
+    public int InFlight { get; init; } = 8;
     public int Threads { get; init; } = Math.Max(1, Environment.ProcessorCount);
     public int Retries { get; init; } = 2;
     /// <summary>A part is at most 50,000 frames (3.6 MB) and its header.</summary>
@@ -42,7 +42,7 @@ public sealed class StreamedCodesScan(IStore store, Paths paths)
     public async Task<(List<CodeHit>[] Hits, CodesScanInfo Info)> NearestAsync(SearchData idx, IReadOnlyList<ulong[]> qs, int k, CancellationToken ct, int exclude = -1, Func<string, bool>? skip = null)
     {
         var (f, i) = await Loop.EnqueueAsync(new Query(idx, qs, k, exclude, skip), ct);
-        return (f.Hits, new CodesScanInfo(i.Scan, i.QueueMs, i.ScanMs, i.Batch, i.Reads, i.Bytes, i.Length, f.Parts, f.Missing));
+        return (f.Hits, new CodesScanInfo(i.Scan, i.QueueMs, i.ScanMs, i.Batch, i.Reads, i.Bytes, i.Length, f.Parts, f.Missing, i.ReadWaitMs, i.CompareMs, i.CopyMs));
     }
 
     /// <summary>Per stripe and request and query: the candidates and the threshold.</summary>

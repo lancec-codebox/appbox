@@ -5,7 +5,7 @@ using System.Text.Json.Nodes;
 namespace IndexNode;
 
 /// <summary>
-/// 0.13.181: `indexnode search codes-parity --out &lt;dir&gt; [--day yyyy-MM-dd] [--max N] [--frames 100] [--top 20] [--codes-chunk-mb 64] [--codes-in-flight 4]`: every captured scene search (captures/ of the index)
+/// 0.13.181: `indexnode search codes-parity --out &lt;dir&gt; [--day yyyy-MM-dd] [--max N] [--frames 100] [--top 20] [--codes-chunk-mb 64] [--codes-in-flight 8]`: every captured scene search (captures/ of the index)
 /// run through the memory-mapped local copy and through the streamed scan (<see cref="StreamedCodesScan"/>); the k nearest and the hits must be identical. All captures are then sent to the streamed scan at once
 /// (one batch) and compared again. Reads the store only; the report goes to &lt;dir&gt;/parity.json.
 /// </summary>
@@ -26,7 +26,7 @@ public static class CodesParity
         var sw = Stopwatch.StartNew();
         var view = await new FrameCodesCache(Path.Combine(NodeConfig.ConfigDir(), "frame-codes")).ViewAsync(store, paths, idx, ct);
         Console.WriteLine($"local copy: {view.Frames:N0} frames, {view.Missing} uploads without codes, {sw.Elapsed.TotalSeconds:F1}s");
-        var scan = new StreamedCodesScan(store, paths) { ChunkBytes = (a.Get("codes-chunk-mb") is { } cm ? int.Parse(cm) : 64) << 20, InFlight = a.Get("codes-in-flight") is { } ci ? int.Parse(ci) : 4, Threads = threads };
+        var scan = new StreamedCodesScan(store, paths) { ChunkBytes = (a.Get("codes-chunk-mb") is { } cm ? int.Parse(cm) : 64) << 20, InFlight = a.Get("codes-in-flight") is { } ci ? int.Parse(ci) : 8, Threads = threads };
         var tmp = Path.Combine(outDir, "img"); Directory.CreateDirectory(tmp);
         var rows = new JsonArray(); var queries = new List<(string Doc, float[] Q, ulong[] Code)>(); int failed = 0;
         long peakWs = 0; void Ws() { var w = Process.GetCurrentProcess().WorkingSet64; if (w > peakWs) peakWs = w; }

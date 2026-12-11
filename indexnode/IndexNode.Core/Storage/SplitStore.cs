@@ -36,6 +36,7 @@ public sealed class SplitStore(IStore input, IStore output, string videosPrefix)
     public Task<IReadOnlyDictionary<string, string>?> GetTagsAsync(string name, CancellationToken ct) => R(name).GetTagsAsync(name, ct);
     public Task<BlobProps?> HeadAsync(string name, CancellationToken ct) => R(name).HeadAsync(name, ct);
     public Task<RangeRead> GetRangeAsync(string name, long off, int len, string? ifMatch, CancellationToken ct) => R(name).GetRangeAsync(name, off, len, ifMatch, ct);
+    public Task<RangeFill> GetRangeIntoAsync(string name, long off, Memory<byte> dest, string? ifMatch, CancellationToken ct) => R(name).GetRangeIntoAsync(name, off, dest, ifMatch, ct);
     public Task DownloadToFileAsync(string name, string path, CancellationToken ct) => R(name).DownloadToFileAsync(name, path, ct);
     public Task<BlobProps?> DownloadToFileWithPropsAsync(string name, string path, CancellationToken ct) => R(name).DownloadToFileWithPropsAsync(name, path, ct);
 
