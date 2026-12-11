@@ -130,6 +130,26 @@ public static class Clip
         public void Dispose() { view.Dispose(); mmf.Dispose(); }
     }
 
+    /// <summary>Byte layout of the token tables for range readers (the Worker): no header, fixed row size, row i at i * RowSize, id = row. fp16 row = 512 LE halves (1024 bytes); int8 row = float32 LE scale + 512 int8 (516 bytes), value = scale * int8.</summary>
+    public static class TokenRows
+    {
+        public const int Fp16RowSize = TokenTable.Dim * 2, Int8RowSize = 4 + TokenTable.Dim;
+        public static long Offset(long id, bool int8) => id * (int8 ? Int8RowSize : Fp16RowSize);
+        /// <summary>The rows of ids as float32 [ids.Length * 512], each read with one range call (offset, length) -> bytes.</summary>
+        public static float[] Read(Func<long, int, byte[]> range, long[] ids, bool int8)
+        {
+            var o = new float[ids.Length * TokenTable.Dim]; int size = int8 ? Int8RowSize : Fp16RowSize;
+            for (int i = 0; i < ids.Length; i++)
+            {
+                if (ids[i] < 0 || ids[i] >= TokenTable.Rows) throw new ArgumentOutOfRangeException(nameof(ids), $"token id {ids[i]}");
+                var b = range(Offset(ids[i], int8), size); if (b.Length != size) throw new InvalidDataException("short range read");
+                if (int8) { float s = BitConverter.ToSingle(b, 0); for (int d = 0; d < TokenTable.Dim; d++) o[i * TokenTable.Dim + d] = s * (sbyte)b[4 + d]; }
+                else for (int d = 0; d < TokenTable.Dim; d++) o[i * TokenTable.Dim + d] = (float)BitConverter.ToHalf(b, d * 2);
+            }
+            return o;
+        }
+    }
+
     /// <summary>The table file that goes with a text body model: in the same folder.</summary>
     public static string TablePathNextTo(string textBodyModel) => Path.Combine(Path.GetDirectoryName(textBodyModel)!, Models.MetaClipTokenTable.File);
 

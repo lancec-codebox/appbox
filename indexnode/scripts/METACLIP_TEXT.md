@@ -17,6 +17,7 @@ Inputs `token_embeds` float32 [1,77,512] and `attention_mask` int64 [1,77]; outp
 ## Token table (no header, fixed row size, row i at byte i * rowSize, 901,629 rows, id = row)
 - fp16: row = 512 little-endian IEEE half (1024 bytes).
 - int8: row = float32 LE scale (4 bytes) + 512 int8 (516 bytes); value = scale * int8.
+Byte offset of token id t: fp16 t * 1024; int8 t * 516 (scale at t * 516, int8 values at t * 516 + 4 .. + 516). Files are 923,268,096 and 465,240,564 bytes. Code: `Clip.TokenRows` (Offset, Read over a range callback); test `A_range_read_of_the_token_rows...` in ClipSegmentTests.
 A query fetches its <= 77 rows by byte range (one range per row, or one for the whole contiguous run where ids are adjacent).
 
 ## Parity vs the full fp32 text.onnx (50 queries, cosine, min / mean)

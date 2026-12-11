@@ -371,4 +371,25 @@ public class ClipSegmentTests
         Assert.Equal(0, w.Stats.StatePuts);   // no shared state to write
     }
     sealed class ChunkDirStub(List<ClipFrame> f) { public List<ClipFrame> Frames => f; }
+
+    [Fact]
+    public void A_range_read_of_the_token_rows_of_a_query_equals_the_memory_mapped_rows_for_fp16_and_follows_the_int8_layout()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "tokrows-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(dir);
+        try
+        {
+            long[] ids = [0, 6, 4321, 901628, 250001, 2, 1, 1, 1];   // <s>, pieces, </s>, pad: the shape of a query
+            var rnd = new Random(7); var fp = Path.Combine(dir, "t16.bin"); var ip = Path.Combine(dir, "t8.bin");
+            using (var f = new FileStream(fp, FileMode.Create)) { f.SetLength(IndexNode.Clip.TokenTable.Rows * IndexNode.Clip.TokenRows.Fp16RowSize); foreach (var id in ids.Distinct()) { var row = new byte[1024]; for (int i = 0; i < 512; i++) BitConverter.TryWriteBytes(row.AsSpan(i * 2), (Half)(float)(rnd.NextDouble() - 0.5)); f.Position = IndexNode.Clip.TokenRows.Offset(id, false); f.Write(row); } }
+            var scales = new Dictionary<long, float>(); var q = new Dictionary<long, sbyte[]>();
+            using (var f = new FileStream(ip, FileMode.Create)) { f.SetLength(IndexNode.Clip.TokenTable.Rows * IndexNode.Clip.TokenRows.Int8RowSize); foreach (var id in ids.Distinct()) { var s = (float)(rnd.NextDouble() / 100 + 0.001); var v = Enumerable.Range(0, 512).Select(_ => (sbyte)rnd.Next(-127, 128)).ToArray(); scales[id] = s; q[id] = v; var row = new byte[516]; BitConverter.TryWriteBytes(row.AsSpan(0), s); for (int i = 0; i < 512; i++) row[4 + i] = (byte)v[i]; f.Position = IndexNode.Clip.TokenRows.Offset(id, true); f.Write(row); } }
+            Func<string, Func<long, int, byte[]>> reader = path => (off, len) => { using var f = File.OpenRead(path); f.Position = off; var b = new byte[len]; f.ReadExactly(b); return b; };
+            using (var table = new IndexNode.Clip.TokenTable(fp))
+                Assert.Equal(table.Lookup(ids), IndexNode.Clip.TokenRows.Read(reader(fp), ids, false));
+            Assert.Equal(901628L * 516, IndexNode.Clip.TokenRows.Offset(901628, true)); Assert.Equal(901629L * 516, new FileInfo(ip).Length);
+            var r8 = IndexNode.Clip.TokenRows.Read(reader(ip), ids, true);
+            for (int i = 0; i < ids.Length; i++) for (int d = 0; d < 512; d++) Assert.Equal(scales[ids[i]] * q[ids[i]][d], r8[i * 512 + d]);
+        }
+        finally { try { Directory.Delete(dir, true); } catch { } }
+    }
 }

@@ -38,6 +38,7 @@ public static class ClipCommand
                 // the step as it runs on a node: frames read from frames.zip, embedded on the device, segments written (the writer, under index-test/ only), with seconds for each part and the card's memory.
                 // The frame table and the owner's test vectors come from index-test/clip-metaclip2/; --save-vectors also puts the raw float16 rows in the store, --compare-vectors reads a saved set of another run (cosine per frame).
                 if (!layout.Prefix.StartsWith("index-test/", StringComparison.Ordinal)) throw new ArgumentException("sample-run writes only under index-test/");
+                if (a.Get("save-vectors") is { } svp && !svp.StartsWith("index-test/", StringComparison.Ordinal)) throw new ArgumentException("sample-run writes only under index-test/ (--save-vectors)");
                 OrtOptions.Device = OrtOptions.ParseDevice(a.Get("device") ?? Environment.GetEnvironmentVariable("INDEXNODE_DEVICE") ?? "cpu");
                 var tools = new Tools(http, cfg); int thr = a.Get("threads") is { } tt ? int.Parse(tt) : Math.Max(1, Environment.ProcessorCount / 2);
                 var vision = await Models.EnsureAsync(Models.MetaClipVision, http, default);
