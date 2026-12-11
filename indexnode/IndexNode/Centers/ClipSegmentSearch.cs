@@ -10,17 +10,28 @@ public sealed record SegBlock(string Upload, long Off, int Len, long Rev = 0);
 /// <summary>A segment as its block list shows it: the ETag it was read under (every later read is conditional on it), its length and the dramas' blocks in order.</summary>
 public sealed class SegInfo(string blob, string? etag, long length, SegBlock[] blocks)
 {
-    public string Blob { get; } = blob; public string? ETag { get; } = etag; public long Length { get; } = length; public SegBlock[] Blocks { get; } = blocks;
+    public string Blob { get; } = blob; public string? ETag { get; } = etag; public long Length { get; } = length; public SegBlock[] Blocks { get; private set; } = blocks;
     /// <summary>Where a scan reads the segment's bytes: the cache copy (made by Put Blob From URL, the same bytes, so the same offsets) when it is current, else null (the segment itself). ReadETag is the ETag the reads are conditional on.</summary>
-    public string? ReadBlob { get; init; } public string? ReadETag { get; init; }
-    /// <summary>A STALE cache used as a prefix (owner 2026-12-11): blocks are only appended to an open segment, so a cache made at length PrefixLen still holds bytes [0, PrefixLen) as the segment has them while the block list still starts with the blocks the cache was made from. The scan reads the blocks that end within PrefixLen from the cache (PrefixETag) and the rest, the tail, from the segment itself.</summary>
-    public string? PrefixBlob { get; init; } public string? PrefixETag { get; init; } public long PrefixLen { get; init; }
-    public SegInfo WithCache(string? cacheBlob, string? cacheETag) => new(Blob, ETag, Length, Blocks) { ReadBlob = cacheBlob, ReadETag = cacheETag };
-    public SegInfo WithPrefix(string cacheBlob, string cacheETag, long len) => new(Blob, ETag, Length, Blocks) { PrefixBlob = cacheBlob, PrefixETag = cacheETag, PrefixLen = len };
+    public string? ReadBlob { get; private set; } public string? ReadETag { get; private set; }
+    /// <summary>A STALE cache used as a prefix (owner 2026-12-11): blocks are only appended to an open segment, so a cache made at length PrefixLen still holds bytes [0, PrefixLen) as the segment has them while the block list still starts with the blocks the cache was made from. The scan reads the blocks that end within PrefixLen from the cache and the rest, the tail, from the segment itself.</summary>
+    public string? PrefixBlob { get; private set; } public string? PrefixETag { get; private set; } public long PrefixLen { get; private set; }
+    /// <summary>
+    /// A segment that is still being appended to (a node's open one), or one a search had to read raw after it moved: its bytes [0, Length) are read WITHOUT If-Match (appends only add blocks after Length, so those bytes do not change), and the search checks the block list again
+    /// after the scan (<see cref="Full"/> must still be the start of it); only an in-place replace (re-code, removal) can differ, and then that segment is scanned again.
+    /// </summary>
+    public bool Loose { get; private set; }
+    /// <summary>The segment's whole block list as it was read, when <see cref="Blocks"/> is a newest-block view of it (what the after-scan check compares).</summary>
+    public SegBlock[] Full { get; private set; } = blocks;
+    SegInfo Copy() => new(Blob, ETag, Length, Blocks) { ReadBlob = ReadBlob, ReadETag = ReadETag, PrefixBlob = PrefixBlob, PrefixETag = PrefixETag, PrefixLen = PrefixLen, Loose = Loose, Full = Full };
+    public SegInfo WithCache(string? cacheBlob, string? cacheETag) { var c = Copy(); c.ReadBlob = cacheBlob; c.ReadETag = cacheETag; return c; }
+    public SegInfo WithPrefix(string cacheBlob, string cacheETag, long len) { var c = Copy(); c.PrefixBlob = cacheBlob; c.PrefixETag = cacheETag; c.PrefixLen = len; return c; }
     /// <summary>The same segment with other blocks (the newest-block view), keeping how it is read.</summary>
-    public SegInfo WithBlocks(SegBlock[] blocks) => new(Blob, ETag, Length, blocks) { ReadBlob = ReadBlob, ReadETag = ReadETag, PrefixBlob = PrefixBlob, PrefixETag = PrefixETag, PrefixLen = PrefixLen };
+    public SegInfo WithBlocks(SegBlock[] blocks) { var c = Copy(); c.SetBlocks(blocks); return c; }
+    void SetBlocks(SegBlock[] blocks) { Blocks = blocks; byUpload = null; }
+    /// <summary>Read by length without If-Match (see <see cref="Loose"/>); <paramref name="raw"/> reads the segment itself, not its cache.</summary>
+    public SegInfo AsLoose(bool raw = false) { var c = Copy(); c.Loose = true; if (raw) { c.ReadBlob = null; c.ReadETag = null; c.PrefixBlob = null; c.PrefixETag = null; c.PrefixLen = 0; } return c; }
     Dictionary<string, SegBlock>? byUpload;
-    public SegBlock? Find(string upload) => (byUpload ??= Blocks.ToDictionary(b => b.Upload))!.GetValueOrDefault(upload);
+    public SegBlock? Find(string upload) => (byUpload ??= Blocks.GroupBy(b => b.Upload).ToDictionary(g => g.Key, g => g.Last()))!.GetValueOrDefault(upload);
 
     public static SegInfo From(string blob, BlockList? bl)
     {
@@ -230,7 +241,7 @@ public sealed class ClipSegmentIndex(IStore store, ClipSegmentLayout layout)
         var (names, sf) = await ListAsync(refresh, ct);
         var r = await Task.WhenAll(names.Select(n => GetAsync(n, refresh, ct)));
         // the cache is resolved on each segment's own full block list (the cache index file holds that list); the newest-block view is applied after, so the cache's offsets come from the same view
-        return (Dedupe(await Task.WhenAll(r.Select(x => ResolveAsync(x.Info, ct)))), r.Count(x => x.Fetched) + (sf ? 1 : 0));
+        return (Dedupe(await Task.WhenAll(r.Select(async x => { var s = await ResolveAsync(x.Info, ct); return openSegs.Contains(s.Blob) ? s.AsLoose() : s; }))), r.Count(x => x.Fetched) + (sf ? 1 : 0));
     }
 
     /// <summary>A drama may have a block in more than one segment (a re-code lands in the re-coding node's own segment while an older copy stays where it was, e.g. the first copies written before the marker was kept). Only its newest block (highest revision; the later segment name on a tie) is searched, so it can never be returned twice. The segments keep their length and ETag, so reads stay conditional.</summary>
@@ -313,8 +324,8 @@ public sealed class ClipCodesScan(IStore store)
                         groups[(seg.Blob, seg.ETag, seg.ReadBlob, seg.PrefixBlob)] = g = new Group(seg);
                         var recs = new List<ScanRecord>(seg.Blocks.Length); var pre = new List<ScanRecord>();
                         foreach (var b in seg.Blocks) { (seg.PrefixBlob != null && b.Off + b.Len <= seg.PrefixLen ? pre : recs).Add(new ScanRecord(b.Off, items.Count)); items.Add((g, b)); }
-                        if (pre.Count > 0) blobs.Add(new ScanBlob(seg.PrefixBlob!, pre, seg.PrefixLen, seg.PrefixETag));   // a stale cache's bytes [0, its length)
-                        blobs.Add(new ScanBlob(seg.ReadBlob ?? seg.Blob, recs, seg.Length, seg.ReadETag ?? seg.ETag));
+                        if (pre.Count > 0) blobs.Add(new ScanBlob(seg.PrefixBlob!, pre, seg.PrefixLen, seg.Loose ? null : seg.PrefixETag));   // a stale cache's bytes [0, its length)
+                        blobs.Add(new ScanBlob(seg.ReadBlob ?? seg.Blob, recs, seg.Length, seg.Loose ? null : seg.ReadETag ?? seg.ETag));
                     }
                     g.Reqs.Add(ri);
                 }
@@ -449,21 +460,66 @@ public sealed class ClipSegmentSearch(IStore store, ClipSegmentLayout layout, Fu
         int rr = Math.Clamp(rerank ?? Rerank, k, MaxK);
         var sw = Stopwatch.StartNew();
         var v = await embed(q, ct); double textMs = sw.Elapsed.TotalMilliseconds;
+        var dropped = new HashSet<string>();   // segments a search gave up on (gone, or moved under it twice): never a request failure
         for (int attempt = 0; ; attempt++)
         {
-            try { return await OnceAsync(q, k, perDrama, rr, v, textMs, sw, false, ct); }
-            catch (ScanStaleException e) when (attempt < 3) { Interlocked.Increment(ref stale); Index.Invalidate(e.Blob); Log.Info("serve: clip search: " + e.Message + "; listing that segment again"); }
+            try { return await OnceAsync(q, k, perDrama, rr, v, textMs, sw, false, dropped, ct); }
+            catch (ScanStaleException e) when (attempt < 4 || (e.Blob != null && !dropped.Contains(e.Blob)))
+            {
+                Interlocked.Increment(ref stale); Index.Invalidate(e.Blob);
+                if (attempt >= 1 && e.Blob != null) { dropped.Add(e.Blob); Log.Info("serve: clip search: " + e.Message + "; its hits are left out of this search"); }
+                else Log.Info("serve: clip search: " + e.Message + "; listing that segment again");
+            }
         }
     }
 
-    async Task<JsonObject> OnceAsync(string q, int k, int perDrama, int rr, float[] v, double textMs, Stopwatch sw, bool refresh, CancellationToken ct)
+    async Task<JsonObject> OnceAsync(string q, int k, int perDrama, int rr, float[] v, double textMs, Stopwatch sw, bool refresh, HashSet<string> skip, CancellationToken ct)
     {
         double t0 = sw.Elapsed.TotalMilliseconds;
         // the block lists (a cache fill, one Get Block List a segment when older than the TTL) are read outside the step, like the codes scan's reads: their number grows with the segments, not with the query
           SegInfo[] codes; int fetched; using (StoreMeter.Current.OutsideStep()) (codes, fetched) = await Index.AllAsync(ClipKind.Codes, refresh, ct); int listOps = fetched;
+          if (skip.Count > 0) codes = codes.Where(s => !skip.Contains(s.Blob)).ToArray();
         double listMs = sw.Elapsed.TotalMilliseconds - t0; double t1 = sw.Elapsed.TotalMilliseconds;
-        var (found, info) = await Scan.NearestAsync(codes, ClipCodes.Lut(v, Clip.Dim), rr, ct);
+        var loose = codes.Where(s => s.Loose).ToList(); List<(SegInfo Old, BlockList? Now)> pre = [];
+        ClipCodesScan.Found found; ScanInfo info;
+        try { (found, info) = await Scan.NearestAsync(codes, ClipCodes.Lut(v, Clip.Dim), rr, ct); }
+        catch (Exception e) when (loose.Count > 0 && e is InvalidDataException or IOException && e is not ScanStaleException)
+        {
+            // an open segment replaced in place (a block moved or shrank) can make a read by length come up short: those segments are the ones to scan again, the rest give their hits now
+            pre = await ChangedAsync(loose, ct); if (pre.Count == 0) throw;
+            Log.Info("serve: clip search: a read failed (" + e.Message + ") on a segment that was replaced in place; scanning it again");
+            var keep = codes.Where(s => !pre.Any(c => c.Old.Blob == s.Blob)).ToArray();
+            (found, info) = keep.Length > 0 ? await Scan.NearestAsync(keep, ClipCodes.Lut(v, Clip.Dim), rr, ct) : (new ClipCodesScan.Found([], 0, 0), new ScanInfo(0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
+        }
         double scanMs = sw.Elapsed.TotalMilliseconds - t1; double t2 = sw.Elapsed.TotalMilliseconds;
+        // Snapshot by length: the open segments were read without If-Match, [0, length) as the block list had it. Appends do not change those bytes; an in-place replace (re-code, removal) does, so each is checked once against a fresh block list, and a segment that differs is scanned again once;
+        // when it moved again it is left out of this search (logged). A search never fails because writers append.
+        int rescanned = 0, leftOut = 0;
+        if (loose.Count > 0)
+        {
+            var changed = pre.Concat(await ChangedAsync(loose.Where(s => !pre.Any(c => c.Old.Blob == s.Blob)).ToList(), ct)).ToList(); listOps += loose.Count;
+            if (changed.Count > 0)
+            {
+                var lut = ClipCodes.Lut(v, Clip.Dim); var again = new List<SegInfo>(); var gone = new HashSet<string>(changed.Select(c => c.Old.Blob));
+                foreach (var (old, bl) in changed)
+                {
+                    if (bl == null) { leftOut++; Log.Info($"serve: clip search: {old.Blob} is gone; left out"); continue; }
+                    var uploads = old.Blocks.Select(b => b.Upload).ToHashSet(); var fresh = SegInfo.From(old.Blob, bl);
+                    again.Add(fresh.WithBlocks(fresh.Blocks.Where(b => uploads.Contains(b.Upload)).ToArray()).AsLoose(true));
+                }
+                var add = new List<ClipCand>(); int records = found.Records, missingRecs = found.Missing;
+                if (again.Count > 0)
+                {
+                    rescanned = again.Count; var (f2, i2) = await Scan.NearestAsync(again.ToArray(), lut, rr, ct); info = i2; listOps += again.Count;
+                    var changed2 = (await ChangedAsync(again, ct)).Select(c => c.Old.Blob).ToHashSet();
+                    foreach (var b in changed2) { leftOut++; Log.Info($"serve: clip search: {b} moved again during its second scan; left out"); }
+                    add = f2.Top.Where(c => !changed2.Contains(c.CodesBlob)).ToList();
+                }
+                Log.Info($"serve: clip search: {changed.Count} open segment(s) were replaced in place during the scan: {rescanned} scanned again, {leftOut} left out");
+                var merged = found.Top.Where(c => !gone.Contains(c.CodesBlob)).Concat(add).OrderByDescending(c => c.Score).ThenBy(c => c.Upload, StringComparer.Ordinal).ThenBy(c => c.Row).Take(rr).ToList();
+                found = new ClipCodesScan.Found(merged, records, missingRecs);
+            }
+        }
         var cands = found.Top;
 
         // the vectors segments that hold candidates: their block lists (cached), then one read per run of rows of a drama's block
@@ -478,10 +534,17 @@ public sealed class ClipSegmentSearch(IStore store, ClipSegmentLayout layout, Fu
         // Every candidate is a row at an absolute byte offset of a vectors segment. Rows of one segment are merged into ranges (gap allowance GapRows rows); when there are still more ranges than the step has operations
         // left, the cheapest gaps (fewest bytes) are merged too, up to MaxRangeBytes a read. So the reads are bounded by the segments the candidates touch, not by how many dramas the top K spans.
         var items = new List<(ClipCand C, SegInfo Seg, long Off)>(); var noBlock = new HashSet<string>();
+        var relisted = new HashSet<string>();
         foreach (var c in cands)
         {
-            var seg = vecInfos[vecBlobOf(c)]; var blk = seg.Find(c.Upload);
-            if (blk == null) { noBlock.Add(c.Upload); continue; }   // its vectors are not there (yet): no rerank for it
+            var vb = vecBlobOf(c); var seg = vecInfos[vb]; var blk = seg.Find(c.Upload);
+            if (blk == null && relisted.Add(vb))   // appended after the listing: the block list is read again once
+            {
+                Index.Invalidate(vb); using (StoreMeter.Current.OutsideStep()) { var (ni, fe) = await Index.GetAsync(vb, true, ct); vecInfos[vb] = ni; if (fe) listOps++; }
+                seg = vecInfos[vb]; blk = seg.Find(c.Upload);
+            }
+            else if (blk == null && vecInfos[vb].Find(c.Upload) is { } b2) { seg = vecInfos[vb]; blk = b2; }
+            if (blk == null) { noBlock.Add(c.Upload); continue; }   // its vectors are still not there: no rerank for it   // its vectors are not there (yet): no rerank for it
             items.Add((c, seg, blk.Off + ClipRecord.HeaderBytes + (long)c.Row * rowBytes));
         }
         int dropped = noBlock.Count;
@@ -516,9 +579,9 @@ public sealed class ClipSegmentSearch(IStore store, ClipSegmentLayout layout, Fu
             try
             {
                 int len = (int)(x.R.To - x.R.From);
-                var rd = await store.GetRangeAsync(x.R.Seg.Blob, x.R.From, len, x.R.Seg.ETag, ct);
+                var rd = await store.GetRangeAsync(x.R.Seg.Blob, x.R.From, len, null, ct);   // by length, no If-Match: appends do not change the bytes before the length the listing knew
                 Interlocked.Increment(ref reads);
-                if (rd.Mismatch || rd.Data == null || rd.Data.Length != len) throw new ScanStaleException($"{x.R.Seg.Blob} changed or is short at {x.R.From}", x.R.Seg.Blob);
+                if (rd.Data == null || rd.Data.Length != len) { Log.Info($"serve: clip search: {x.R.Seg.Blob} has no bytes at {x.R.From} (+{len}); those candidates are skipped"); return; }
                 Interlocked.Add(ref rerankBytes, len);
                 foreach (var it in x.Items)
                 {
@@ -558,9 +621,24 @@ public sealed class ClipSegmentSearch(IStore store, ClipSegmentLayout layout, Fu
             {
                 ["textMs"] = Math.Round(tm.TextMs, 1), ["listMs"] = Math.Round(tm.ListMs, 1), ["scanMs"] = Math.Round(tm.ScanMs, 1), ["rerankMs"] = Math.Round(tm.RerankMs, 1), ["totalMs"] = Math.Round(tm.TotalMs, 1),
                 ["storeOps"] = tm.Ops, ["opBudget"] = OpBudget, ["listOps"] = tm.ListOps, ["scanReads"] = tm.ScanReads, ["rerankReads"] = tm.RerankReads, ["rerankOutsideStep"] = outsideReads, ["scanMB"] = Math.Round(tm.ScanBytes / 1048576.0, 1), ["rerankMB"] = Math.Round(tm.RerankBytes / 1048576.0, 2),
-                ["candidates"] = tm.Candidates, ["reranked"] = tm.Reranked, ["droppedDramas"] = tm.DroppedDramas, ["missingRecords"] = tm.Missing, ["scan"] = info.Scan, ["batch"] = info.Batch,
+                ["candidates"] = tm.Candidates, ["reranked"] = tm.Reranked, ["droppedDramas"] = tm.DroppedDramas, ["rescanned"] = rescanned, ["leftOut"] = leftOut, ["missingRecords"] = tm.Missing, ["scan"] = info.Scan, ["batch"] = info.Batch,
             },
         };
+    }
+
+    /// <summary>The loose segments whose block list no longer starts with the one the scan used (an in-place replace), or that vanished (list null): one Get Block List each, in parallel.</summary>
+    async Task<List<(SegInfo Old, BlockList? Now)>> ChangedAsync(List<SegInfo> segs, CancellationToken ct)
+    {
+        using var _ = StoreMeter.Current.OutsideStep(); var now = await Task.WhenAll(segs.Select(async s => (s, bl: await store.GetBlockListAsync(s.Blob, ct))));
+        var res = new List<(SegInfo, BlockList?)>();
+        foreach (var (s, bl) in now)
+        {
+            if (bl == null) { res.Add((s, null)); continue; }
+            var cur = SegInfo.From(s.Blob, bl).Blocks; var was = s.Full;
+            bool same = cur.Length >= was.Length; for (int i = 0; same && i < was.Length; i++) same = cur[i] == was[i];
+            if (!same) res.Add((s, bl));
+        }
+        return res;
     }
 
     public JsonObject Counters() => new() { ["searches"] = Interlocked.Read(ref searches), ["staleRetries"] = Interlocked.Read(ref stale), ["listGets"] = Index.ListGets, ["cache"] = Index.Stats.ToString(), ["scan"] = Scan.Health() };

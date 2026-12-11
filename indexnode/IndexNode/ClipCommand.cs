@@ -163,6 +163,25 @@ public static class ClipCommand
                 }
                 return 0;
             }
+          case "live-search":
+          {   // owner 2026-12-11: N real searches against the live segments while the writers append: READ-ONLY at the live store; the caches (and their index files) go under --out (index/search/test/...)
+              var outDir = a.Get("out") ?? throw new ArgumentException("live-search needs --out index/search/test/<folder>/");
+              if (!outDir.StartsWith("index/search/test/", StringComparison.Ordinal) || !outDir.EndsWith("/")) throw new ArgumentException("--out must be a folder under index/search/test/");
+              var q = ids.Count > 0 ? string.Join(' ', ids) : "a woman crying in the rain"; int runs = a.Get("runs") is { } rn ? int.Parse(rn) : 5, gap = a.Get("gap-s") is { } gs ? int.Parse(gs) : 25;
+              var enc = new ClipTextEncoder(store, Math.Max(1, Environment.ProcessorCount / 2), a.Get("model-prefix") ?? ClipTextEncoder.TestModelPrefix);
+              var s = new ClipSegmentSearch(store, layout, enc.EmbedAsync) { Index = new ClipSegmentIndex(store, layout) { CacheDir = outDir } };
+              int failed = 0;
+              for (int i = 0; i < runs; i++)
+              {
+                  if (i > 0) await Task.Delay(TimeSpan.FromSeconds(gap));
+                  var sw = System.Diagnostics.Stopwatch.StartNew();
+                  try { var res = await s.SearchAsync(q, 20, 0, default); var tm = res["timings"]!; Console.WriteLine($"search {i + 1}: ok in {sw.Elapsed.TotalSeconds:0.0} s, {res["hits"]!.AsArray().Count} hits, {res["dramas"]} dramas, rescanned {tm["rescanned"]}, left out {tm["leftOut"]}, scan {tm["scanMs"]} ms ({tm["scanMB"]} MB), rerank {tm["rerankMs"]} ms ({tm["reranked"]} of {tm["candidates"]}), lists {tm["listOps"]}, total {tm["totalMs"]} ms"); }
+                  catch (Exception e) { failed++; Console.WriteLine($"search {i + 1}: FAILED after {sw.Elapsed.TotalSeconds:0.0} s: {e.GetType().Name}: {e.Message}"); }
+                  await s.Index.CopiesDoneAsync();
+              }
+              Console.WriteLine($"counters: {s.Counters().ToJsonString()}; {failed} of {runs} failed");
+              return failed == 0 ? 0 : 1;
+          }
             case "live-probe":
             {   // owner 2026-12-11: READ-ONLY at the live segments; every write (the copy, the caches, their index files) goes under --out (index/search/test/...)
                 var outDir = a.Get("out") ?? throw new ArgumentException("live-probe needs --out index/search/test/<folder>/");

@@ -397,7 +397,7 @@ public class ClipSegmentTests
         Assert.True((int)t["listOps"]! >= 8);
         gl0 = s.BlockListGets; seen0 = s.Seen.Count;
         var warm = await search.SearchAsync("x", 20, 0, default);
-        Assert.Equal(0, (int)warm["timings"]!["listOps"]!); Assert.Equal(s.BlockListGets, gl0);
+        Assert.Equal(1, (int)warm["timings"]!["listOps"]!); Assert.Equal(gl0 + 1, s.BlockListGets);   // the node's open codes segment: one Get Block List after the scan, outside the step
         // the rerank's reads do not depend on whether the lists were cold: both rerank everything and equal the in-memory search
         Assert.Equal((int)warm["timings"]!["rerankReads"]!, (int)t["rerankReads"]!);
         Assert.Equal(InMemory(ds, q, 200, 20).Select(x => x.Up), warm["hits"]!.AsArray().Select(h => (string)h!["upload"]!));
@@ -419,9 +419,10 @@ public class ClipSegmentTests
         var nd = Make(Id(0), 80, 4242, q.Select(x => x * 3f).ToArray());
         s.BeforeRange = _ => Put(w, l, nd, 5000).GetAwaiter().GetResult();   // a replace lands after the lists were read, before the first range
         var got = await search.SearchAsync("x", 5, 0, default);
-        Assert.InRange((long)search.Counters()["staleRetries"]!, 1, 2);   // the replace changed a codes and a vectors segment: each is listed again when its read fails
-        var want = InMemory(ds.Select(d => d.Id == Id(0) ? nd : d).ToList(), q, 200, 5);
-        Assert.Equal(want.Select(x => x.Up), got["hits"]!.AsArray().Select(h => (string)h!["upload"]!));
+        // a write that lands after the listing is not in this search's snapshot (by length, no If-Match): the answer is the pre-write state, not a failure; the next search lists it
+        Assert.Equal(InMemory(ds, q, 200, 5).Select(x => x.Up), got["hits"]!.AsArray().Select(h => (string)h!["upload"]!));
+        s.BeforeRange = null; search.Index.Invalidate(null); var after = await search.SearchAsync("x", 5, 0, default);
+        Assert.Equal(InMemory(ds.Select(d => d.Id == Id(0) ? nd : d).ToList(), q, 200, 5).Select(x => x.Up), after["hits"]!.AsArray().Select(h => (string)h!["upload"]!));
     }
 
     [Fact]
@@ -700,5 +701,46 @@ public class ClipSegmentTests
         var want = (await new ClipCodesScan(s) { Threads = 2, ChunkBytes = 1 << 14 }.NearestAsync(raw, lut, 30, default)).Found.Top;
         var got = (await new ClipCodesScan(s) { Threads = 2, ChunkBytes = 1 << 14 }.NearestAsync(segs, lut, 30, default)).Found.Top;
         Assert.Equal(want.Select(c => (c.Upload, c.Row, c.Score)), got.Select(c => (c.Upload, c.Row, c.Score)));
+    }
+
+    // ---- writers append while a search runs: a snapshot by length, never a failed request
+
+    static ClipSegmentSearch Searcher(FakeStore s, ClipSegmentLayout l, float[] q) => new(s, l, (_, _) => Task.FromResult(q)) { Index = new ClipSegmentIndex(s, l) { CacheEnabled = false }, Scan = new ClipCodesScan(s) { ChunkBytes = 1 << 14, InFlight = 2, Threads = 2 } };
+    static string[] Ups(System.Text.Json.Nodes.JsonObject r) => r["hits"]!.AsArray().Select(h => (string)h!["upload"]!).ToArray();
+
+    [Fact]
+    public async Task Appends_during_a_scan_do_not_fail_it_and_the_hits_are_the_snapshot_s()
+    {
+        var q = Rand(99); var (s, l, ds) = await Fill(10, 1, 7, q.Select(x => x * 1.5f).ToArray());
+        var want = Ups(await Searcher(s, l, q).SearchAsync("x", 20, 0, default, 50));
+        var w = new ClipSegmentWriter(s, l) { CacheCopies = false }; int n = 0;
+        var appender = () => { if (n++ < 3) Put(w, l, Make(Id(100 + n), 30, 500 + n, q.Select(x => x * 2f).ToArray()), 2000 + n).GetAwaiter().GetResult(); };
+        s.BeforeRange = _ => appender();                                                          // a drama lands between the scan's range reads (and before the rerank's)
+        var got = await Searcher(s, l, q).SearchAsync("x", 20, 0, default, 50);
+        Assert.True(n >= 1); Assert.Equal(0, (int)got["timings"]!["rescanned"]!); Assert.Equal(0, (int)got["timings"]!["leftOut"]!);
+        Assert.Equal(want, Ups(got));
+    }
+
+    [Fact]
+    public async Task An_in_place_replace_during_a_scan_scans_that_segment_once_more()
+    {
+        var q = Rand(99); var (s, l, ds) = await Fill(10, 1, 7, q.Select(x => x * 1.5f).ToArray());
+        var w = new ClipSegmentWriter(s, l) { CacheCopies = false }; var d3 = ds[3]; bool done = false;
+        s.BeforeRange = _ => { if (done) return; done = true; Put(w, l, Make(d3.Id, 44, 4242, q.Select(x => x * 3f).ToArray()), 3000).GetAwaiter().GetResult(); };   // drama 3 re-coded in place
+        var got = await Searcher(s, l, q).SearchAsync("x", 20, 0, default, 50);
+        Assert.True(done); Assert.Equal(1, (int)got["timings"]!["rescanned"]!); Assert.Equal(0, (int)got["timings"]!["leftOut"]!);
+        s.BeforeRange = null; var want = await Searcher(s, l, q).SearchAsync("x", 20, 0, default, 50);   // the final state
+        Assert.Equal(Ups(want), Ups(got));
+    }
+
+    [Fact]
+    public async Task Vectors_appended_after_the_listing_are_found_by_the_rerank_after_one_more_block_list()
+    {
+        var q = Rand(99); var (s, l, ds) = await Fill(6, 1, 7, q.Select(x => x * 1.5f).ToArray());
+        var search = Searcher(s, l, q); var codes = (await CodesSegs(s, l)).First(); var vb = l.VectorsOf(codes, 0);
+        await search.Index.GetAsync(vb, true, default);                                             // the vectors list is cached now: it will be behind
+        var w = new ClipSegmentWriter(s, l) { CacheCopies = false }; var z = Make(Id(77), 30, 770, q.Select(x => x * 4f).ToArray()); await Put(w, l, z, 4000);
+        var got = await search.SearchAsync("x", 20, 0, default, 50);
+        Assert.Contains(z.Id, Ups(got)); Assert.Equal(0, (int)got["timings"]!["droppedDramas"]!);
     }
 }
