@@ -70,7 +70,7 @@ public class SampleCheckTests
                 ["download"] = new Fn(async ctx => { lock (Ran) Ran.Add("download:" + ctx.Job.JobId); await ctx.Store.PutAsync(P.Video(ctx.Job.JobId, "download.zip"), [1], null, null, false, default); var p = JobDescriptor.NewProcess(ctx.Job.JobId); p.Priority = ctx.Job.Priority; ctx.FollowUps.Add(QLine.Add(ctx.Job.JobId, "process", p, Protocol.NowUtc())); }),
                 ["precheck"] = new Fn(_ => { PreChecks++; return Task.CompletedTask; }),
             };
-            foreach (var st in Protocol.StepStages) h[st] = new Fn(async ctx => { lock (Ran) Ran.Add(st + ":" + ctx.Job.JobId); if (st is not ("describe" or "translate" or "sync") && await ctx.Store.HeadAsync(P.Video(ctx.Job.JobId, st + ".zip"), default) == null) await ctx.Store.PutAsync(P.Video(ctx.Job.JobId, st + ".zip"), [1], null, null, false, default); });
+            foreach (var st in Protocol.StepStages) h[st] = new Fn(async ctx => { lock (Ran) Ran.Add(st + ":" + ctx.Job.JobId); if (st is not ("describe" or "translate" or "sync") && await ctx.Store.HeadAsync(P.Video(ctx.Job.JobId, st == "clip" ? "clip.json" : st + ".zip"), default) == null) await ctx.Store.PutAsync(P.Video(ctx.Job.JobId, st == "clip" ? "clip.json" : st + ".zip"), [1], null, null, false, default); });
             h["process"] = h["frames"];
             return new NodeEngine(Store, P, Opts(stages), h);
         }

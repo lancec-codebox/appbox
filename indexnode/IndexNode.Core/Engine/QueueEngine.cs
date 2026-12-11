@@ -6,7 +6,7 @@ namespace IndexNode;
 public sealed partial class NodeEngine
 {
     /// <summary>The standard (non-AI) steps of a process claim, in order.</summary>
-    public static readonly string[] StandardSteps = ["frames", "sscd", "centers", "thumbs", "transcribe", "ocrsubs", "cast", "sync"];
+    public static readonly string[] StandardSteps = ["frames", "sscd", "clip", "centers", "thumbs", "transcribe", "ocrsubs", "cast", "sync"];
     public static readonly string[] AiStageNames = ["describe", "translate"];
 
     private JobQueue queue = null!;
@@ -46,7 +46,7 @@ public sealed partial class NodeEngine
     internal string[] PlanSteps(QEntry e) => PlanSteps(e.StepsDone ?? []);
 
     /// <summary>0.13.2: the steps whose output zip is not on the store (one HEAD each, never a hydrate). sync is not checked: it has no output when a video has no transcript or no text lines.</summary>
-    internal static readonly string[] CheckedSteps = StandardSteps.Where(s => s != "sync").ToArray();
+    internal static readonly string[] CheckedSteps = StandardSteps.Where(s => s is not ("sync" or "clip")).ToArray();   // clip has no stage zip: its done marker is the loose clip.json
 
     internal string[] PlanSteps(IEnumerable<string> doneSteps)
     {
@@ -634,7 +634,8 @@ public sealed partial class NodeEngine
             var missing = new List<string>();
             var now = await VideoFilesAsync(id, token);   // one LIST, after the steps ran
             foreach (var s1 in CheckedSteps) if (!now.Contains(s1 + ".zip")) missing.Add(s1);
-            if (missing.Count > 0) throw new InvalidOperationException($"process {id}: every step is done but {string.Join(", ", missing.Select(m => m + ".zip"))} is not on the store; not finishing (the missing step runs on the next claim)");
+            if (StandardSteps.Contains("clip") && !now.Contains("clip.json")) missing.Add("clip.json");
+            if (missing.Count > 0) throw new InvalidOperationException($"process {id}: every step is done but {string.Join(", ", missing.Select(m => m.Contains('.') ? m : m + ".zip"))} is not on the store; not finishing (the missing step runs on the next claim)");
             var lines = new List<QLine> { new() { T = "done", Stage = "process", PreCheck = pcDecision, Group = (string?)pcRec?["groupId"], GroupOffset = (double?)pcRec?["groupOffset"], MatchShare = (double?)pcRec?["matchShare"], DupShare = (double?)pcRec?["dupShare"], Mixed = (bool?)(pcRec?["group"] as System.Text.Json.Nodes.JsonObject)?["mixed"] is true ? true : null } };
             if (handlers.ContainsKey("group") && queue.Read(st => st.Entry(id, "group")) == null) lines.Add(QLine.Add(id, "group", GroupSequencing.NewJob(id, entry.Priority), queue.NowUtc()));
             lines.Add(QLine.Add(id, "describe", NewFollow("describe", id, entry.Priority), queue.NowUtc()));

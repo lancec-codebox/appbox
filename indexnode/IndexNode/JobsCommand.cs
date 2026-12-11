@@ -131,6 +131,22 @@ public static class JobsCommand
                 foreach (var (s, n) in rep.PerStep) Console.WriteLine($"  {s}: {n}");
                 return 0;
             }
+            case "add-step":
+            {
+                // 2026-12-11: the clip backfill: finished uploads with no current clip output are re-opened with only that step, below normal priority. --dry-run reads and counts only.
+                var step = a.Positional.ElementAtOrDefault(1) ?? throw new ArgumentException("jobs add-step clip [--dry-run] [--limit N] [--priority P] [--ops-per-min N]");
+                bool dry = a.Has("dry-run");
+                int? limit = a.Get("limit") is { } lv ? int.Parse(lv) : null;
+                int pri = a.Get("priority") is { } pv ? int.Parse(pv) : AddStep.DefaultPriority;
+                int cap = a.Get("ops-per-min") is { } ov ? int.Parse(ov) : 0;
+                var q = await Load(store, paths);
+                var pacer = new OpPacer(() => StoreMeter.Current.Total, () => cap > 0 ? Math.Min(cap, StoreMeter.Current.Limits.MaxPerMin) : StoreMeter.Current.Limits.MaxPerMin);
+                var rep = await AddStep.RunAsync(q, store, paths, step, dry, limit, pri, default, pacer);
+                Console.WriteLine(rep.Text());
+                foreach (var ex in rep.Examples) Console.WriteLine("  e.g. " + ex);
+                if (!dry && rep.Selected > 0) Console.WriteLine("they run when a node with the clip step (a CUDA node by default) is free; nothing waits ahead of newer uploads");
+                return 0;
+            }
             case "release":
             {
                 // frees a subject whose worker is gone without waiting for its lease: deletes the active file when its lease has lapsed, else says who holds it
@@ -143,7 +159,7 @@ public static class JobsCommand
                 Console.WriteLine($"{id}: released (the next claim starts from the first unfinished step)");
                 return 0;
             }
-            default: throw new ArgumentException("jobs migrate --to log [--dry-run] | repair-steps [--dry-run] | list [--stage S] [--held ai] | priority <subject> N | retry [--stage S] [<subject>] | release <subject> | search-index [--dry-run]");
+            default: throw new ArgumentException("jobs migrate --to log [--dry-run] | repair-steps [--dry-run] | list [--stage S] [--held ai] | priority <subject> N | retry [--stage S] [<subject>] | release <subject> | search-index [--dry-run] | add-step clip [--dry-run] [--limit N] [--priority P] [--ops-per-min N]");
         }
     }
 

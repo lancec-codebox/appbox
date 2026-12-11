@@ -12,8 +12,8 @@ public static partial class Protocol
     public const string AsrModelName = "sensevoice";
     /// <summary>The processing steps, each its own job stage (jobs/&lt;step&gt;/&lt;id&gt;.json).</summary>
     public static readonly string[] StepStages = ["frames", "sscd", "centers", "dino", "thumbs", "clip", "transcribe", "ocrsubs", "cast", "sync", "describe", "translate"];
-    /// <summary>The step jobs an upload gets by default (download, enqueue, sources): every step stage except the opt-in ones (dino: owner 2026-11-16, not part of ingest; clip: dropped 2026-11-14), which run only when asked for (process --job --steps).</summary>
-    public static readonly string[] IngestStepStages = StepStages.Where(s => s is not ("dino" or "clip")).ToArray();
+    /// <summary>The step jobs an upload gets by default (download, enqueue, sources): every step stage except the opt-in one (dino: owner 2026-11-16, not part of ingest; clip is part of ingest again since 2026-12-11), which runs only when asked for (process --job --steps).</summary>
+    public static readonly string[] IngestStepStages = StepStages.Where(s => s is not "dino").ToArray();
     /// <summary>"process" is the legacy all-in-one stage: its jobs fan out into step jobs.</summary>
     public static readonly string[] Stages = ["sample", "check", "download", "process", .. StepStages, "refresh", "classify", "availability", "actors", "search-index", "actors-index"];
     /// <summary>Stages that decode or run models and so share the thread budget.</summary>
@@ -54,8 +54,8 @@ public static partial class Protocol
 
     /// <summary>A source's lookup or refresh job is claimed at this priority when it is made due by hand or on add (the job body keeps the source's own priority, which its videos inherit).</summary>
     public const int RefreshNowPriority = 500;
-    // owner 2026-11-14: search vectors (clip) dropped from the default pipeline (weak matches; screenshot search is SSCD). The step still runs when asked for explicitly.
-    public static readonly string[] DefaultSteps = ["frames", "sscd", "centers", "thumbs", "transcribe", "ocrsubs"];
+    // 2026-12-11: clip (MetaClip frame vectors for the search segments) is back in the default pipeline, right after sscd (owner-approved); it replaces the 2026-11-14 SigLIP-era opt-out.
+    public static readonly string[] DefaultSteps = ["frames", "sscd", "clip", "centers", "thumbs", "transcribe", "ocrsubs"];
     public const int LeaseSeconds = 60;
     public const int MaxAttempts = 3;
     /// <summary>0.13.154 (owner 2026-12-05: "growing waits ... an actual firm max retry count ... start with a max retry count of 10"): a download is tried this many times before it is failed for good. A video YouTube says is gone (unavailable, private, removed: YtDlp.Classify) never gets here: it fails for good on the first try.</summary>

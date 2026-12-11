@@ -43,7 +43,7 @@ public class DiskHygieneTests(Xunit.Abstractions.ITestOutputHelper output)
                 using (StageZipStore.OnlyZips("cast.zip", "frames.zip")) { Assert.NotNull(await store.GetAsync(P.Video(ctx.Job.JobId, "frames/0001.mjpeg"), default)); Assert.NotNull(await store.GetAsync(P.Video(ctx.Job.JobId, "cast/clusters.json"), default)); }
                 if (extra != null) await extra(ctx);
             }
-            if (st is not ("describe" or "translate" or "sync") && await ctx.Store.HeadAsync(P.Video(ctx.Job.JobId, st + ".zip"), default) == null) await ctx.Store.PutAsync(P.Video(ctx.Job.JobId, st + ".zip"), [1], null, null, false, default);
+            if (st is not ("describe" or "translate" or "sync") && await ctx.Store.HeadAsync(P.Video(ctx.Job.JobId, st == "clip" ? "clip.json" : st + ".zip"), default) == null) await ctx.Store.PutAsync(P.Video(ctx.Job.JobId, st == "clip" ? "clip.json" : st + ".zip"), [1], null, null, false, default);
         });
         h["process"] = h["frames"];
         return h;

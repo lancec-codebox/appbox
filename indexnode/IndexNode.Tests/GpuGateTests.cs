@@ -11,6 +11,7 @@ public class GpuGateTests
         Assert.Null(await GpuGate.EnterAsync("cpu", "sscd", default));      // a CPU node: no lock
         Assert.Null(await GpuGate.EnterAsync("cuda", "centers", default));  // a step that never uses the card: no lock
         Assert.Null(await GpuGate.EnterAsync("cuda", "sscd", default));     // 0.13.98: sectioned steps take the lock in sections, not for the whole step
+          Assert.Null(await GpuGate.EnterAsync("cuda", "clip", default));     // 2026-12-11: clip too (its handler takes a section)
         var prev = GpuGate.Unload; GpuGate.Unload = null;
         try
         {
@@ -19,7 +20,7 @@ public class GpuGateTests
             await Task.Delay(100); Assert.False(second.IsCompleted);           // waits for the card
             first!.Dispose(); first.Dispose();                                  // a second Dispose releases nothing
             using var got = await second.WaitAsync(TimeSpan.FromSeconds(5)); Assert.NotNull(got);
-            var third = GpuGate.EnterAsync("cuda", "clip", default); await Task.Delay(50); Assert.False(third.IsCompleted);   // a whole-step lock waits for a section too
+            var third = GpuGate.EnterAsync("cuda", "dino", default); await Task.Delay(50); Assert.False(third.IsCompleted);   // a whole-step lock waits for a section too
             got!.Dispose(); (await third.WaitAsync(TimeSpan.FromSeconds(5)))!.Dispose();
             Assert.Null(GpuGate.SectionSync("cpu", "transcribe", default));   // a CPU node: no section lock
         }

@@ -20,7 +20,7 @@ public class QueueEngineTests
     {
         var h = new Dictionary<string, IStageHandler>();
         foreach (var st in new[] { "download", "refresh", "classify", "availability" }) h[st] = new Fn(stage ?? (_ => Task.CompletedTask));
-        foreach (var st in Protocol.StepStages) { var inner = st is "describe" or "translate" ? (ai ?? step ?? (_ => Task.CompletedTask)) : step ?? (_ => Task.CompletedTask); h[st] = new Fn(async ctx => { await inner(ctx); if (st is not ("describe" or "translate" or "sync") && await ctx.Store.HeadAsync(P.Video(ctx.Job.JobId, st + ".zip"), default) == null) await ctx.Store.PutAsync(P.Video(ctx.Job.JobId, st + ".zip"), [1], null, null, false, default); }); }   // a real step leaves its zip: the process claim checks it
+        foreach (var st in Protocol.StepStages) { var inner = st is "describe" or "translate" ? (ai ?? step ?? (_ => Task.CompletedTask)) : step ?? (_ => Task.CompletedTask); h[st] = new Fn(async ctx => { await inner(ctx); if (st is not ("describe" or "translate" or "sync") && await ctx.Store.HeadAsync(P.Video(ctx.Job.JobId, st == "clip" ? "clip.json" : st + ".zip"), default) == null) await ctx.Store.PutAsync(P.Video(ctx.Job.JobId, st == "clip" ? "clip.json" : st + ".zip"), [1], null, null, false, default); }); }   // a real step leaves its zip: the process claim checks it
         h["process"] = h["frames"];
         return new NodeEngine(s, P, o, h);
     }
@@ -107,13 +107,13 @@ public class QueueEngineTests
     {
         var s = new FakeStore(); await s.AddJob(P, "process", "v1", T(0)); await Downloaded(s, "v1");
         int transcribeCalls = 0; var ran = new List<string>();
-        async Task Step(JobContext ctx) { ran.Add(ctx.Stage); if (ctx.Stage == "transcribe" && transcribeCalls++ == 0) throw new InvalidOperationException("model crashed"); await ctx.Store.PutAsync(P.Video(ctx.Job.JobId, ctx.Stage + ".zip"), [1], null, null, false, default); }
+        async Task Step(JobContext ctx) { ran.Add(ctx.Stage); if (ctx.Stage == "transcribe" && transcribeCalls++ == 0) throw new InvalidOperationException("model crashed"); await ctx.Store.PutAsync(P.Video(ctx.Job.JobId, ctx.Stage == "clip" ? "clip.json" : ctx.Stage + ".zip"), [1], null, null, false, default); }
         await Run(Engine(s, Opts(["process"], backoff: _ => TimeSpan.Zero), step: Step), 20);
-        Assert.Equal(["frames", "sscd", "centers", "thumbs", "transcribe", "transcribe", "ocrsubs", "cast", "sync"], ran);   // frames..thumbs once; transcribe retried; nothing rerun
+        Assert.Equal(["frames", "sscd", "clip", "centers", "thumbs", "transcribe", "transcribe", "ocrsubs", "cast", "sync"], ran);   // frames..thumbs once; transcribe retried; nothing rerun
         var e = Q(s).Entry("v1", "process")!;
         Assert.Equal("done", e.State);
         var log = s.AppendText("index-test/jobs/queue.log");
-        Assert.Contains("\"t\":\"failed\"", log); Assert.Contains("model crashed", log); Assert.Contains("\"done\":[\"frames\",\"sscd\",\"centers\",\"thumbs\"]", log);
+        Assert.Contains("\"t\":\"failed\"", log); Assert.Contains("model crashed", log); Assert.Contains("\"done\":[\"frames\",\"sscd\",\"clip\",\"centers\",\"thumbs\"]", log);
     }
 
     [Fact]
@@ -328,7 +328,7 @@ public class QueueEngineTests
         var order = new List<string>();
         var h = new Dictionary<string, IStageHandler>();
         foreach (var st in new[] { "download", "refresh", "classify", "availability" }) h[st] = new Fn(_ => Task.CompletedTask);
-        foreach (var st in Protocol.StepStages) h[st] = new Fn(async ctx => { order.Add(ctx.Stage); if (st is not ("describe" or "translate" or "sync") && await ctx.Store.HeadAsync(P.Video(ctx.Job.JobId, st + ".zip"), default) == null) await ctx.Store.PutAsync(P.Video(ctx.Job.JobId, st + ".zip"), [1], null, null, false, default); });
+        foreach (var st in Protocol.StepStages) h[st] = new Fn(async ctx => { order.Add(ctx.Stage); if (st is not ("describe" or "translate" or "sync") && await ctx.Store.HeadAsync(P.Video(ctx.Job.JobId, st == "clip" ? "clip.json" : st + ".zip"), default) == null) await ctx.Store.PutAsync(P.Video(ctx.Job.JobId, st == "clip" ? "clip.json" : st + ".zip"), [1], null, null, false, default); });
         h["process"] = h["frames"];
         h["precheck"] = new Fn(async ctx => { if ((await VideoJson.RequireAsync(ctx.Store, P, ctx.Job.JobId, default)).Root["precheck"] is System.Text.Json.Nodes.JsonObject have && !PreCheckDecision.IsSkip((string?)have["decision"])) return;   /* 0.13.56: the step is entered for every drama with no processing done; like the stage, this returns at once on a verdict that is not a skip */ order.Add("precheck"); await PreCheckStage.RecordAsync(ctx.Store, P, ctx.Job.JobId, System.Text.Json.Nodes.JsonNode.Parse("{\"decision\":\"new\"}")!.AsObject(), default); });
         await Run(new NodeEngine(s, P, Opts(["process"]), h));
@@ -341,7 +341,7 @@ public class QueueEngineTests
     {
         var h = new Dictionary<string, IStageHandler>();
         foreach (var st in new[] { "download", "refresh", "classify", "availability" }) h[st] = new Fn(_ => Task.CompletedTask);
-        foreach (var st in Protocol.StepStages) h[st] = new Fn(async ctx => { order.Add(ctx.Stage); if (st is not ("describe" or "translate" or "sync") && await ctx.Store.HeadAsync(P.Video(ctx.Job.JobId, st + ".zip"), default) == null) await ctx.Store.PutAsync(P.Video(ctx.Job.JobId, st + ".zip"), [1], null, null, false, default); });
+        foreach (var st in Protocol.StepStages) h[st] = new Fn(async ctx => { order.Add(ctx.Stage); if (st is not ("describe" or "translate" or "sync") && await ctx.Store.HeadAsync(P.Video(ctx.Job.JobId, st == "clip" ? "clip.json" : st + ".zip"), default) == null) await ctx.Store.PutAsync(P.Video(ctx.Job.JobId, st == "clip" ? "clip.json" : st + ".zip"), [1], null, null, false, default); });
         h["process"] = h["frames"];
         h["precheck"] = new Fn(async ctx => { if ((await VideoJson.RequireAsync(ctx.Store, P, ctx.Job.JobId, default)).Root["precheck"] is System.Text.Json.Nodes.JsonObject have && !PreCheckDecision.IsSkip((string?)have["decision"])) return;   /* 0.13.56: the step is entered for every drama with no processing done; like the stage, this returns at once on a verdict that is not a skip */ order.Add("precheck"); await PreCheckStage.RecordAsync(ctx.Store, P, ctx.Job.JobId, System.Text.Json.Nodes.JsonNode.Parse("{\"decision\":\"" + decision + "\",\"ai\":{\"flag\":true,\"score\":0.61,\"threshold\":0.479},\"share\":0.12}")!.AsObject(), default); });
         return h;

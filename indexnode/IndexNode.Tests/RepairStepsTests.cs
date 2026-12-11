@@ -45,7 +45,7 @@ public class RepairStepsTests
     {
         var h = new Dictionary<string, IStageHandler>();
         foreach (var st in new[] { "download", "refresh", "classify", "availability" }) h[st] = new Fn(_ => Task.CompletedTask);
-        foreach (var st in Protocol.StepStages) h[st] = new Fn(async ctx => { order.Add(ctx.Job.JobId + ":" + ctx.Stage); if ((makesZip?.Invoke(ctx.Stage) ?? true) && st is not ("describe" or "translate" or "sync")) await ctx.Store.PutAsync(P.Video(ctx.Job.JobId, st + ".zip"), [1], null, null, false, default); });
+        foreach (var st in Protocol.StepStages) h[st] = new Fn(async ctx => { order.Add(ctx.Job.JobId + ":" + ctx.Stage); if ((makesZip?.Invoke(ctx.Stage) ?? true) && st is not ("describe" or "translate" or "sync")) await ctx.Store.PutAsync(P.Video(ctx.Job.JobId, st == "clip" ? "clip.json" : st + ".zip"), [1], null, null, false, default); });   // clip has no zip: its marker is clip.json
         h["process"] = h["frames"];
         h["precheck"] = new Fn(ctx => { order.Add(ctx.Job.JobId + ":precheck"); return PreCheckStage.RecordAsync(ctx.Store, P, ctx.Job.JobId, JsonNode.Parse("{\"decision\":\"new\"}")!.AsObject(), default); });
         return h;

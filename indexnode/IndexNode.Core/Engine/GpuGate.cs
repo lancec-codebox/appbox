@@ -44,7 +44,7 @@ public static class GpuGate
 
     /// <summary>0.13.98 (owner: "Build a finer-grained lock"): steps that take the lock only around their model work (<see cref="SectionAsync"/>), so their CPU work
     /// (frames out of the zip, audio decode, voice detection, clustering, the zip and its upload) runs beside the other lane's model work.</summary>
-    public static readonly IReadOnlySet<string> Sectioned = new HashSet<string>(StringComparer.Ordinal) { "sscd", "transcribe", "ocrsubs", "cast" };
+    public static readonly IReadOnlySet<string> Sectioned = new HashSet<string>(StringComparer.Ordinal) { "sscd", "clip", "transcribe", "ocrsubs", "cast" };   // 2026-12-11: clip too: its handler takes SectionAsync, so a whole-step lock around it would wait on itself
 
     /// <summary>0.13.98: the lock for one section of model work. Its models are taken inside it, and at its end they are released (and loaded again in the background), so
     /// one section at a time means one model's working memory on the card. Null off CUDA or with the lock off.</summary>
@@ -77,7 +77,7 @@ public static class GpuGate
     public static bool InPhase => inPhase.Value;
     public static bool PhaseOn => Environment.GetEnvironmentVariable("INDEXNODE_GPU_PHASE") != "0";
     /// <summary>The order of an upload's steps on a CUDA node: the CPU head (frames), the GPU steps back to back, then the CPU tail; anything else keeps its place at the end.</summary>
-    static readonly string[] phaseOrder = ["frames", "sscd", "transcribe", "ocrsubs", "cast", "centers", "thumbs", "dino", "clip", "sync"];
+    static readonly string[] phaseOrder = ["frames", "sscd", "clip", "transcribe", "ocrsubs", "cast", "centers", "thumbs", "dino", "sync"];
     public static List<string> PhaseOrder(IEnumerable<string> plan)
     {
         var list = plan.ToList();
