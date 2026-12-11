@@ -21,6 +21,12 @@ public static class Entry
     public const int EntryVersion = 4;
     /// <summary>0.13.174: what a writer reads first (one point get) to skip an upload whose entry is already this version from this source.</summary>
     public static readonly string[] VersionFields = ["entryVersion", "entrySource"];
+
+    /// <summary>The pipeline part of an entry's source: the prompt versions of the steps that make it.</summary>
+    static string V2Source() => "pipeline: " + string.Join(", ", new[] { "roster", "faces", "story", "summary", "cast" }.Select(n => PromptFile.Load(n).Version));
+
+    /// <summary>0.13.190: the entryVersion and entrySource a v3 entry written now carries on its drama row (the row the skip check reads), known BEFORE any model call: the version check of a live write needs no run.</summary>
+    public static string ExpectedDramaSource() => V2Source() + ", review, tags, critic";
     public const string DramaPartition = "drama";
     public static readonly string[] UploadFields = ["entryTitle", "entryTitleZh", "entryName", "entryNameZh", "entryDescription", "entryPlotOutline", "entryPlotBlob", "entryCast", "entryCuesBlob", "entryClaimsBlob", "entrySource", "entryAt", "entryVersion"];
     /// <summary>A table string property holds at most 32,767 characters; a plot outline over this goes to a blob (entry/plot.en.txt) instead.</summary>
@@ -358,7 +364,7 @@ public static class Entry
         {
             ["entryTitle"] = te ?? "", ["entryTitleZh"] = tz ?? "", ["entryName"] = ne ?? "", ["entryNameZh"] = nz ?? "", ["entryDescription"] = de ?? "", ["entryCast"] = castOut.ToJsonString(new System.Text.Json.JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }),
             ["entryCuesBlob"] = "", ["entryClaimsBlob"] = "entry/claims.en.json", ["entryAt"] = nowUtc, ["entryVersion"] = 2,
-            ["entrySource"] = "pipeline: " + string.Join(", ", new[] { "roster", "faces", "story", "summary", "cast" }.Select(n => PromptFile.Load(n).Version)),
+            ["entrySource"] = V2Source(),
         };
         var blobs = new Dictionary<string, byte[]> { ["entry/claims.en.json"] = Encoding.UTF8.GetBytes(new JsonObject { ["v"] = 1, ["claims"] = claims.DeepClone() }.ToJsonString()) };
         if (po!.Length <= TableTextMax) { row["entryPlotOutline"] = po; row["entryPlotBlob"] = ""; }
@@ -522,10 +528,11 @@ public static class Entry
     }
 
     /// <summary>Writes a plan: the blobs first (under the upload's folder), then one merge of the upload row. Returns the requests made.</summary>
-    public static async Task<int> WriteAsync(IStore store, Paths paths, IMediaTable table, Plan p, CancellationToken ct)
+    public static async Task<int> WriteAsync(IStore store, Paths paths, IMediaTable table, Plan p, CancellationToken ct, Func<CancellationToken, Task>? pace = null)
     {
         int n = 0;
-        foreach (var (name, bytes) in p.Blobs) { await store.PutAsync(paths.Video(p.Upload, name), bytes, null, null, false, ct, name.EndsWith(".json") ? "application/json" : name.EndsWith(".jpg") ? "image/jpeg" : "text/plain; charset=utf-8"); n++; }
+        foreach (var (name, bytes) in p.Blobs) { if (pace != null) await pace(ct); await store.PutAsync(paths.Video(p.Upload, name), bytes, null, null, false, ct, name.EndsWith(".json") ? "application/json" : name.EndsWith(".jpg") ? "image/jpeg" : "text/plain; charset=utf-8"); n++; }
+        if (pace != null) await pace(ct);
         await table.MergeAsync("upload", p.Upload, p.Row, ct); n++;
         return n;
     }
@@ -540,9 +547,10 @@ public static class Entry
         public override string ToString() => $"{Total} write request(s): {Blobs} entry blob(s), {UploadMerge} upload-row merge, {DramaMerge} drama-row merge, {Portraits} portrait copies";
     }
 
-    public static async Task<WriteOps> WriteV3CountedAsync(IStore store, Paths paths, IMediaTable table, PlanV3 p, CancellationToken ct)
+    public static async Task<WriteOps> WriteV3CountedAsync(IStore store, Paths paths, IMediaTable table, PlanV3 p, CancellationToken ct, Func<CancellationToken, Task>? pace = null)
     {
-        int n = await WriteAsync(store, paths, table, p.Upload, ct);
+        int n = await WriteAsync(store, paths, table, p.Upload, ct, pace);   // the blobs, then the upload row, then the drama row LAST: a failed write never leaves a row that points at missing blobs
+        if (pace != null) await pace(ct);
         await table.MergeAsync(DramaPartition, p.DramaKey, p.DramaRow, ct);
         return new WriteOps(n - 1, 1, 1, 0);
     }

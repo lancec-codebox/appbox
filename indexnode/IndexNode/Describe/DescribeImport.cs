@@ -72,6 +72,27 @@ public static class DescribeImport
     public static bool Current(TableRow? row, JsonObject planRow) =>
         row != null && row.Num("entryVersion") is { } v && planRow["entryVersion"] is JsonValue pv && (pv.TryGetValue<int>(out var pvi) ? v == pvi : pv.TryGetValue<double>(out var pvd) && v == pvd) && row.Str("entrySource") is { } s && s == (string?)planRow["entrySource"];
 
+    /// <summary>True when the row carries this entryVersion and entrySource: the live write's check BEFORE any model call (the expected values come from <see cref="Entry.ExpectedDramaSource"/>).</summary>
+    public static bool Current(TableRow? row, int version, string source) =>
+        row != null && row.Num("entryVersion") is { } v && v == version && row.Str("entrySource") is { } s && s == source;
+
+    /// <summary>
+    /// THE write plan, shared by `describe import` and the live describe stage (one copy): the pictures (cover, portraits; one whole GET of cast.zip), then, unless dry, the blobs, the upload row merge and the drama row merge LAST.
+    /// pace: called before every write (the live stage passes StoreMeter.PaceAsync). Returns the notes, the cover bytes and the write ops (null when dry).
+    /// </summary>
+    public static async Task<(List<string> Notes, byte[]? Cover, Entry.WriteOps? Ops)> CommitAsync(IStore store, IMediaTable table, Paths paths, string id, string run, Entry.PlanV3 plan, IFaceDetector? det, bool dry, Func<CancellationToken, Task>? pace, CancellationToken ct)
+    {
+        var notes = new List<string>(); byte[]? cover = null;
+        using (StageZipStore.OnlyZips("cast.zip"))
+        {
+            var pics = await EntryPictures.AddAsync(plan.Upload, new StoreJob(StageZipStore.Wrap(store), paths, id), Screen(run), det, ct);
+            notes.AddRange(pics.Notes);
+            if (pics.Blobs.TryGetValue(EntryPictures.CoverBlob, out var cv)) cover = cv;
+        }
+        if (dry) return (notes, cover, null);
+        return (notes, cover, await Entry.WriteV3CountedAsync(store, paths, table, plan, ct, pace));
+    }
+
     /// <summary>One upload. store: the counting store (read-only in a dry run); table: the media table (never written in a dry run).</summary>
     public static async Task<Item> OneAsync(OpCountingStore store, IMediaTable table, Paths paths, string id, string run, IFaceDetector? det, bool dry, string work, string nowUtc, string? coversOut, CancellationToken ct, GroupSet groups, string? loserOf = null)
     {
@@ -92,12 +113,9 @@ public static class DescribeImport
         notes.AddRange(plan.Upload.Notes);
         var cur = await table.GetAsync(Entry.DramaPartition, pick.DramaKey, Entry.VersionFields, ct); tr++;
         if (Current(cur, plan.DramaRow)) return Done("skip", $"drama {pick.DramaKey} already has entryVersion {Entry.EntryVersion} from this source");
-        using (StageZipStore.OnlyZips("cast.zip"))
-        {
-            var pics = await EntryPictures.AddAsync(plan.Upload, new StoreJob(StageZipStore.Wrap(store), paths, id), Screen(run), det, ct);
-            notes.AddRange(pics.Notes);
-            if (coversOut != null && pics.Blobs.TryGetValue(EntryPictures.CoverBlob, out var cv)) { Directory.CreateDirectory(coversOut); await File.WriteAllBytesAsync(Path.Combine(coversOut, id + ".jpg"), cv, ct); }
-        }
+        var (cnotes, cover, ops) = await CommitAsync(store, table, paths, id, run, plan, det, dry, null, ct);
+        notes.AddRange(cnotes);
+        if (coversOut != null && cover != null) { Directory.CreateDirectory(coversOut); await File.WriteAllBytesAsync(Path.Combine(coversOut, id + ".jpg"), cover, ct); }
         var blobs = plan.Upload.Blobs.Select(kv => new Blob(kv.Key, kv.Value.Length)).OrderBy(b => b.Name, StringComparer.Ordinal).ToList();
         var why = cur == null ? $"no drama row {pick.DramaKey}" : $"drama {pick.DramaKey} has entryVersion {cur.Num("entryVersion")?.ToString() ?? "-"}, source {(cur.Str("entrySource") is { } s ? "'" + s + "'" : "-")}";
         if (dry)
@@ -105,7 +123,7 @@ public static class DescribeImport
             tw = 2;   // what the write would do: the upload row merge and the drama row merge
             return Done("write", why, blobs, plan.Upload.Row) with { Writes = blobs.Count };
         }
-        var ops = await Entry.WriteV3CountedAsync(store, paths, table, plan, ct); tw = ops.UploadMerge + ops.DramaMerge;
+        tw = ops!.UploadMerge + ops.DramaMerge;
         return Done("write", why, blobs, plan.Upload.Row);
     }
 
