@@ -234,13 +234,17 @@ public sealed class ClipSegmentWriter(IStore store, ClipSegmentLayout layout)
     public ClipSegmentLayout Layout => layout;
     public int MaxTries { get; init; } = 12;
     public readonly ClipWriteStats Stats = new();
-    /// <summary>Owner 2026-12-11: the writer makes the codes cache copies too: at a seal (right away, conditional on the ETag it just committed) and for its open segment at most every <see cref="OpenRefresh"/> after a commit (and <see cref="FlushAsync"/> when the node idles or stops). The reader's own copy stays as the fallback.</summary>
+    /// <summary>
+    /// Owner 2026-12-11: the writer makes the codes cache copies too. A sealed segment gets its final copy right away (as the node moves to the next number). The open segment is copied after EVERY codes commit (owner 8:25 AM PT: <see cref="OpenRefresh"/> default 0), in the background so the
+    /// job does not wait the copy: one copy in flight per segment, and writes that land meanwhile cost exactly one more copy after it (on the then-latest ETag; a 412 just means a newer write came, and that follow-up covers it). <see cref="FlushAsync"/> (node stop) waits, bounded, for them.
+    /// <see cref="OpenRefresh"/> above zero throttles it again (no copy sooner than that after the last; <see cref="FlushAsync"/> catches up). The reader's own copy stays as the fallback.
+    /// </summary>
     public bool CacheCopies { get; init; } = true;
-    public TimeSpan OpenRefresh { get; init; } = TimeSpan.FromMinutes(10);
+    public TimeSpan OpenRefresh { get; init; } = TimeSpan.Zero;
     public Func<DateTime> Clock { get; init; } = () => DateTime.UtcNow;
 
-    /// <summary>What a process knows of its open codes segments' caches (per store, as writers are made per drama): when each was last copied and whether a commit came after.</summary>
-    sealed class OpenCache { public DateTime LastCopy = DateTime.MinValue; public bool Dirty; public readonly object Gate = new(); }
+    /// <summary>What a process knows of its open codes segments' caches (per store, as writers are made per drama): the copy in flight, whether a commit came while it ran or after the last copy.</summary>
+    sealed class OpenCache { public DateTime LastCopy = DateTime.MinValue; public bool Dirty, Running, Pending; public Task Task = Task.CompletedTask; public readonly object Gate = new(); }
     static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IStore, System.Collections.Concurrent.ConcurrentDictionary<string, OpenCache>> openCaches = new();
     System.Collections.Concurrent.ConcurrentDictionary<string, OpenCache> Opens => openCaches.GetOrCreateValue(store);
 
@@ -249,36 +253,66 @@ public sealed class ClipSegmentWriter(IStore store, ClipSegmentLayout layout)
     {
         try
         {
-            var bl = known; if (bl == null) { bl = await store.GetBlockListAsync(blob, ct); Stats.CopyListGets++; }
+            var bl = known; if (bl == null) { bl = await store.GetBlockListAsync(blob, ct); Interlocked.Increment(ref Stats.CopyListGets); }
             if (bl?.ETag == null || bl.Committed.Count == 0) return false;
             var info = SegInfo.From(blob, bl);
             var r = await ClipSegmentIndex.CopyNowAsync(store, info, ClipSegmentIndex.CacheBlob(blob), ClipSegmentIndex.CacheIndexBlob(blob), Clock(), cacheStats, ct);
-            if (r.Outcome != CopyOutcome.Ok) { Stats.CopyFails++; return false; }
-            if (seal) Stats.SealCopies++; else Stats.OpenCopies++; Stats.BytesCopied += info.Length; return true;
+            if (r.Outcome != CopyOutcome.Ok) { Interlocked.Increment(ref Stats.CopyFails); return false; }
+            if (seal) Interlocked.Increment(ref Stats.SealCopies); else Interlocked.Increment(ref Stats.OpenCopies); Interlocked.Add(ref Stats.BytesCopied, info.Length); return true;
         }
-        catch (Exception e) when (e is not OperationCanceledException) { Stats.CopyFails++; Log.Info($"clip segments: cache copy of {blob} failed: {e.Message}; the reader will make it"); return false; }
+        catch (Exception e) when (e is not OperationCanceledException) { Interlocked.Increment(ref Stats.CopyFails); Log.Info($"clip segments: cache copy of {blob} failed: {e.Message}; the reader will make it"); return false; }
     }
     readonly CacheStats cacheStats = new();
 
-    /// <summary>The open codes segment of this node was just committed to: copy its cache if the last copy is older than <see cref="OpenRefresh"/>, else note that it is behind.</summary>
-    async Task AfterOpenCommitAsync(string blob, CancellationToken ct)
+    /// <summary>Starts the segment's copy loop unless one runs (then it is told to go round once more). A copy that did not succeed leaves the segment dirty for the next write or the flush.</summary>
+    void Kick(string blob, OpenCache st)
     {
-        if (!CacheCopies) return;
-        var st = Opens.GetOrAdd(blob, _ => new OpenCache());
-        bool due; lock (st.Gate) { st.Dirty = true; due = Clock() - st.LastCopy >= OpenRefresh; if (due) st.LastCopy = Clock(); }
-        if (!due) return;
-        if (await CopyCacheAsync(blob, null, false, ct)) lock (st.Gate) st.Dirty = false;
+        lock (st.Gate)
+        {
+            if (st.Running) { st.Pending = true; return; }
+            st.Running = true; st.Pending = false; st.LastCopy = Clock();
+            st.Task = Task.Run(async () =>
+            {
+                while (true)
+                {
+                    bool ok = await CopyCacheAsync(blob, null, false, CancellationToken.None);
+                    lock (st.Gate) { if (ok && !st.Pending) st.Dirty = false; if (!st.Pending) { st.Running = false; return; } st.Pending = false; st.LastCopy = Clock(); }
+                }
+            });
+        }
     }
 
-    /// <summary>Best effort when the node idles or stops: the open segments that took commits since their last cache copy get one now.</summary>
-    public async Task FlushAsync(CancellationToken ct)
+    /// <summary>The open codes segment of this node was just committed to: start (or queue) its cache copy; with <see cref="OpenRefresh"/> above zero only when the last one is older than that.</summary>
+    Task AfterOpenCommitAsync(string blob, CancellationToken ct)
+    {
+        if (!CacheCopies) return Task.CompletedTask;
+        var st = Opens.GetOrAdd(blob, _ => new OpenCache());
+        bool throttled; lock (st.Gate) { st.Dirty = true; throttled = OpenRefresh > TimeSpan.Zero && !st.Running && Clock() - st.LastCopy < OpenRefresh; }
+        if (!throttled) Kick(blob, st);
+        return Task.CompletedTask;
+    }
+
+    /// <summary>Waits for the copies in flight and for the ones queued behind them (tests, and a stop).</summary>
+    public async Task DrainAsync()
+    {
+        foreach (var (_, st) in Opens.ToArray()) { Task tk; lock (st.Gate) tk = st.Task; await tk; }
+    }
+
+    /// <summary>Node stop or idle, best effort and bounded (<paramref name="wait"/>, default 60 s): the open segments that took commits since their last cache copy get one (a throttled one too), and the copies in flight are waited for.</summary>
+    public async Task FlushAsync(CancellationToken ct, TimeSpan? wait = null)
     {
         if (!CacheCopies) return;
-        foreach (var (blob, st) in Opens.ToArray())
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct); cts.CancelAfter(wait ?? TimeSpan.FromSeconds(60));
+        var work = Task.Run(async () =>
         {
-            bool go; lock (st.Gate) { go = st.Dirty; if (go) st.LastCopy = Clock(); }
-            if (go && await CopyCacheAsync(blob, null, false, ct)) lock (st.Gate) st.Dirty = false;
-        }
+            foreach (var (blob, st) in Opens.ToArray())
+            {
+                bool go; lock (st.Gate) go = st.Dirty && !st.Running;
+                if (go) Kick(blob, st);
+            }
+            await DrainAsync();
+        });
+        try { await work.WaitAsync(cts.Token); } catch (OperationCanceledException) { }
     }
 
     /// <summary>The block id of a drama's record: its upload id and the record version (seconds since 1970 when written).</summary>
@@ -304,7 +338,7 @@ public sealed class ClipSegmentWriter(IStore store, ClipSegmentLayout layout)
         // a sealed codes segment gets its cache copy now, conditional on the ETag just read (this node is its only writer): a reader never has to copy it
         if (seals && commit && kind == ClipKind.Codes && CacheCopies)
         {
-            if (Opens.TryRemove(sealedBlob, out _)) { /* the open segment's bookkeeping ends with it */ }
+            if (Opens.TryRemove(sealedBlob, out var was)) { Task tk; lock (was.Gate) tk = was.Task; await tk; }   // its copy in flight ends first; the final one follows
             await CopyCacheAsync(sealedBlob, bl, true, ct);
         }
         return n;

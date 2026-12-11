@@ -637,6 +637,7 @@ public class ClipSegmentTests
             var c = (await s.HeadAsync(ClipSegmentIndex.CacheBlob(seg), default))!; var src = (await s.HeadAsync(seg, default))!;
             Assert.Equal(src.ETag, c.Metadata["srcetag"]); Assert.True(c.Metadata.ContainsKey("copiedat")); Assert.NotNull(await s.GetAsync(ClipSegmentIndex.CacheIndexBlob(seg), default));
         }
+        await w.DrainAsync();
         var ix = new ClipSegmentIndex(s, l) { Clock = () => clock[0] }; var got = (await ix.AllAsync(ClipKind.Codes, true, default)).Segs; await ix.CopiesDoneAsync();
         Assert.All(got.Where(x => sealedSegs.Contains(x.Blob)), x => Assert.Equal(ClipSegmentIndex.CacheBlob(x.Blob), x.ReadBlob));   // sealed: the cache is read, no reader copy
         Assert.True(ix.Stats.Copies <= 1);   // at most the open segment's (young: left to the writer, so likely 0)
@@ -647,11 +648,11 @@ public class ClipSegmentTests
     public async Task The_open_segment_s_cache_is_refreshed_by_the_writer_at_most_every_N_minutes_and_once_more_when_it_flushes()
     {
         var clock = new[] { T0 }; var s = new FakeStore(); var l = Small(node: "t4-1"); var w = new ClipSegmentWriter(s, l) { Clock = () => clock[0], OpenRefresh = TimeSpan.FromMinutes(10) };
-        await Put(w, l, Make(Id(1), 20, 1), 1); Assert.Equal(1, w.Stats.OpenCopies);               // the first commit: nothing copied yet, so due
-        for (int i = 2; i <= 6; i++) { clock[0] += TimeSpan.FromSeconds(30); await Put(w, l, Make(Id(i), 20, i), i); }
+        await Put(w, l, Make(Id(1), 20, 1), 1); await w.DrainAsync(); Assert.Equal(1, w.Stats.OpenCopies);               // the first commit: nothing copied yet, so due
+        for (int i = 2; i <= 6; i++) { clock[0] += TimeSpan.FromSeconds(30); await Put(w, l, Make(Id(i), 20, i), i); await w.DrainAsync(); }
         Assert.Equal(1, w.Stats.OpenCopies);                                                        // 5 more dramas inside 10 minutes: no copy
-        clock[0] += TimeSpan.FromMinutes(11); await Put(w, l, Make(Id(7), 20, 7), 7); Assert.Equal(2, w.Stats.OpenCopies);
-        await Put(w, l, Make(Id(8), 20, 8), 8); Assert.Equal(2, w.Stats.OpenCopies);                // throttled again
+        clock[0] += TimeSpan.FromMinutes(11); await Put(w, l, Make(Id(7), 20, 7), 7); await w.DrainAsync(); Assert.Equal(2, w.Stats.OpenCopies);
+        await Put(w, l, Make(Id(8), 20, 8), 8); await w.DrainAsync(); Assert.Equal(2, w.Stats.OpenCopies);                // throttled again
         var open = (await CodesSegs(s, l)).Last(); Assert.NotEqual((await s.HeadAsync(open, default))!.ETag, (await s.HeadAsync(ClipSegmentIndex.CacheBlob(open), default))!.Metadata["srcetag"]);   // behind by one drama
         await w.FlushAsync(default); Assert.Equal(3, w.Stats.OpenCopies);
         Assert.Equal((await s.HeadAsync(open, default))!.ETag, (await s.HeadAsync(ClipSegmentIndex.CacheBlob(open), default))!.Metadata["srcetag"]);
@@ -662,8 +663,8 @@ public class ClipSegmentTests
     [Fact]
     public async Task The_reader_leaves_a_young_stale_cache_to_the_writer_and_copies_it_once_it_is_older_than_N()
     {
-        var clock = new[] { T0 }; var s = new FakeStore(); var l = Small(node: "t4-1"); var w = new ClipSegmentWriter(s, l) { Clock = () => clock[0] };
-        await Put(w, l, Make(Id(1), 20, 1), 1); clock[0] += TimeSpan.FromMinutes(2); await Put(w, l, Make(Id(2), 20, 2), 2);   // the cache is two minutes old and behind
+        var clock = new[] { T0 }; var s = new FakeStore(); var l = Small(node: "t4-1"); var w = new ClipSegmentWriter(s, l) { Clock = () => clock[0], OpenRefresh = TimeSpan.FromMinutes(10) };
+        await Put(w, l, Make(Id(1), 20, 1), 1); await w.DrainAsync(); clock[0] += TimeSpan.FromMinutes(2); await Put(w, l, Make(Id(2), 20, 2), 2); await w.DrainAsync();   // the cache is two minutes old and behind
         var ix = new ClipSegmentIndex(s, l) { Clock = () => clock[0] };
         await ix.AllAsync(ClipKind.Codes, true, default); await ix.CopiesDoneAsync(); Assert.Equal(0, ix.Stats.Copies); Assert.True(ix.Stats.YoungSkips >= 1);
         clock[0] += TimeSpan.FromMinutes(9); await ix.AllAsync(ClipKind.Codes, true, default); await ix.CopiesDoneAsync(); Assert.Equal(1, ix.Stats.Copies);   // 11 minutes old now
@@ -672,9 +673,9 @@ public class ClipSegmentTests
     [Fact]
     public async Task A_stale_cache_is_a_prefix_the_scan_reads_the_cache_for_it_and_the_segment_for_the_tail_with_the_raw_answer()
     {
-        var clock = new[] { T0 }; var s = new FakeStore(); var l = Small(node: "t4-1"); var w = new ClipSegmentWriter(s, l) { Clock = () => clock[0] };
+        var clock = new[] { T0 }; var s = new FakeStore(); var l = Small(node: "t4-1"); var w = new ClipSegmentWriter(s, l) { Clock = () => clock[0], OpenRefresh = TimeSpan.FromMinutes(10) };
         var q = Rand(5); var lut = ClipCodes.Lut(q, Clip.Dim);
-        for (int i = 1; i <= 6; i++) await Put(w, l, Make(Id(i), 25, i), i);                   // the cache is made at the first commit; the rest are behind it
+        for (int i = 1; i <= 6; i++) { await Put(w, l, Make(Id(i), 25, i), i); await w.DrainAsync(); }                   // the cache is made at the first commit; the rest are behind it
         var open = (await CodesSegs(s, l)).Last(); var cache = (await s.HeadAsync(ClipSegmentIndex.CacheBlob(open), default))!; Assert.True(cache.Size < (await s.HeadAsync(open, default))!.Size);
         var ix = new ClipSegmentIndex(s, l) { Clock = () => clock[0] }; var segs = (await ix.AllAsync(ClipKind.Codes, true, default)).Segs; await ix.CopiesDoneAsync();
         var seg = segs.Single(x => x.Blob == open); Assert.Null(seg.ReadBlob); Assert.Equal(ClipSegmentIndex.CacheBlob(open), seg.PrefixBlob); Assert.Equal(cache.Size, seg.PrefixLen); Assert.True(ix.Stats.PrefixHits >= 1);
@@ -687,11 +688,11 @@ public class ClipSegmentTests
     [Fact]
     public async Task A_stale_cache_whose_prefix_changed_by_an_in_place_re_code_is_not_used_and_the_scan_reads_the_raw_segment()
     {
-        var clock = new[] { T0 }; var s = new FakeStore(); var l = Small(node: "t4-1"); var w = new ClipSegmentWriter(s, l) { Clock = () => clock[0] };
+        var clock = new[] { T0 }; var s = new FakeStore(); var l = Small(node: "t4-1"); var w = new ClipSegmentWriter(s, l) { Clock = () => clock[0], OpenRefresh = TimeSpan.FromMinutes(10) };
         var q = Rand(5); var lut = ClipCodes.Lut(q, Clip.Dim); var ds = new List<Drama>();
-        for (int i = 1; i <= 4; i++) { var d = Make(Id(i), 25, i); ds.Add(d); await Put(w, l, d, i); }
+        for (int i = 1; i <= 4; i++) { var d = Make(Id(i), 25, i); ds.Add(d); await Put(w, l, d, i); await w.DrainAsync(); }
         await w.FlushAsync(default);                                                                // the cache covers all four
-        var re = Make(Id(2), 31, 99); re.M = ds[1].M; await Put(w, l, re, 50);                       // drama 2 re-coded in place: a block inside the cache's range changed
+        var re = Make(Id(2), 31, 99); re.M = ds[1].M; await Put(w, l, re, 50); await w.DrainAsync();                       // drama 2 re-coded in place: a block inside the cache's range changed
         var open = (await CodesSegs(s, l)).Last();
         var ix = new ClipSegmentIndex(s, l) { Clock = () => clock[0] }; var segs = (await ix.AllAsync(ClipKind.Codes, true, default)).Segs;
         var seg = segs.Single(x => x.Blob == open); Assert.Null(seg.PrefixBlob); Assert.Null(seg.ReadBlob); Assert.True(ix.Stats.PrefixMisses >= 1);
@@ -699,5 +700,23 @@ public class ClipSegmentTests
         var want = (await new ClipCodesScan(s) { Threads = 2, ChunkBytes = 1 << 14 }.NearestAsync(raw, lut, 30, default)).Found.Top;
         var got = (await new ClipCodesScan(s) { Threads = 2, ChunkBytes = 1 << 14 }.NearestAsync(segs, lut, 30, default)).Found.Top;
         Assert.Equal(want.Select(c => (c.Upload, c.Row, c.Score)), got.Select(c => (c.Upload, c.Row, c.Score)));
+    }
+
+    [Fact]
+    public async Task Every_write_refreshes_the_open_cache_in_the_background_with_one_copy_in_flight_and_one_more_after_it_for_the_writes_that_landed_meanwhile()
+    {
+        var s = new FakeStore(); var l = Small(node: "t4-1"); var w = new ClipSegmentWriter(s, l);   // OpenRefresh 0: every write
+        using var inCopy = new ManualResetEventSlim(false); using var go = new ManualResetEventSlim(false);
+        s.BeforeCopy = _ => { inCopy.Set(); go.Wait(TimeSpan.FromSeconds(20)); };                     // the first copy is held at its source check
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        await Put(w, l, Make(Id(1), 20, 1), 1); Assert.True(inCopy.Wait(TimeSpan.FromSeconds(20)));
+        await Put(w, l, Make(Id(2), 20, 2), 2); await Put(w, l, Make(Id(3), 20, 3), 3); await Put(w, l, Make(Id(4), 20, 4), 4);   // the writes do not wait for the copy
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(15)); Assert.Equal(0, w.Stats.OpenCopies);
+        go.Set(); await w.DrainAsync();
+        Assert.Equal(1, w.Stats.CopyFails);                                                         // the held copy met a moved source (412): the newer writes' copy covers it
+        Assert.Equal(1, w.Stats.OpenCopies); Assert.Equal(2, s.Copies);                              // exactly one more copy for three writes, not three
+        var open = (await CodesSegs(s, l)).Last();
+        Assert.Equal((await s.HeadAsync(open, default))!.ETag, (await s.HeadAsync(ClipSegmentIndex.CacheBlob(open), default))!.Metadata["srcetag"]);
+        await Put(w, l, Make(Id(5), 20, 5), 5); await w.DrainAsync(); Assert.Equal(2, w.Stats.OpenCopies);   // a quiet write: one copy
     }
 }

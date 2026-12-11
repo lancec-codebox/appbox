@@ -76,7 +76,7 @@ public sealed class ClipSegmentIndex(IStore store, ClipSegmentLayout layout)
 {
     public TimeSpan StateTtl { get; init; } = TimeSpan.FromMinutes(1);
     /// <summary>How often a node's open segment's cache may be refreshed (default 10 minutes; a sealed segment is copied once).</summary>
-    public TimeSpan OpenRefresh { get; init; } = TimeSpan.FromMinutes(10);
+    public TimeSpan OpenRefresh { get; init; } = TimeSpan.FromMinutes(3);
     /// <summary>Retry delay after a copy failed (a source that moved mid-copy: 412).</summary>
     public TimeSpan RetryAfterFail { get; init; } = TimeSpan.FromSeconds(30);
     public bool CacheEnabled { get; init; } = true;
