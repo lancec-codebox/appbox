@@ -2,7 +2,7 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <!-- The page has its own version: CI publishes it on the rolling release when this number is new, and the app loads the newest page that is newer than the one inside it.
      Raise ui-version with every change to this file; ui-min-host is the oldest app whose bridge this page needs. -->
-<meta name="ui-version" content="0.1.15"><meta name="ui-min-host" content="0.1.8">
+<meta name="ui-version" content="0.1.16"><meta name="ui-min-host" content="0.1.8">
 <title>IndexNode</title>
 <style>
  :root{--bg:#f4f5f7;--card:#fff;--ink:#16181d;--mute:#5d6470;--line:#dfe2e8;--accent:#1f5fbf;--accent-ink:#fff;--ok:#1a7f43;--bad:#b3261e;--warn:#9a5b00;--chip:#e7eaf0;--log-bg:#11141a;--log-ink:#d5d9e0}
@@ -44,6 +44,7 @@
  .msg:empty{display:none}
  details>summary{padding:8px 12px;color:var(--accent);cursor:pointer}
  /* search */
+ .txrow{display:flex;gap:8px;align-items:center} .txrow input{flex:1;min-width:0}
  .picrow{display:flex;gap:12px;align-items:flex-start} .picrow img{flex:0 0 84px;width:84px;max-height:150px;object-fit:contain;border-radius:6px;background:var(--chip)} .picrow .grow{flex:1;min-width:0;color:var(--mute)}
  label.b{display:inline-flex;align-items:center;font-weight:600;padding:9px 14px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);min-height:40px}
  .res>.head{display:flex;gap:8px;align-items:baseline;padding:9px 12px 2px} .res>.head .t{flex:1;min-width:0;font-weight:600;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden} .res .sub{padding:0 12px 6px;color:var(--mute);font-size:12px;overflow-wrap:anywhere}
@@ -107,6 +108,9 @@
 </div>
 <!-- ============ Search (0.1.6) ============ -->
 <div class="tab" id="t-search">
+ <div class="card"><h2>Describe a scene</h2><div class="pad">
+  <form id="txform" class="txrow" onsubmit="return false"><input type="search" id="txq" maxlength="300" enterkeyhint="search" placeholder="Describe a scene… (a woman in a red dress)" autocomplete="off"><button class="b p" id="txgo">Search</button></form>
+  <div id="txmode"></div><div class="msg" id="txmsg"></div></div></div>
  <div class="card"><h2>Picture</h2><div class="pad">
   <div class="picrow"><img id="pic" alt="" style="display:none"><div class="grow"><div id="picinfo">Choose a screenshot of a drama, or share one to IndexNode from another app.</div>
    <div class="btns" style="margin-top:8px"><label class="b" for="file">Choose a picture</label><input type="file" id="file" accept="image/*" hidden></div></div></div>
@@ -336,6 +340,24 @@ $('findscene').onclick=()=>work('findscene','Searching…',async live=>{
  for(const b of document.querySelectorAll('.abtn'))b.onclick=async()=>{const i=+b.dataset.i;b.disabled=true;$('sca'+i).innerHTML='<div class="empty">Looking at the faces…</div>';try{const a=await svc({op:'actors',image:pic.b64,upload:ups[i].upload});$('sca'+i).innerHTML=faces(a,'f'+i+'_');wire($('sca'+i));}catch(e){$('sca'+i).innerHTML='<div class="empty bad">'+esc(e.message)+'</div>';}b.disabled=false;};
  for(let i=0;i<Math.min(3,ups.length);i++){if(!live())return;await frames(i);}
 });
+// 0.1.16 text scene search (plugin 0.1.9 "clipSearch": POST /v1/clip/search on the service; the token stays in the plugin). Hits carry upload + time, so they show like picture hits, with the same "frames" call.
+// #txmode is left empty: a later search mode (plot) can put a small switch there.
+const txReady=()=>!!S&&srVer(S.hostVersion,'0.1.11')&&srVer(S.pluginVersion,'0.1.9');
+let txBusy=false;
+async function txSearch(){const q=$('txq').value.trim(),m=$('txmsg');if(!q||txBusy)return;
+ if(!txReady()){m.className='msg bad';m.textContent='Text search needs plugin 0.1.9'+(S&&!srVer(S.hostVersion,'0.1.11')?' and app 0.1.11':'')+' or newer: Settings > App > Check for a newer page / plugin.';return;}
+ txBusy=true;const mine=++run;$('txgo').disabled=true;m.className='msg';m.textContent='Searching… (the first search may wake the service, up to a couple of minutes)';$('results').innerHTML='';const t0=Date.now();
+ try{const r=await call('plugin',{op:'clipSearch',q,k:30,perDrama:1});if(mine!==run)return;
+  const ups=[],seen=new Set();for(const h of r.hits||[]){if(seen.has(h.upload))continue;seen.add(h.upload);ups.push(h);if(ups.length===8)break;}
+  m.className='msg';m.textContent=(r.dramas?'Text search covers '+Number(r.dramas).toLocaleString()+' dramas so far':'Text search covers processed dramas only')+' · '+((Date.now()-t0)/1000).toFixed(1)+' s';
+  if(!ups.length){$('results').innerHTML='<div class="card"><div class="empty">No frame matched that description.</div></div>';return;}
+  $('results').innerHTML=ups.map((h,i)=>'<div class="card res"><div class="head"><span class="chip">#'+(i+1)+'</span><span class="t" id="txt'+i+'">'+esc(h.upload)+'</span></div><div class="sub" id="txs'+i+'">at '+clock(h.t)+' · score '+h.score.toFixed(3)+'</div><div class="strip" id="txf'+i+'"></div><div class="links"><a href="'+yt(h.upload,h.t)+'">Open at '+clock(h.t)+'</a>'+cpy(yt(h.upload,h.t))+'<button data-i="'+i+'" class="txfb"'+(i<3?' style="display:none"':'')+'>Show frames</button>'+mai(h.upload)+'</div></div>').join('');
+  const frames=async i=>{const h=ups[i];try{const f=await svc({op:'frames',upload:h.upload,at:h.t,around:2,step:3,width:240});const n=f.info||{};$('txt'+i).textContent=n.title||h.upload;$('txs'+i).textContent=(n.channel?n.channel+' · ':'')+'at '+clock(h.t)+(n.duration?' of '+clock(n.duration):'')+' · score '+h.score.toFixed(3);$('txf'+i).innerHTML=(f.frames||[]).map(x=>fig(x,h.upload,x.hit?'hit':'')).join('');const el=$('txf'+i),hit=el.querySelector('.hit');if(hit)el.scrollLeft=hit.offsetLeft-el.offsetLeft-(el.clientWidth-hit.clientWidth)/2;}catch(e){$('txs'+i).textContent+=' · frames: '+e.message;}};
+  for(const b of document.querySelectorAll('.txfb'))b.onclick=()=>{b.style.display='none';frames(+b.dataset.i);};
+  for(let i=0;i<Math.min(3,ups.length);i++){if(mine!==run)return;await frames(i);}
+ }catch(e){if(mine===run){m.className='msg bad';m.textContent=String(e&&e.message||e).replace(/^[A-Za-z]+Exception: /,'').replace(/unknown plugin operation clipSearch/,'Text search needs plugin 0.1.9 or newer');}}
+ finally{txBusy=false;$('txgo').disabled=false;}}
+$('txform').onsubmit=e=>{e.preventDefault();txSearch();return false;};
 // actors: one block per face of the picture; a tap on an actor shows the dramas they are in, and shots from each
 function faces(a,p){const fs=a.faces||[];if(!fs.length)return '<div class="empty">No face was found in the picture.</div>';
  return fs.map((f,k)=>{const own=(f.inUpload||[]).filter(x=>x.actor&&x.cosine>=0.5).slice(0,1), list=own.map(x=>({actor:x.actor,cosine:x.cosine,here:true})).concat((f.actors||[]).filter(x=>!own.some(o=>o.actor===x.actor)));

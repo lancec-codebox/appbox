@@ -21,6 +21,12 @@ Debug signing: `keytool -genkeypair -keystore debug.keystore -storepass android 
 
 ## Release notes
 
+### Plugin 0.1.9 and page 0.1.16 (no APK; need app 0.1.11 and IndexNode 0.13.186 on the service)
+- Search tab: a "Describe a scene" box above the picture chooser (no new tab). It runs the plugin's new `clipSearch` op, which sends `POST /v1/clip/search {q, k, perDrama, mode: "codes"}` to the setup's check server (else `index/service.json`) with its token and waits out a waking service. The token never reaches the page.
+- Hits (upload + time) show like picture hits: title, time, the frames around the hit (the existing `frames` call) and an Open link. The note under the box shows "Text search covers N dramas so far" when the service reports a count.
+- On an older app or plugin, the box says "Text search needs plugin 0.1.9" (and app 0.1.11).
+- Only dramas the clip backfill has reached are searched, and only their retained frames.
+
 ### Plugin 0.1.7 and page 0.1.11.1 (no APK; need app 0.1.11 and IndexNode 0.13.135 on the service)
 - **Add a source** on the Sources tab (owner 2026-12-02): paste a YouTube channel or playlist address, give a priority, Add. The phone asks Medusa what the address is (a @handle works), the service adds it, and it is listed at once; the card says how many were listed. With an older app the address goes to the service, which takes a /channel/UC... or playlist?list=... address and leaves the first listing to a node.
 - A source's card has its name on a row of its own, with a picture (its newest upload's thumbnail) when the service knows one; the chips are on the row below.
