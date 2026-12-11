@@ -19,7 +19,7 @@ internal sealed class HostLogWriter(IHost host) : TextWriter
 /// </summary>
 public sealed class NodePlugin : IPlugin
 {
-    public const string Version = "0.1.8";
+    public const string Version = "0.1.9";
 
     public Task<string> SmokeAsync(IHost host)
     {
@@ -74,6 +74,7 @@ public sealed class NodePlugin : IPlugin
     public static async Task<string> OpAsync(IHost host, string op, JsonObject a, CancellationToken ct, HttpClient? http = null)
     {
         Log.Out = new HostLogWriter(host);
+        if (op == "clipSearch") { var cr = await ClipSearch.RunAsync(host, a, ct); cr["version"] = Version; return cr.ToJsonString(); }   // 0.1.9: text scene search (see ClipSearch)
         if (op is not ("listSource" or "addSource" or "addVideos")) throw new ArgumentException("unknown plugin operation " + op);
         var url = host.GetSetting("checkUrl"); if (string.IsNullOrWhiteSpace(url)) throw new InvalidOperationException("no check server in this phone's setup");
         var token = host.GetSetting("checkToken"); Redact.Register(token);
