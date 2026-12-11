@@ -1,0 +1,575 @@
+{
+  "mode": "dry run: nothing written",
+  "prefix": "index/clip/",
+  "segments": 16,
+  "dramas": [
+    {
+      "upload": "Pl-5sNL24DQ",
+      "frames": 8588,
+      "model": "facebook/metaclip-2-worldwide-b32",
+      "segment": 5,
+      "segments": 16,
+      "writes": [
+        {
+          "kind": "vectors",
+          "blob": "index/clip/vectors/seg-005.bin",
+          "blockId": "11Pl\u002B5sNL24DQAAAAAAAAAAAAAAAAAAAAA1796959664",
+          "bytes": 8931776,
+          "segmentExists": false,
+          "segmentBlocks": 0,
+          "segmentBytes": 0,
+          "action": "add (appended to the committed list)",
+          "ops": "Put Block, Get Block List, Put Block List (If-Match none: If-None-Match *)"
+        },
+        {
+          "kind": "codes",
+          "blob": "index/clip/codes-sign-v1/seg-005.bin",
+          "blockId": "11Pl\u002B5sNL24DQAAAAAAAAAAAAAAAAAAAAA1796959664",
+          "bytes": 687296,
+          "segmentExists": false,
+          "segmentBlocks": 0,
+          "segmentBytes": 0,
+          "action": "add (appended to the committed list)",
+          "ops": "Put Block, Get Block List, Put Block List (If-Match none: If-None-Match *)"
+        },
+        {
+          "kind": "marker",
+          "blob": "index/videos/Pl-5sNL24DQ/clip.json",
+          "bytes": 708,
+          "ops": "Put Blob"
+        }
+      ],
+      "opsPerDrama": 7,
+      "bytesPerDrama": 9619780,
+      "marker": {
+        "v": 1,
+        "model": "facebook/metaclip-2-worldwide-b32",
+        "scheme": "sign-v1",
+        "dim": 512,
+        "dtype": "float16",
+        "normalised": true,
+        "frames": 8588,
+        "segments": {
+          "codes": "index/clip/codes-sign-v1/seg-005.bin",
+          "vectors": "index/clip/vectors/seg-005.bin"
+        },
+        "blockId": "11Pl\u002B5sNL24DQAAAAAAAAAAAAAAAAAAAAA1796959664",
+        "version": 1796959664,
+        "preprocessing": "shortest side to 224 (bicubic), centre crop 224x224, rgb, (x/255-mean)/std, mean=[0.48145466,0.4578275,0.40821073] std=[0.26862954,0.26130258,0.27577711]",
+        "note": "the drama\u0027s clip vectors and codes are one block each in the named block blobs; this file is the clip step\u0027s done marker"
+      }
+    },
+    {
+      "upload": "8FIX2oCdyEY",
+      "frames": 6524,
+      "model": "facebook/metaclip-2-worldwide-b32",
+      "segment": 3,
+      "segments": 16,
+      "writes": [
+        {
+          "kind": "vectors",
+          "blob": "index/clip/vectors/seg-003.bin",
+          "blockId": "118FIX2oCdyEYAAAAAAAAAAAAAAAAAAAAA1796959664",
+          "bytes": 6785216,
+          "segmentExists": false,
+          "segmentBlocks": 0,
+          "segmentBytes": 0,
+          "action": "add (appended to the committed list)",
+          "ops": "Put Block, Get Block List, Put Block List (If-Match none: If-None-Match *)"
+        },
+        {
+          "kind": "codes",
+          "blob": "index/clip/codes-sign-v1/seg-003.bin",
+          "blockId": "118FIX2oCdyEYAAAAAAAAAAAAAAAAAAAAA1796959664",
+          "bytes": 522176,
+          "segmentExists": false,
+          "segmentBlocks": 0,
+          "segmentBytes": 0,
+          "action": "add (appended to the committed list)",
+          "ops": "Put Block, Get Block List, Put Block List (If-Match none: If-None-Match *)"
+        },
+        {
+          "kind": "marker",
+          "blob": "index/videos/8FIX2oCdyEY/clip.json",
+          "bytes": 703,
+          "ops": "Put Blob"
+        }
+      ],
+      "opsPerDrama": 7,
+      "bytesPerDrama": 7308095,
+      "marker": {
+        "v": 1,
+        "model": "facebook/metaclip-2-worldwide-b32",
+        "scheme": "sign-v1",
+        "dim": 512,
+        "dtype": "float16",
+        "normalised": true,
+        "frames": 6524,
+        "segments": {
+          "codes": "index/clip/codes-sign-v1/seg-003.bin",
+          "vectors": "index/clip/vectors/seg-003.bin"
+        },
+        "blockId": "118FIX2oCdyEYAAAAAAAAAAAAAAAAAAAAA1796959664",
+        "version": 1796959664,
+        "preprocessing": "shortest side to 224 (bicubic), centre crop 224x224, rgb, (x/255-mean)/std, mean=[0.48145466,0.4578275,0.40821073] std=[0.26862954,0.26130258,0.27577711]",
+        "note": "the drama\u0027s clip vectors and codes are one block each in the named block blobs; this file is the clip step\u0027s done marker"
+      }
+    },
+    {
+      "upload": "A7JJrtF9JRw",
+      "frames": 6691,
+      "model": "facebook/metaclip-2-worldwide-b32",
+      "segment": 1,
+      "segments": 16,
+      "writes": [
+        {
+          "kind": "vectors",
+          "blob": "index/clip/vectors/seg-001.bin",
+          "blockId": "11A7JJrtF9JRwAAAAAAAAAAAAAAAAAAAAA1796959664",
+          "bytes": 6958896,
+          "segmentExists": false,
+          "segmentBlocks": 0,
+          "segmentBytes": 0,
+          "action": "add (appended to the committed list)",
+          "ops": "Put Block, Get Block List, Put Block List (If-Match none: If-None-Match *)"
+        },
+        {
+          "kind": "codes",
+          "blob": "index/clip/codes-sign-v1/seg-001.bin",
+          "blockId": "11A7JJrtF9JRwAAAAAAAAAAAAAAAAAAAAA1796959664",
+          "bytes": 535536,
+          "segmentExists": false,
+          "segmentBlocks": 0,
+          "segmentBytes": 0,
+          "action": "add (appended to the committed list)",
+          "ops": "Put Block, Get Block List, Put Block List (If-Match none: If-None-Match *)"
+        },
+        {
+          "kind": "marker",
+          "blob": "index/videos/A7JJrtF9JRw/clip.json",
+          "bytes": 703,
+          "ops": "Put Blob"
+        }
+      ],
+      "opsPerDrama": 7,
+      "bytesPerDrama": 7495135,
+      "marker": {
+        "v": 1,
+        "model": "facebook/metaclip-2-worldwide-b32",
+        "scheme": "sign-v1",
+        "dim": 512,
+        "dtype": "float16",
+        "normalised": true,
+        "frames": 6691,
+        "segments": {
+          "codes": "index/clip/codes-sign-v1/seg-001.bin",
+          "vectors": "index/clip/vectors/seg-001.bin"
+        },
+        "blockId": "11A7JJrtF9JRwAAAAAAAAAAAAAAAAAAAAA1796959664",
+        "version": 1796959664,
+        "preprocessing": "shortest side to 224 (bicubic), centre crop 224x224, rgb, (x/255-mean)/std, mean=[0.48145466,0.4578275,0.40821073] std=[0.26862954,0.26130258,0.27577711]",
+        "note": "the drama\u0027s clip vectors and codes are one block each in the named block blobs; this file is the clip step\u0027s done marker"
+      }
+    },
+    {
+      "upload": "e28hgY07Z_s",
+      "frames": 7478,
+      "model": "facebook/metaclip-2-worldwide-b32",
+      "segment": 7,
+      "segments": 16,
+      "writes": [
+        {
+          "kind": "vectors",
+          "blob": "index/clip/vectors/seg-007.bin",
+          "blockId": "11e28hgY07Z/sAAAAAAAAAAAAAAAAAAAAA1796959664",
+          "bytes": 7777376,
+          "segmentExists": false,
+          "segmentBlocks": 0,
+          "segmentBytes": 0,
+          "action": "add (appended to the committed list)",
+          "ops": "Put Block, Get Block List, Put Block List (If-Match none: If-None-Match *)"
+        },
+        {
+          "kind": "codes",
+          "blob": "index/clip/codes-sign-v1/seg-007.bin",
+          "blockId": "11e28hgY07Z/sAAAAAAAAAAAAAAAAAAAAA1796959664",
+          "bytes": 598496,
+          "segmentExists": false,
+          "segmentBlocks": 0,
+          "segmentBytes": 0,
+          "action": "add (appended to the committed list)",
+          "ops": "Put Block, Get Block List, Put Block List (If-Match none: If-None-Match *)"
+        },
+        {
+          "kind": "marker",
+          "blob": "index/videos/e28hgY07Z_s/clip.json",
+          "bytes": 703,
+          "ops": "Put Blob"
+        }
+      ],
+      "opsPerDrama": 7,
+      "bytesPerDrama": 8376575,
+      "marker": {
+        "v": 1,
+        "model": "facebook/metaclip-2-worldwide-b32",
+        "scheme": "sign-v1",
+        "dim": 512,
+        "dtype": "float16",
+        "normalised": true,
+        "frames": 7478,
+        "segments": {
+          "codes": "index/clip/codes-sign-v1/seg-007.bin",
+          "vectors": "index/clip/vectors/seg-007.bin"
+        },
+        "blockId": "11e28hgY07Z/sAAAAAAAAAAAAAAAAAAAAA1796959664",
+        "version": 1796959664,
+        "preprocessing": "shortest side to 224 (bicubic), centre crop 224x224, rgb, (x/255-mean)/std, mean=[0.48145466,0.4578275,0.40821073] std=[0.26862954,0.26130258,0.27577711]",
+        "note": "the drama\u0027s clip vectors and codes are one block each in the named block blobs; this file is the clip step\u0027s done marker"
+      }
+    },
+    {
+      "upload": "AcdGFfPw5Zk",
+      "frames": 6049,
+      "model": "facebook/metaclip-2-worldwide-b32",
+      "segment": 4,
+      "segments": 16,
+      "writes": [
+        {
+          "kind": "vectors",
+          "blob": "index/clip/vectors/seg-004.bin",
+          "blockId": "11AcdGFfPw5ZkAAAAAAAAAAAAAAAAAAAAA1796959664",
+          "bytes": 6291216,
+          "segmentExists": false,
+          "segmentBlocks": 0,
+          "segmentBytes": 0,
+          "action": "add (appended to the committed list)",
+          "ops": "Put Block, Get Block List, Put Block List (If-Match none: If-None-Match *)"
+        },
+        {
+          "kind": "codes",
+          "blob": "index/clip/codes-sign-v1/seg-004.bin",
+          "blockId": "11AcdGFfPw5ZkAAAAAAAAAAAAAAAAAAAAA1796959664",
+          "bytes": 484176,
+          "segmentExists": false,
+          "segmentBlocks": 0,
+          "segmentBytes": 0,
+          "action": "add (appended to the committed list)",
+          "ops": "Put Block, Get Block List, Put Block List (If-Match none: If-None-Match *)"
+        },
+        {
+          "kind": "marker",
+          "blob": "index/videos/AcdGFfPw5Zk/clip.json",
+          "bytes": 703,
+          "ops": "Put Blob"
+        }
+      ],
+      "opsPerDrama": 7,
+      "bytesPerDrama": 6776095,
+      "marker": {
+        "v": 1,
+        "model": "facebook/metaclip-2-worldwide-b32",
+        "scheme": "sign-v1",
+        "dim": 512,
+        "dtype": "float16",
+        "normalised": true,
+        "frames": 6049,
+        "segments": {
+          "codes": "index/clip/codes-sign-v1/seg-004.bin",
+          "vectors": "index/clip/vectors/seg-004.bin"
+        },
+        "blockId": "11AcdGFfPw5ZkAAAAAAAAAAAAAAAAAAAAA1796959664",
+        "version": 1796959664,
+        "preprocessing": "shortest side to 224 (bicubic), centre crop 224x224, rgb, (x/255-mean)/std, mean=[0.48145466,0.4578275,0.40821073] std=[0.26862954,0.26130258,0.27577711]",
+        "note": "the drama\u0027s clip vectors and codes are one block each in the named block blobs; this file is the clip step\u0027s done marker"
+      }
+    },
+    {
+      "upload": "6Waakr8_J5c",
+      "frames": 5897,
+      "model": "facebook/metaclip-2-worldwide-b32",
+      "segment": 5,
+      "segments": 16,
+      "writes": [
+        {
+          "kind": "vectors",
+          "blob": "index/clip/vectors/seg-005.bin",
+          "blockId": "116Waakr8/J5cAAAAAAAAAAAAAAAAAAAAA1796959664",
+          "bytes": 6133136,
+          "segmentExists": false,
+          "segmentBlocks": 0,
+          "segmentBytes": 0,
+          "action": "add (appended to the committed list)",
+          "ops": "Put Block, Get Block List, Put Block List (If-Match none: If-None-Match *)"
+        },
+        {
+          "kind": "codes",
+          "blob": "index/clip/codes-sign-v1/seg-005.bin",
+          "blockId": "116Waakr8/J5cAAAAAAAAAAAAAAAAAAAAA1796959664",
+          "bytes": 472016,
+          "segmentExists": false,
+          "segmentBlocks": 0,
+          "segmentBytes": 0,
+          "action": "add (appended to the committed list)",
+          "ops": "Put Block, Get Block List, Put Block List (If-Match none: If-None-Match *)"
+        },
+        {
+          "kind": "marker",
+          "blob": "index/videos/6Waakr8_J5c/clip.json",
+          "bytes": 703,
+          "ops": "Put Blob"
+        }
+      ],
+      "opsPerDrama": 7,
+      "bytesPerDrama": 6605855,
+      "marker": {
+        "v": 1,
+        "model": "facebook/metaclip-2-worldwide-b32",
+        "scheme": "sign-v1",
+        "dim": 512,
+        "dtype": "float16",
+        "normalised": true,
+        "frames": 5897,
+        "segments": {
+          "codes": "index/clip/codes-sign-v1/seg-005.bin",
+          "vectors": "index/clip/vectors/seg-005.bin"
+        },
+        "blockId": "116Waakr8/J5cAAAAAAAAAAAAAAAAAAAAA1796959664",
+        "version": 1796959664,
+        "preprocessing": "shortest side to 224 (bicubic), centre crop 224x224, rgb, (x/255-mean)/std, mean=[0.48145466,0.4578275,0.40821073] std=[0.26862954,0.26130258,0.27577711]",
+        "note": "the drama\u0027s clip vectors and codes are one block each in the named block blobs; this file is the clip step\u0027s done marker"
+      }
+    },
+    {
+      "upload": "m9_I89CAPPs",
+      "frames": 4014,
+      "model": "facebook/metaclip-2-worldwide-b32",
+      "segment": 11,
+      "segments": 16,
+      "writes": [
+        {
+          "kind": "vectors",
+          "blob": "index/clip/vectors/seg-011.bin",
+          "blockId": "11m9/I89CAPPsAAAAAAAAAAAAAAAAAAAAA1796959664",
+          "bytes": 4174816,
+          "segmentExists": false,
+          "segmentBlocks": 0,
+          "segmentBytes": 0,
+          "action": "add (appended to the committed list)",
+          "ops": "Put Block, Get Block List, Put Block List (If-Match none: If-None-Match *)"
+        },
+        {
+          "kind": "codes",
+          "blob": "index/clip/codes-sign-v1/seg-011.bin",
+          "blockId": "11m9/I89CAPPsAAAAAAAAAAAAAAAAAAAAA1796959664",
+          "bytes": 321376,
+          "segmentExists": false,
+          "segmentBlocks": 0,
+          "segmentBytes": 0,
+          "action": "add (appended to the committed list)",
+          "ops": "Put Block, Get Block List, Put Block List (If-Match none: If-None-Match *)"
+        },
+        {
+          "kind": "marker",
+          "blob": "index/videos/m9_I89CAPPs/clip.json",
+          "bytes": 703,
+          "ops": "Put Blob"
+        }
+      ],
+      "opsPerDrama": 7,
+      "bytesPerDrama": 4496895,
+      "marker": {
+        "v": 1,
+        "model": "facebook/metaclip-2-worldwide-b32",
+        "scheme": "sign-v1",
+        "dim": 512,
+        "dtype": "float16",
+        "normalised": true,
+        "frames": 4014,
+        "segments": {
+          "codes": "index/clip/codes-sign-v1/seg-011.bin",
+          "vectors": "index/clip/vectors/seg-011.bin"
+        },
+        "blockId": "11m9/I89CAPPsAAAAAAAAAAAAAAAAAAAAA1796959664",
+        "version": 1796959664,
+        "preprocessing": "shortest side to 224 (bicubic), centre crop 224x224, rgb, (x/255-mean)/std, mean=[0.48145466,0.4578275,0.40821073] std=[0.26862954,0.26130258,0.27577711]",
+        "note": "the drama\u0027s clip vectors and codes are one block each in the named block blobs; this file is the clip step\u0027s done marker"
+      }
+    },
+    {
+      "upload": "QudN3r6_o9M",
+      "frames": 5144,
+      "model": "facebook/metaclip-2-worldwide-b32",
+      "segment": 5,
+      "segments": 16,
+      "writes": [
+        {
+          "kind": "vectors",
+          "blob": "index/clip/vectors/seg-005.bin",
+          "blockId": "11QudN3r6/o9MAAAAAAAAAAAAAAAAAAAAA1796959664",
+          "bytes": 5350016,
+          "segmentExists": false,
+          "segmentBlocks": 0,
+          "segmentBytes": 0,
+          "action": "add (appended to the committed list)",
+          "ops": "Put Block, Get Block List, Put Block List (If-Match none: If-None-Match *)"
+        },
+        {
+          "kind": "codes",
+          "blob": "index/clip/codes-sign-v1/seg-005.bin",
+          "blockId": "11QudN3r6/o9MAAAAAAAAAAAAAAAAAAAAA1796959664",
+          "bytes": 411776,
+          "segmentExists": false,
+          "segmentBlocks": 0,
+          "segmentBytes": 0,
+          "action": "add (appended to the committed list)",
+          "ops": "Put Block, Get Block List, Put Block List (If-Match none: If-None-Match *)"
+        },
+        {
+          "kind": "marker",
+          "blob": "index/videos/QudN3r6_o9M/clip.json",
+          "bytes": 703,
+          "ops": "Put Blob"
+        }
+      ],
+      "opsPerDrama": 7,
+      "bytesPerDrama": 5762495,
+      "marker": {
+        "v": 1,
+        "model": "facebook/metaclip-2-worldwide-b32",
+        "scheme": "sign-v1",
+        "dim": 512,
+        "dtype": "float16",
+        "normalised": true,
+        "frames": 5144,
+        "segments": {
+          "codes": "index/clip/codes-sign-v1/seg-005.bin",
+          "vectors": "index/clip/vectors/seg-005.bin"
+        },
+        "blockId": "11QudN3r6/o9MAAAAAAAAAAAAAAAAAAAAA1796959664",
+        "version": 1796959664,
+        "preprocessing": "shortest side to 224 (bicubic), centre crop 224x224, rgb, (x/255-mean)/std, mean=[0.48145466,0.4578275,0.40821073] std=[0.26862954,0.26130258,0.27577711]",
+        "note": "the drama\u0027s clip vectors and codes are one block each in the named block blobs; this file is the clip step\u0027s done marker"
+      }
+    },
+    {
+      "upload": "Anap14aoMLU",
+      "frames": 6483,
+      "model": "facebook/metaclip-2-worldwide-b32",
+      "segment": 10,
+      "segments": 16,
+      "writes": [
+        {
+          "kind": "vectors",
+          "blob": "index/clip/vectors/seg-010.bin",
+          "blockId": "11Anap14aoMLUAAAAAAAAAAAAAAAAAAAAA1796959664",
+          "bytes": 6742576,
+          "segmentExists": false,
+          "segmentBlocks": 0,
+          "segmentBytes": 0,
+          "action": "add (appended to the committed list)",
+          "ops": "Put Block, Get Block List, Put Block List (If-Match none: If-None-Match *)"
+        },
+        {
+          "kind": "codes",
+          "blob": "index/clip/codes-sign-v1/seg-010.bin",
+          "blockId": "11Anap14aoMLUAAAAAAAAAAAAAAAAAAAAA1796959664",
+          "bytes": 518896,
+          "segmentExists": false,
+          "segmentBlocks": 0,
+          "segmentBytes": 0,
+          "action": "add (appended to the committed list)",
+          "ops": "Put Block, Get Block List, Put Block List (If-Match none: If-None-Match *)"
+        },
+        {
+          "kind": "marker",
+          "blob": "index/videos/Anap14aoMLU/clip.json",
+          "bytes": 703,
+          "ops": "Put Blob"
+        }
+      ],
+      "opsPerDrama": 7,
+      "bytesPerDrama": 7262175,
+      "marker": {
+        "v": 1,
+        "model": "facebook/metaclip-2-worldwide-b32",
+        "scheme": "sign-v1",
+        "dim": 512,
+        "dtype": "float16",
+        "normalised": true,
+        "frames": 6483,
+        "segments": {
+          "codes": "index/clip/codes-sign-v1/seg-010.bin",
+          "vectors": "index/clip/vectors/seg-010.bin"
+        },
+        "blockId": "11Anap14aoMLUAAAAAAAAAAAAAAAAAAAAA1796959664",
+        "version": 1796959664,
+        "preprocessing": "shortest side to 224 (bicubic), centre crop 224x224, rgb, (x/255-mean)/std, mean=[0.48145466,0.4578275,0.40821073] std=[0.26862954,0.26130258,0.27577711]",
+        "note": "the drama\u0027s clip vectors and codes are one block each in the named block blobs; this file is the clip step\u0027s done marker"
+      }
+    },
+    {
+      "upload": "ljoueqdxzic",
+      "frames": 6151,
+      "model": "facebook/metaclip-2-worldwide-b32",
+      "segment": 5,
+      "segments": 16,
+      "writes": [
+        {
+          "kind": "vectors",
+          "blob": "index/clip/vectors/seg-005.bin",
+          "blockId": "11ljoueqdxzicAAAAAAAAAAAAAAAAAAAAA1796959664",
+          "bytes": 6397296,
+          "segmentExists": false,
+          "segmentBlocks": 0,
+          "segmentBytes": 0,
+          "action": "add (appended to the committed list)",
+          "ops": "Put Block, Get Block List, Put Block List (If-Match none: If-None-Match *)"
+        },
+        {
+          "kind": "codes",
+          "blob": "index/clip/codes-sign-v1/seg-005.bin",
+          "blockId": "11ljoueqdxzicAAAAAAAAAAAAAAAAAAAAA1796959664",
+          "bytes": 492336,
+          "segmentExists": false,
+          "segmentBlocks": 0,
+          "segmentBytes": 0,
+          "action": "add (appended to the committed list)",
+          "ops": "Put Block, Get Block List, Put Block List (If-Match none: If-None-Match *)"
+        },
+        {
+          "kind": "marker",
+          "blob": "index/videos/ljoueqdxzic/clip.json",
+          "bytes": 703,
+          "ops": "Put Blob"
+        }
+      ],
+      "opsPerDrama": 7,
+      "bytesPerDrama": 6890335,
+      "marker": {
+        "v": 1,
+        "model": "facebook/metaclip-2-worldwide-b32",
+        "scheme": "sign-v1",
+        "dim": 512,
+        "dtype": "float16",
+        "normalised": true,
+        "frames": 6151,
+        "segments": {
+          "codes": "index/clip/codes-sign-v1/seg-005.bin",
+          "vectors": "index/clip/vectors/seg-005.bin"
+        },
+        "blockId": "11ljoueqdxzicAAAAAAAAAAAAAAAAAAAAA1796959664",
+        "version": 1796959664,
+        "preprocessing": "shortest side to 224 (bicubic), centre crop 224x224, rgb, (x/255-mean)/std, mean=[0.48145466,0.4578275,0.40821073] std=[0.26862954,0.26130258,0.27577711]",
+        "note": "the drama\u0027s clip vectors and codes are one block each in the named block blobs; this file is the clip step\u0027s done marker"
+      }
+    }
+  ],
+  "writerStats": null
+}
+
+storage ops: 40 total, 20 failed (404/409/412), 0 not modified (304, a success); 40 in the last minute
+   count  failed     304  op         site
+      20       0       0  get        <>c__DisplayClass4_0.<DryRunAsync (ClipSegments.cs:278)  e.g. index/clip/vectors/seg-005.bin
+      20      20       0  get!404    <>c__DisplayClass4_0.<DryRunAsync (ClipSegments.cs:278)  e.g. index/clip/vectors/seg-005.bin
+      10       0       0  get        ClipCommand.LoadTestVectorsAsync (ClipCommand.cs:71)  e.g. index-test/clip-metaclip2/vec/Pl-5sNL24DQ.f16
+      10       0       0  get        ClipCommand.LoadTestVectorsAsync (ClipCommand.cs:72)  e.g. index-test/clip-metaclip2/vec/Pl-5sNL24DQ.json

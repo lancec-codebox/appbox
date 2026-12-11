@@ -1,0 +1,96 @@
+{
+  "mode": "written",
+  "prefix": "index-test/clip-segments/",
+  "segments": 16,
+  "dramas": [
+    {
+      "upload": "Pl-5sNL24DQ",
+      "frames": 8588,
+      "segment": 5,
+      "vectorsBytes": 8931776,
+      "codesBytes": 687296,
+      "blockId": "11Pl\u002B5sNL24DQAAAAAAAAAAAAAAAAAAAAA1796959674"
+    },
+    {
+      "upload": "8FIX2oCdyEY",
+      "frames": 6524,
+      "segment": 3,
+      "vectorsBytes": 6785216,
+      "codesBytes": 522176,
+      "blockId": "118FIX2oCdyEYAAAAAAAAAAAAAAAAAAAAA1796959674"
+    },
+    {
+      "upload": "A7JJrtF9JRw",
+      "frames": 6691,
+      "segment": 1,
+      "vectorsBytes": 6958896,
+      "codesBytes": 535536,
+      "blockId": "11A7JJrtF9JRwAAAAAAAAAAAAAAAAAAAAA1796959674"
+    },
+    {
+      "upload": "e28hgY07Z_s",
+      "frames": 7478,
+      "segment": 7,
+      "vectorsBytes": 7777376,
+      "codesBytes": 598496,
+      "blockId": "11e28hgY07Z/sAAAAAAAAAAAAAAAAAAAAA1796959674"
+    },
+    {
+      "upload": "AcdGFfPw5Zk",
+      "frames": 6049,
+      "segment": 4,
+      "vectorsBytes": 6291216,
+      "codesBytes": 484176,
+      "blockId": "11AcdGFfPw5ZkAAAAAAAAAAAAAAAAAAAAA1796959674"
+    },
+    {
+      "upload": "6Waakr8_J5c",
+      "frames": 5897,
+      "segment": 5,
+      "vectorsBytes": 6133136,
+      "codesBytes": 472016,
+      "blockId": "116Waakr8/J5cAAAAAAAAAAAAAAAAAAAAA1796959674"
+    },
+    {
+      "upload": "m9_I89CAPPs",
+      "frames": 4014,
+      "segment": 11,
+      "vectorsBytes": 4174816,
+      "codesBytes": 321376,
+      "blockId": "11m9/I89CAPPsAAAAAAAAAAAAAAAAAAAAA1796959674"
+    },
+    {
+      "upload": "QudN3r6_o9M",
+      "frames": 5144,
+      "segment": 5,
+      "vectorsBytes": 5350016,
+      "codesBytes": 411776,
+      "blockId": "11QudN3r6/o9MAAAAAAAAAAAAAAAAAAAAA1796959674"
+    },
+    {
+      "upload": "Anap14aoMLU",
+      "frames": 6483,
+      "segment": 10,
+      "vectorsBytes": 6742576,
+      "codesBytes": 518896,
+      "blockId": "11Anap14aoMLUAAAAAAAAAAAAAAAAAAAAA1796959674"
+    },
+    {
+      "upload": "ljoueqdxzic",
+      "frames": 6151,
+      "segment": 5,
+      "vectorsBytes": 6397296,
+      "codesBytes": 492336,
+      "blockId": "11ljoueqdxzicAAAAAAAAAAAAAAAAAAAAA1796959674"
+    }
+  ],
+  "writerStats": "20 Put Block, 20 Get Block List, 20 Put Block List (0 conflicts, 0 re-puts, 0 unchanged), 67.32 MB"
+}
+
+storage ops: 80 total, 0 failed (404/409/412), 0 not modified (304, a success); 80 in the last minute
+   count  failed     304  op         site
+      20       0       0  put        ClipSegmentWriter.UpsertAsync (ClipSegments.cs:215)  e.g. index-test/clip-segments/vectors/seg-005.bin
+      20       0       0  get        ClipSegmentWriter.UpsertAsync (ClipSegments.cs:216)  e.g. index-test/clip-segments/vectors/seg-005.bin
+      20       0       0  put        ClipSegmentWriter.UpsertAsync (ClipSegments.cs:229)  e.g. index-test/clip-segments/vectors/seg-005.bin
+      10       0       0  get        ClipCommand.LoadTestVectorsAsync (ClipCommand.cs:71)  e.g. index-test/clip-metaclip2/vec/Pl-5sNL24DQ.f16
+      10       0       0  get        ClipCommand.LoadTestVectorsAsync (ClipCommand.cs:72)  e.g. index-test/clip-metaclip2/vec/Pl-5sNL24DQ.json

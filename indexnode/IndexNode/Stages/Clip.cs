@@ -147,7 +147,8 @@ public static class Clip
     /// <summary>One-off text embedding for the CLI (the table sits beside the body model).</summary>
     public static float[] EmbedText(string textModel, SentencePieceTokenizer tok, string text, int threads = 0)
     {
-        using var so = OrtOptions.Make(Math.Max(1, threads));
+        // plain options, not OrtOptions.Make: its session.x64quantprecision=1 (for SSCD's u8s8 kernels) corrupts this body's fused int8 weights (cosine -0.1 instead of 0.9995, measured)
+        using var so = new SessionOptions { IntraOpNumThreads = Math.Max(1, threads), GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL };
         using var s = new InferenceSession(textModel, so);
         using var table = new TokenTable(TablePathNextTo(textModel));
         return EmbedText(s, table, tok, text);
