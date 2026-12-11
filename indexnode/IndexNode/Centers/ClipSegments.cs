@@ -526,13 +526,21 @@ public static class ClipSync
         return [.. rows];
     }
 
+    /// <summary>The drama's grouping record: the media table row's s_grouping (one point read, $select s_grouping + inBlob), video.json only with no table, no row, or grouping listed in inBlob.</summary>
+    public static async Task<JsonObject?> ReadGroupingAsync(IStore store, Paths paths, string id, CancellationToken ct)
+    {
+        if (MediaTables.ForRead(store) is { } table && await table.GetAsync(MediaTables.Upload, id, [MediaRecords.Prop("grouping"), MediaRecords.InBlob], ct) is { } row && !(row.Str(MediaRecords.InBlob) ?? "").Split(',').Contains("grouping"))
+            return row.Props[MediaRecords.Prop("grouping")] is JsonValue v && v.TryGetValue<string>(out var s) && s.Length > 0 ? JsonNode.Parse(s) as JsonObject : null;
+        return (await VideoJson.ReadAsync(store, paths, id, ct))?.Root["grouping"] as JsonObject;
+    }
+
     /// <summary>
     /// Writes the drama's record if both halves are there. <paramref name="keepRows"/> (the group step knows them) else the grouping record's retained file decides: its frames when it has one, all rows otherwise.
     /// <paramref name="frameTimes"/> (the group step's own frames) must equal the clip output's times row for row: the 1:1 rule.
     /// </summary>
     public static async Task<Outcome> SyncAsync(IStore store, Paths paths, string id, CancellationToken ct, ClipSegmentLayout? layout = null, IReadOnlyList<int>? keepRows = null, IReadOnlyList<float>? frameTimes = null, string? node = null, (byte[] F16, ClipFrame[] Table)? known = null)
     {   // known: the clip output the caller has just written (the clip step): not read back from the store (3 GETs)
-        var rec = (await VideoJson.ReadAsync(store, paths, id, ct))?.Root["grouping"] as JsonObject; if (rec == null) return new("waiting for the group step", 0, 0, null, null);
+        var rec = await ReadGroupingAsync(store, paths, id, ct); if (rec == null) return new("waiting for the group step", 0, 0, null, null);
         if ((known ?? await ClipOutput.ReadAsync(store, paths, id, ct)) is not { } o) return new("waiting for the clip step", 0, 0, null, null);
         var (f16, table) = o; int total = (int?)rec["frames"] ?? 0;
         if (total > 0 && total != table.Length) throw new InvalidDataException($"{id}: the clip output has {table.Length} frames, the frames file {total}");

@@ -73,4 +73,28 @@ public class ClipOpsTests(ITestOutputHelper output)
         }
         finally { try { Directory.Delete(dir, true); } catch { } }
     }
+
+    [Theory]
+    [InlineData("row", 0)]        // the table row's s_grouping answers: no video.json read
+    [InlineData("inblob", 1)]     // grouping kept in the blob: video.json is read
+    [InlineData("norow", 1)]      // no row yet: video.json is read
+    public async Task ClipSync_reads_grouping_from_the_table_row_not_video_json(string mode, int blobGets)
+    {
+        string id = "g" + mode; var (fs, dir) = await Upload(id);
+        try
+        {
+            var frames = Enumerable.Range(0, 16).Select(i => new ClipFrame(i, 0, (uint)i, 10, (uint)i)).ToList(); var f16 = new byte[16 * Clip.Dim * 2];
+            var store = new OpCountingStore(fs, false); var t = new FakeMediaTable(); MediaTables.Attach(store, t); MediaTables.SetReads(store, true);
+            var grouping = (await VideoJson.ReadBlobAsync(fs, P, id, default, true))!.Root["grouping"]!.DeepClone();
+            if (mode != "norow") await t.MergeAsync(MediaTables.Upload, id, new System.Text.Json.Nodes.JsonObject { [MediaRecords.Prop("grouping")] = grouping.ToJsonString(), [MediaRecords.InBlob] = mode == "inblob" ? "grouping" : null }, default);
+            VideoJson.ClearCache(store);
+            await ClipOutput.WriteAsync(store, P, id, frames, f16, default);
+            int before = t.Gets; var rec = await ClipSync.ReadGroupingAsync(store, P, id, default);
+            Assert.NotNull(rec); Assert.Equal(mode == "row" ? 1 : 2, t.Gets - before);   // the select point read, plus VideoJson's own row read on the fallbacks
+            var o = await ClipSync.SyncAsync(store, P, id, default, known: (f16, ClipOutput.Numbered(frames)));
+            output.WriteLine(mode + ": " + o.State + "; table gets " + t.Gets + "; ops " + string.Join(", ", store.Ops.Select(kv => kv.Key + " " + kv.Value)));
+            Assert.Equal("written", o.State);
+        }
+        finally { try { Directory.Delete(dir, true); } catch { } }
+    }
 }
