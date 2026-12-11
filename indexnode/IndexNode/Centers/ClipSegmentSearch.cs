@@ -267,6 +267,9 @@ public sealed class ClipSegmentSearch(IStore store, ClipSegmentLayout layout, Fu
     public int ReadParallel { get; init; } = 8;
     /// <summary>Rows further apart than this (in frames) are read with separate ranges; each range is one operation.</summary>
     public int GapRows { get; init; } = 256;
+    /// <summary>The most one rerank read takes when ranges are merged to fit the step's operations.</summary>
+    public int StepMargin { get; init; } = 8;
+    public long MaxRangeBytes { get; init; } = 16L << 20;
     public ClipSegmentIndex Index { get; init; } = new(store, layout);
     public ClipCodesScan Scan { get; init; } = new(store);
     long searches, stale;
@@ -291,7 +294,8 @@ public sealed class ClipSegmentSearch(IStore store, ClipSegmentLayout layout, Fu
     async Task<JsonObject> OnceAsync(string q, int k, int perDrama, int rr, float[] v, double textMs, Stopwatch sw, bool refresh, CancellationToken ct)
     {
         double t0 = sw.Elapsed.TotalMilliseconds;
-        var (codes, fetched) = await Index.AllAsync(ClipKind.Codes, refresh, ct); int listOps = fetched;
+        // the block lists (a cache fill, one Get Block List a segment when older than the TTL) are read outside the step, like the codes scan's reads: their number grows with the segments, not with the query
+          SegInfo[] codes; int fetched; using (StoreMeter.Current.OutsideStep()) (codes, fetched) = await Index.AllAsync(ClipKind.Codes, refresh, ct); int listOps = fetched;
         double listMs = sw.Elapsed.TotalMilliseconds - t0; double t1 = sw.Elapsed.TotalMilliseconds;
         var (found, info) = await Scan.NearestAsync(codes, ClipCodes.Lut(v, Clip.Dim), rr, ct);
         double scanMs = sw.Elapsed.TotalMilliseconds - t1; double t2 = sw.Elapsed.TotalMilliseconds;
@@ -300,50 +304,69 @@ public sealed class ClipSegmentSearch(IStore store, ClipSegmentLayout layout, Fu
         // the vectors segments that hold candidates: their block lists (cached), then one read per run of rows of a drama's block
         var segsNeeded = cands.Select(c => c.VectorsSeg).Distinct().ToList();
         var vecInfos = new Dictionary<int, SegInfo>();
-        foreach (var r in await Task.WhenAll(segsNeeded.Select(async s => (s, (await Index.GetAsync(ClipKind.Vectors, s, refresh, ct))))))
-        { vecInfos[r.s] = r.Item2.Info; if (r.Item2.Fetched) listOps++; }
-        int left = OpBudget - listOps - info.Reads - 1;
-        var plans = new List<(string Upload, SegInfo Seg, SegBlock Block, List<ClipCand> Cands, List<(int From, int To)> Ranges)>();
-        foreach (var g in cands.GroupBy(c => (c.Upload, c.VectorsSeg)).OrderByDescending(g => g.Max(c => c.Score)))
-        {
-            var seg = vecInfos[g.Key.VectorsSeg]; var blk = seg.Find(g.Key.Upload);
-            if (blk == null) continue;   // its vectors are not there (yet): no rerank for it
-            var rows = g.OrderBy(c => c.Row).ToList(); var ranges = new List<(int From, int To)>();
-            foreach (var c in rows) { if (ranges.Count > 0 && c.Row - ranges[^1].To <= GapRows) ranges[^1] = (ranges[^1].From, c.Row); else ranges.Add((c.Row, c.Row)); }
-            plans.Add((g.Key.Upload, seg, blk, rows, ranges));
-        }
-        var chosen = new List<(string Upload, SegInfo Seg, SegBlock Block, List<ClipCand> Cands, List<(int From, int To)> Ranges)>(); int used = 0, dropped = 0;
-        foreach (var p in plans) { if (used + p.Ranges.Count <= Math.Max(0, left)) { chosen.Add(p); used += p.Ranges.Count; } else dropped++; }
-
-        var exact = new ConcurrentBag<(ClipCand C, float Score)>(); long rerankBytes = 0; int reads = 0;
-        using var gate = new SemaphoreSlim(Math.Max(1, ReadParallel));
-        var jobs = new List<Task>();
+        using (StoreMeter.Current.OutsideStep())
+            foreach (var r in await Task.WhenAll(segsNeeded.Select(async s => (s, (await Index.GetAsync(ClipKind.Vectors, s, refresh, ct))))))
+            { vecInfos[r.s] = r.Item2.Info; if (r.Item2.Fetched) listOps++; }
+        int left = OpBudget - StepMargin;   // in the step: the rerank's reads (+ the segments.json state read and a few spare); lists and the scan are outside it
         int rowBytes = Clip.Dim * 2;
-        foreach (var p in chosen)
-            foreach (var (from, to) in p.Ranges)
+        // Every candidate is a row at an absolute byte offset of a vectors segment. Rows of one segment are merged into ranges (gap allowance GapRows rows); when there are still more ranges than the step has operations
+        // left, the cheapest gaps (fewest bytes) are merged too, up to MaxRangeBytes a read. So the reads are bounded by the segments the candidates touch, not by how many dramas the top K spans.
+        var items = new List<(ClipCand C, SegInfo Seg, long Off)>(); var noBlock = new HashSet<string>();
+        foreach (var c in cands)
+        {
+            var seg = vecInfos[c.VectorsSeg]; var blk = seg.Find(c.Upload);
+            if (blk == null) { noBlock.Add(c.Upload); continue; }   // its vectors are not there (yet): no rerank for it
+            items.Add((c, seg, blk.Off + ClipRecord.HeaderBytes + (long)c.Row * rowBytes));
+        }
+        int dropped = noBlock.Count;
+        var ranges = new List<(SegInfo Seg, long From, long To)>();
+        foreach (var g in items.GroupBy(i => i.Seg.Blob))
+        {
+            var seg = g.First().Seg; int cur = -1;
+            foreach (var it in g.OrderBy(i => i.Off))
             {
-                var pp = p; var (f, t) = (from, to);
-                jobs.Add(Task.Run(async () =>
-                {
-                    await gate.WaitAsync(ct);
-                    try
-                    {
-                        int len = (t - f + 1) * rowBytes; long off = pp.Block.Off + ClipRecord.HeaderBytes + (long)f * rowBytes;
-                        var rd = await store.GetRangeAsync(pp.Seg.Blob, off, len, pp.Seg.ETag, ct);
-                        Interlocked.Increment(ref reads);
-                        if (rd.Mismatch || rd.Data == null || rd.Data.Length != len) throw new ScanStaleException($"{pp.Seg.Blob} changed or is short at {off}");
-                        Interlocked.Add(ref rerankBytes, len);
-                        foreach (var c in pp.Cands.Where(c => c.Row >= f && c.Row <= t))
-                        {
-                            var row = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, Half>(rd.Data.AsSpan((c.Row - f) * rowBytes, rowBytes)); float acc = 0;
-                            for (int d = 0; d < Clip.Dim; d++) acc += (float)row[d] * v[d];
-                            exact.Add((c, acc));
-                        }
-                    }
-                    finally { gate.Release(); }
-                }, ct));
+                if (cur >= 0 && it.Off - ranges[cur].To <= (long)GapRows * rowBytes) ranges[cur] = (seg, ranges[cur].From, Math.Max(ranges[cur].To, it.Off + rowBytes));
+                else { ranges.Add((seg, it.Off, it.Off + rowBytes)); cur = ranges.Count - 1; }
             }
-        await Task.WhenAll(jobs);
+        }
+        while (ranges.Count > Math.Max(1, left))
+        {
+            int best = -1; long bestGap = long.MaxValue;
+            for (int i = 0; i + 1 < ranges.Count; i++)
+            {
+                if (ranges[i].Seg.Blob != ranges[i + 1].Seg.Blob || ranges[i + 1].To - ranges[i].From > MaxRangeBytes) continue;
+                long gap = ranges[i + 1].From - ranges[i].To; if (gap < bestGap) { bestGap = gap; best = i; }
+            }
+            if (best < 0) break;
+            ranges[best] = (ranges[best].Seg, ranges[best].From, ranges[best + 1].To); ranges.RemoveAt(best + 1);
+        }
+        // the ranges holding the best candidates are read inside the step; what still does not fit is read outside it ("clip-rerank", like the codes scan: still counted per minute)
+        var ordered = ranges.Select(r => (R: r, Items: items.Where(i => i.Seg.Blob == r.Seg.Blob && i.Off >= r.From && i.Off < r.To).ToList())).OrderByDescending(x => x.Items.Max(i => i.C.Score)).ToList();
+        var exact = new ConcurrentBag<(ClipCand C, float Score)>(); long rerankBytes = 0; int reads = 0, outsideReads = 0;
+        using var gate = new SemaphoreSlim(Math.Max(1, ReadParallel));
+        Task ReadRange(((SegInfo Seg, long From, long To) R, List<(ClipCand C, SegInfo Seg, long Off)> Items) x) => Task.Run(async () =>
+        {
+            await gate.WaitAsync(ct);
+            try
+            {
+                int len = (int)(x.R.To - x.R.From);
+                var rd = await store.GetRangeAsync(x.R.Seg.Blob, x.R.From, len, x.R.Seg.ETag, ct);
+                Interlocked.Increment(ref reads);
+                if (rd.Mismatch || rd.Data == null || rd.Data.Length != len) throw new ScanStaleException($"{x.R.Seg.Blob} changed or is short at {x.R.From}");
+                Interlocked.Add(ref rerankBytes, len);
+                foreach (var it in x.Items)
+                {
+                    var row = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, Half>(rd.Data.AsSpan((int)(it.Off - x.R.From), rowBytes)); float acc = 0;
+                    for (int d = 0; d < Clip.Dim; d++) acc += (float)row[d] * v[d];
+                    exact.Add((it.C, acc));
+                }
+            }
+            finally { gate.Release(); }
+        }, ct);
+        var inside = ordered.Take(Math.Max(0, left)).Select(ReadRange).ToList();
+        await Task.WhenAll(inside);
+        var rest = ordered.Skip(Math.Max(0, left)).ToList(); outsideReads = rest.Count;
+        if (rest.Count > 0) using (StoreMeter.Current.OutsideStep()) await Task.WhenAll(rest.Select(ReadRange).ToList());
         double rerankMs = sw.Elapsed.TotalMilliseconds - t2;
 
         var taken = new Dictionary<string, int>(); var hits = new JsonArray();
@@ -368,7 +391,7 @@ public sealed class ClipSegmentSearch(IStore store, ClipSegmentLayout layout, Fu
             ["timings"] = new JsonObject
             {
                 ["textMs"] = Math.Round(tm.TextMs, 1), ["listMs"] = Math.Round(tm.ListMs, 1), ["scanMs"] = Math.Round(tm.ScanMs, 1), ["rerankMs"] = Math.Round(tm.RerankMs, 1), ["totalMs"] = Math.Round(tm.TotalMs, 1),
-                ["storeOps"] = tm.Ops, ["opBudget"] = OpBudget, ["listOps"] = tm.ListOps, ["scanReads"] = tm.ScanReads, ["rerankReads"] = tm.RerankReads, ["scanMB"] = Math.Round(tm.ScanBytes / 1048576.0, 1), ["rerankMB"] = Math.Round(tm.RerankBytes / 1048576.0, 2),
+                ["storeOps"] = tm.Ops, ["opBudget"] = OpBudget, ["listOps"] = tm.ListOps, ["scanReads"] = tm.ScanReads, ["rerankReads"] = tm.RerankReads, ["rerankOutsideStep"] = outsideReads, ["scanMB"] = Math.Round(tm.ScanBytes / 1048576.0, 1), ["rerankMB"] = Math.Round(tm.RerankBytes / 1048576.0, 2),
                 ["candidates"] = tm.Candidates, ["reranked"] = tm.Reranked, ["droppedDramas"] = tm.DroppedDramas, ["missingRecords"] = tm.Missing, ["scan"] = info.Scan, ["batch"] = info.Batch,
             },
         };

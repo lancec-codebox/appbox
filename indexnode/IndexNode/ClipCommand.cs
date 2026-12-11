@@ -33,6 +33,23 @@ public static class ClipCommand
                 Console.WriteLine($"text tower: {m} ({new FileInfo(m).Length / 1048576.0:0} MB), tokenizer {t}");
                 return 0;
             }
+            case "text-bench":
+            {   // clip text-bench [--threads N] [--n 20]: cold (first query: files, session, tokenizer) and warm (later queries, same session) embed times
+                int th = a.Get("threads") is { } tt ? int.Parse(tt) : Math.Max(1, Environment.ProcessorCount / 2), n = a.Get("n") is { } nn ? int.Parse(nn) : 20;
+                var enc = new ClipTextEncoder(store, th, a.Get("model-prefix") ?? ClipTextEncoder.TestModelPrefix);
+                var qs = new[] { "a person walking in the rain", "two people kissing under an umbrella", "雨中奔跑的女孩", "a man crying in a hospital corridor", "古装剧里的宴会场景", "a car chase at night" };
+                var sw = System.Diagnostics.Stopwatch.StartNew(); await enc.EmbedAsync(qs[0], default); var cold = sw.Elapsed.TotalMilliseconds;
+                var w = new List<double>(); for (int i = 0; i < n; i++) { sw.Restart(); await enc.EmbedAsync(qs[i % qs.Length] + (i >= qs.Length ? " " + i : ""), default); w.Add(sw.Elapsed.TotalMilliseconds); }
+                w.Sort(); Console.WriteLine($"threads {th}: cold {cold:0} ms; warm n={n} median {w[n / 2]:0.0} ms, min {w[0]:0.0}, max {w[^1]:0.0}");
+                return 0;
+            }
+            case "vision-model":
+            {   // the normal model download path (Models.EnsureAsync -> Fetch.VerifiedAsync: size/sha256 checked) into --dir (default the tools dir)
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                var p = await Models.EnsureAsync(Models.MetaClipVision, http, default, a.Get("dir"));
+                Console.WriteLine($"vision model: {p} {new FileInfo(p).Length} bytes (pinned {Models.MetaClipVision.Size}) verified, {sw.Elapsed.TotalSeconds:0.0}s");
+                return 0;
+            }
             case "clear-sample":
             {   // deletes everything under the layout's prefix, only below index-test/ (a sample is rewritten from scratch)
                 if (!layout.Prefix.StartsWith("index-test/", StringComparison.Ordinal)) throw new ArgumentException("clear-sample works only under index-test/");
@@ -81,6 +98,17 @@ public static class ClipCommand
                     var n = Math.Min(mine.Length, theirs.Length);
                     var cs = Enumerable.Range(0, n).Select(i => (double)Clip.Dot(mine[i], theirs[i])).OrderBy(x => x).ToArray();
                     Console.WriteLine($"{id}: frames {tframes.Count} (test vectors {theirs.Length}), cosine median {cs[n / 2]:F4} p1 {cs[(int)(n * 0.01)]:F4} min {cs[0]:F4}, embed {secs:F1}s = {tframes.Count / secs:F1} frames/s on {thr} threads");
+                    if (a.Get("worst") is { } wn)
+                    {   // --worst N [--dump dir]: the N frames with the lowest cosine (index, second, cosine, jpeg bytes against the drama's median jpeg bytes); their jpgs are copied to --dump
+                        var all = Enumerable.Range(0, n).Select(i => (I: i, C: (double)Clip.Dot(mine[i], theirs[i]), L: new FileInfo(Path.Combine(fdir, $"{i:D6}.jpg")).Length)).ToList();
+                        var med = all.Select(x => x.L).OrderBy(x => x).ElementAt(n / 2);
+                        Console.WriteLine($"{id}: median jpeg {med} bytes; frames under 0.99: {all.Count(x => x.C < 0.99)}, under 0.98: {all.Count(x => x.C < 0.98)}; mean jpeg bytes of those under 0.98: {(all.Any(x => x.C < 0.98) ? all.Where(x => x.C < 0.98).Average(x => x.L) : 0):0}");
+                        foreach (var w in all.OrderBy(x => x.C).Take(int.Parse(wn)))
+                        {
+                            Console.WriteLine($"  frame {w.I} t={tframes[w.I].T:0}s cosine {w.C:F4} jpeg {w.L} bytes");
+                            if (a.Get("dump") is { } dd) { Directory.CreateDirectory(dd); File.Copy(Path.Combine(fdir, $"{w.I:D6}.jpg"), Path.Combine(dd, $"{id}-{w.I:D6}-{w.C:F3}.jpg"), true); }
+                        }
+                    }
                     try { Directory.Delete(work, true); } catch { }
                 }
                 return 0;

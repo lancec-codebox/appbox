@@ -292,19 +292,22 @@ public class ClipSegmentTests
         var seen0 = s.Seen.Count; int gl0 = s.BlockListGets;
         var cold = await search.SearchAsync("x", 20, 0, default); var t = cold["timings"]!;
         int measured = (s.BlockListGets - gl0) + (s.Seen.Count - seen0);
-        Assert.Equal((int)t["storeOps"]!, measured); Assert.True(measured <= 80, "ops " + measured);
+        Assert.Equal((int)t["storeOps"]!, measured);
+        // the block lists and the scan's reads run outside the step (they grow with the segments); what the step counts is the rerank, bounded by OpBudget minus the margin
+        Assert.True((int)t["rerankReads"]! <= 80 - search.StepMargin, "rerank reads " + (int)t["rerankReads"]!);
         Assert.True((int)t["listOps"]! >= 8);
         gl0 = s.BlockListGets; seen0 = s.Seen.Count;
         var warm = await search.SearchAsync("x", 20, 0, default);
         Assert.Equal(0, (int)warm["timings"]!["listOps"]!); Assert.Equal(s.BlockListGets, gl0);
-        // cold, the 16 + up to 16 block lists and the 16 scan reads leave fewer reads for the rerank than warm does: warm reranks everything and equals the in-memory search
-        Assert.True((int)warm["timings"]!["rerankReads"]! >= (int)t["rerankReads"]!);
+        // the rerank's reads do not depend on whether the lists were cold: both rerank everything and equal the in-memory search
+        Assert.Equal((int)warm["timings"]!["rerankReads"]!, (int)t["rerankReads"]!);
         Assert.Equal(InMemory(ds, q, 200, 20).Select(x => x.Up), warm["hits"]!.AsArray().Select(h => (string)h!["upload"]!));
         Assert.Equal(0, (int)warm["timings"]!["droppedDramas"]!);
-        // a smaller budget drops the dramas that do not fit and says so; what is answered is still the best of what was reranked
-        var tight = new ClipSegmentSearch(s, l, (_, _) => Task.FromResult(q)) { OpBudget = 24, Index = search.Index, Scan = new ClipCodesScan(s) { Threads = 2 } };   // warm lists: 16 scan reads (one a segment) leave 7 for the rerank
+        // a smaller budget merges the nearest ranges of a segment into bigger reads (within MaxRangeBytes) instead of dropping dramas: fewer reads, same answer
+        var tight = new ClipSegmentSearch(s, l, (_, _) => Task.FromResult(q)) { OpBudget = 8 + 4, Index = search.Index, Scan = new ClipCodesScan(s) { Threads = 2 } };   // 4 reads left for the rerank in the step
         var tr = await tight.SearchAsync("x", 20, 0, default); var tt = tr["timings"]!;
-        Assert.True((int)tt["storeOps"]! <= 24, "ops " + (int)tt["storeOps"]!); Assert.True((int)tt["droppedDramas"]! > 0);
+        Assert.True((int)tt["rerankReads"]! <= 4 || (int)tt["rerankOutsideStep"]! > 0); Assert.True((int)tt["rerankReads"]! <= (int)warm["timings"]!["rerankReads"]!);
+        Assert.Equal(0, (int)tt["droppedDramas"]!);
         var sc = tr["hits"]!.AsArray().Select(h => (double)h!["score"]!).ToList(); Assert.Equal(sc.OrderByDescending(x => x), sc);
     }
 
