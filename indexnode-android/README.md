@@ -21,6 +21,9 @@ Debug signing: `keytool -genkeypair -keystore debug.keystore -storepass android 
 
 ## Release notes
 
+### Page 0.1.17 (no APK; plugin unchanged; needs app 0.1.8 and IndexNode 0.13.191 on the service)
+- Search tab: a "Search sync" card with a Sync now button. It calls `POST /v1/search/sync` through the generic api() route (status line first, then one step per call until done). The Worker key stays on the service.
+
 ### Plugin 0.1.9 and page 0.1.16 (no APK; need app 0.1.11 and IndexNode 0.13.186 on the service)
 - Search tab: a "Describe a scene" box above the picture chooser (no new tab). It runs the plugin's new `clipSearch` op, which sends `POST /v1/clip/search {q, k, perDrama, mode: "codes"}` to the setup's check server (else `index/service.json`) with its token and waits out a waking service. The token never reaches the page.
 - Hits (upload + time) show like picture hits: title, time, the frames around the hit (the existing `frames` call) and an Open link. The note under the box shows "Text search covers N dramas so far" when the service reports a count.

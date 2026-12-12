@@ -2,7 +2,7 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <!-- The page has its own version: CI publishes it on the rolling release when this number is new, and the app loads the newest page that is newer than the one inside it.
      Raise ui-version with every change to this file; ui-min-host is the oldest app whose bridge this page needs. -->
-<meta name="ui-version" content="0.1.16"><meta name="ui-min-host" content="0.1.8">
+<meta name="ui-version" content="0.1.17"><meta name="ui-min-host" content="0.1.8">
 <title>IndexNode</title>
 <style>
  :root{--bg:#f4f5f7;--card:#fff;--ink:#16181d;--mute:#5d6470;--line:#dfe2e8;--accent:#1f5fbf;--accent-ink:#fff;--ok:#1a7f43;--bad:#b3261e;--warn:#9a5b00;--chip:#e7eaf0;--log-bg:#11141a;--log-ink:#d5d9e0}
@@ -307,10 +307,10 @@ let pic=null, busy=false, taking=false, run=0;
 const svc=a=>call('service',a);
 // 0.1.8: any route of the service under /v1/: api('GET','/v1/x?y=1'), api('POST','/v1/x',{json:{...}}), api('POST','/v1/x',{image:b64,fields:{...}}). New screens use this, so they need no new app.
 const api=(method,path,extra)=>call('service',Object.assign({method,path},extra||{}));
-// 2026-12-12: Search sync. The service steps the Cloudflare copy sync (one bounded step per call); repeat until done. The Worker key never reaches the page.
-const syncLine=async()=>{try{const r=await svc({op:'sync',status:true});$('synclast').textContent='Last sync: index v'+r.version+(r.builtAt?' · '+String(r.builtAt).replace('T',' ').slice(0,16)+' UTC':'')+' · '+r.uploads+' uploads, '+r.removed+' removed';}catch(e){$('synclast').textContent='Last sync: unavailable ('+e.message.replace(/^[A-Za-z]+Exception: /,'')+')';}};
+// 2026-12-12: Search sync. The service steps the Cloudflare copy sync (page 0.1.17: through the generic api() route, so no new app) (one bounded step per call); repeat until done. The Worker key never reaches the page.
+const syncLine=async()=>{try{const r=await api('POST','/v1/search/sync',{json:{status:true}});$('synclast').textContent='Last sync: index v'+r.version+(r.builtAt?' · '+String(r.builtAt).replace('T',' ').slice(0,16)+' UTC':'')+' · '+r.uploads+' uploads, '+r.removed+' removed';}catch(e){$('synclast').textContent='Last sync: unavailable ('+e.message.replace(/^[A-Za-z]+Exception: /,'')+')';}};
 let syncing=false;
-$('syncgo').onclick=async()=>{if(syncing)return;syncing=true;const b=$('syncgo'),m=$('syncmsg');b.disabled=true;m.className='msg';let steps=0,codes=0,vec=0;try{for(;;){const r=await svc({op:'sync'});steps++;codes+=r.codesBytes||0;vec+=r.vectorsCopied||0;m.textContent='Step '+steps+': '+(codes/1048576).toFixed(0)+' MB of codes, '+vec+' vectors'+(r.done?' · done':'…');if(r.done)break;if(steps>400)throw new Error('stopped after 400 steps');}m.textContent='Synced in '+steps+' step'+(steps>1?'s':'')+': '+(codes/1048576).toFixed(0)+' MB of codes, '+vec+' vectors';}catch(e){m.className='msg bad';m.textContent=e.message.replace(/^[A-Za-z]+Exception: /,'');}b.disabled=false;syncing=false;syncLine();};
+$('syncgo').onclick=async()=>{if(syncing)return;syncing=true;const b=$('syncgo'),m=$('syncmsg');b.disabled=true;m.className='msg';let steps=0,codes=0,vec=0;try{for(;;){const r=await api('POST','/v1/search/sync',{json:{}});steps++;codes+=r.codesBytes||0;vec+=r.vectorsCopied||0;m.textContent='Step '+steps+': '+(codes/1048576).toFixed(0)+' MB of codes, '+vec+' vectors'+(r.done?' · done':'…');if(r.done)break;if(steps>400)throw new Error('stopped after 400 steps');}m.textContent='Synced in '+steps+' step'+(steps>1?'s':'')+': '+(codes/1048576).toFixed(0)+' MB of codes, '+vec+' vectors';}catch(e){m.className='msg bad';m.textContent=e.message.replace(/^[A-Za-z]+Exception: /,'');}b.disabled=false;syncing=false;syncLine();};
 syncLine();
 const clock=t=>{t=Math.max(0,Math.round(t));return Math.floor(t/3600)+':'+String(Math.floor(t/60)%60).padStart(2,'0')+':'+String(t%60).padStart(2,'0');};
 const yt=(id,t)=>'https://www.youtube.com/watch?v='+encodeURIComponent(id)+(t>0?'&t='+Math.floor(t)+'s':'');

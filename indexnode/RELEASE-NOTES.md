@@ -1,3 +1,5 @@
+## 0.13.191
+- Phone Sync button: POST /v1/search/sync {status:true} answers the search index version and counts; {} steps the dh-search Worker /sync one bounded step per call (done=true when R2 is current). Needs INDEXNODE_SYNC_URL and INDEXNODE_SYNC_TRIGGER_KEY on the service. The phone page (0.1.17) calls it through the generic api() route, so no new APK: the Loader "sync" op of the first draft was reverted.
 ## 0.13.190
 - Describe write mode: the live describe stage writes through the same plan as describe import (BuildPlan/CommitAsync), skips uploads already imported at the current version before calling the model, paces its writes with StoreMeter, and writes nothing when a step fails. Adds a read-only readback check of an upload entry (rows, blobs, cover).
 ## 0.13.189

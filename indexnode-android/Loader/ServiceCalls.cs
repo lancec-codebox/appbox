@@ -17,7 +17,7 @@ public delegate Task<HostResponse> HostHttp(string method, string url, IReadOnly
 /// </summary>
 public sealed class ServiceCalls(HostHttp http, Func<(string? Url, string? Token)> saved, Func<CancellationToken, Task<string?>> storeFile, Action<string> log)
 {
-    public static readonly string[] Ops = ["status", "search", "actors", "frames", "actor", "shots", "holds", "holdframes", "verdict", "sync"];
+    public static readonly string[] Ops = ["status", "search", "actors", "frames", "actor", "shots", "holds", "holdframes", "verdict"];
     /// <summary>The file's path inside the store container; the host prefixes the container's own path.</summary>
     public const string StoreFile = "/index/service.json";
     public const int MaxImageBytes = 8 * 1024 * 1024, MaxAnswerBytes = 16 * 1024 * 1024;
@@ -77,8 +77,6 @@ public sealed class ServiceCalls(HostHttp http, Func<(string? Url, string? Token
             case "actor": return ("GET", "/v1/actors/" + Uri.EscapeDataString(Id("actor")), null, null);
             case "shots": return ("GET", $"/v1/actors/shots?upload={Uri.EscapeDataString(Id("upload"))}&unit={Uri.EscapeDataString(Id("unit"))}&count={Num("count", 6, 1, 12)}&width={Num("width", 240, 64, 720)}", null, null);
             // 0.1.7: the owner's review of AI holds. "verdict" is the one operation that changes the store (through the service: the same as `indexnode ai set`)
-            // 2026-12-12: the Sync button: {"op":"sync"} is one bounded step of the Cloudflare copy sync (repeat until done), {"op":"sync","status":true} the last-sync line (read only)
-            case "sync": return ("POST", "/v1/search/sync", Encoding.UTF8.GetBytes(a["status"] is JsonValue sv && sv.TryGetValue<bool>(out var sb) && sb ? "{\"status\":true}" : "{}"), "application/json");
             case "holds": return ("GET", "/v1/ai/holds", null, null);
             case "holdframes": return ("GET", $"/v1/ai/frames?upload={Uri.EscapeDataString(Id("upload"))}&count={Num("count", 6, 2, 12)}&width={Num("width", 240, 64, 720)}", null, null);
             case "verdict":
