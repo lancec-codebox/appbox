@@ -1,3 +1,5 @@
+## 0.13.193
+- One local data root: INDEXNODE_DATA_DIR (default unchanged when unset). Caches are capped (disk.* config) with oldest-first eviction; temp is evicted by whole top-level entries (newest write at least 1 h old), never part of a folder, and logs when still over the cap. New `indexnode disk` command and a `disk` section in the health JSON.
 ## 0.13.192
 - Export routes for the Cloudflare copy (read-only, serve token only): GET /v1/export/clip/state and /v1/export/clip/segment (ETag-checked ranges of the clip segments themselves), GET /v1/export/actors/state and /v1/export/actors/file (whole files of the actor and people index versions; a file range is 1 listing + 1 ranged read).
 ## 0.13.191
