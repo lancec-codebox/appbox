@@ -647,9 +647,10 @@ public sealed class ClipSegmentSearch(IStore store, ClipSegmentLayout layout, Fu
 /// <summary>The serve command's wiring of the clip search: the segments' folder (env INDEXNODE_CLIP_PREFIX or --clip-prefix, default index/search/clip/), the segment count and the text tower's model folder (--clip-model-prefix).</summary>
 public static class ClipServing
 {
+    public static ClipSegmentLayout LayoutOf(Paths paths, Args a) => new(a.Get("clip-prefix") ?? ClipSegmentLayout.DefaultPrefix(paths), a.Get("clip-cap-mb") is { } n ? long.Parse(n) << 20 : ClipSegmentLayout.DefaultCapBytes, null, ClipSegmentLayout.DefaultNode(a.Get("node-name") ?? a.Get("node")));
     public static ClipSegmentSearch Create(IStore store, Paths paths, Args a, int threads)
     {
-        var layout = new ClipSegmentLayout(a.Get("clip-prefix") ?? ClipSegmentLayout.DefaultPrefix(paths), a.Get("clip-cap-mb") is { } n ? long.Parse(n) << 20 : ClipSegmentLayout.DefaultCapBytes, null, ClipSegmentLayout.DefaultNode(a.Get("node-name") ?? a.Get("node")));
+        var layout = LayoutOf(paths, a);
         var enc = new ClipTextEncoder(store, threads, a.Get("clip-model-prefix") ?? ClipTextEncoder.TestModelPrefix);
         Console.WriteLine($"serve: clip search over {layout.Prefix} (a node's own open segments, cap {layout.CodesCap >> 20} MB), text tower from {a.Get("clip-model-prefix") ?? ClipTextEncoder.TestModelPrefix}");
         return new ClipSegmentSearch(store, layout, enc.EmbedAsync) { Scan = new ClipCodesScan(store) { Threads = threads, OpBudget = a.Get("clip-op-budget") is { } ob ? int.Parse(ob) : 80 }, OpBudget = a.Get("clip-op-budget") is { } ob2 ? int.Parse(ob2) : 80 };

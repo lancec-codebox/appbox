@@ -134,6 +134,10 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
     /// <summary>0.13.159: GET /v1/export/search/state|codes|vectors (the Cloudflare search copy pulls what is new through here; serve token only).</summary>
     public SearchExport Export => export ??= new SearchExport(async ct => index.Loaded ?? await IndexAsync(ct), Codes, store, paths) { Excluded = Excluded };
     SearchExport? export;
+    /// <summary>2026-12-12: GET /v1/export/clip/state|blocks|range (the clip segments read from the store itself, ETag-checked; serve token only). Null: no routes.</summary>
+    public ClipExport? ClipOut { get; init; }
+    /// <summary>2026-12-12: GET /v1/export/actors/state|file (whole files of the actor and people indexes, ETag-checked; serve token only).</summary>
+    public ActorExport? ActorOut { get; init; }
     /// <summary>2026-12-12: the phone-triggered sync of the Cloudflare search copy (env INDEXNODE_SYNC_URL + INDEXNODE_SYNC_TRIGGER_KEY). Null: no route.</summary>
     public SyncTrigger? Sync { get; init; }
     bool SearchTokenOk(HttpContext c) => !string.IsNullOrEmpty(SearchToken) && c.Request.Headers.Authorization.ToString() is { } auth && auth.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)
@@ -230,7 +234,7 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
             ["ready"] = Ready, ["readyAfterSeconds"] = ReadyAfterSeconds == null ? null : Math.Round(ReadyAfterSeconds.Value, 1),
             ["ok"] = true, ["name"] = "indexnode", ["version"] = version, ["pid"] = Environment.ProcessId, ["indexVersion"] = indexVersion < 0 ? null : indexVersion, ["models"] = new JsonArray(analyzer.Loaded.Select(m => (JsonNode?)m).ToArray()),
             ["uptimeSeconds"] = Math.Round((DateTimeOffset.UtcNow - started).TotalSeconds, 1), ["threads"] = threads, ["requests"] = Interlocked.Read(ref requests), ["searches"] = Interlocked.Read(ref searches), ["failures"] = Interlocked.Read(ref failures),
-            ["framesCache"] = FramesCache.Current?.Stats(), ["codesScan"] = StreamedCodesScan.Current?.Health(), ["clip"] = ClipText?.Counters(), ["captures"] = Capture?.Counters(), ["export"] = export?.Counters(),
+            ["framesCache"] = FramesCache.Current?.Stats(), ["codesScan"] = StreamedCodesScan.Current?.Health(), ["clip"] = ClipText?.Counters(), ["captures"] = Capture?.Counters(), ["export"] = export?.Counters(), ["clipExport"] = ClipOut?.Counters(), ["actorExport"] = ActorOut?.Counters(),
             ["workingSetMB"] = Process.GetCurrentProcess().WorkingSet64 / (1024 * 1024),
             ["blockCache"] = new JsonObject { ["entries"] = b.Entries, ["mb"] = b.Bytes / (1024 * 1024), ["maxMb"] = b.MaxBytes / (1024 * 1024), ["hits"] = b.Hits, ["misses"] = b.Misses },
         };
@@ -615,6 +619,8 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
         Look?.Map(app, c => { Interlocked.Increment(ref requests); return TokenOk(c) || SearchTokenOk(c); }, TokenOk);   // 0.13.63: the verdict route writes: the serve token only, never the search token
         if (ClipText != null) MapClip(app, ClipText);
         Export.Map(app, c => { Interlocked.Increment(ref requests); return TokenOk(c); });
+        ActorOut?.Map(app, c => { Interlocked.Increment(ref requests); return TokenOk(c); });
+        ClipOut?.Map(app, c => { Interlocked.Increment(ref requests); return TokenOk(c); });
         Sync?.Map(app, c => { Interlocked.Increment(ref requests); return TokenOk(c); });   // 2026-12-12: the phone's Sync button (POST /v1/search/sync): the serve token only   // 0.13.159: the search export: the serve token only, never the search token
         return app;
     }
@@ -658,7 +664,7 @@ public static class ServeCommand
         var analyzer = new PreCheckAnalyzer(tools, cfg, http, store, paths, cache) { Blocks = blocks, InProcess = true };
 
         var server = new PreCheckServer(analyzer, cache, store, paths, blocks, st, threads, Commands.VersionString, a.Get("concurrency") is { } c ? int.Parse(c) : 2) { ImageConfig = cfg, ImageHttp = http, Tools = tools, Look = new LookServer(store, paths, tools, http, cache, threads) { People = a.Has("people-lookup") || cfg.ActorsPeopleLookup == true },
-            ClipText = ClipServing.Create(store, paths, a, threads), ClipFrameReader = new ClipFrames(store) { RawSas = a.Has("clip-raw-frames") ? cfg.Sas : null, Hydrator = a.Has("clip-hydrate") ? new RestStore(http, cfg.Sas) : null }, ClipOrigins = (a.Get("clip-origins") ?? Environment.GetEnvironmentVariable("INDEXNODE_CLIP_ORIGINS") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries), SearchToken = Environment.GetEnvironmentVariable("INDEXNODE_SEARCH_TOKEN") is { Length: > 0 } stok ? stok.Trim() : null, Token = Environment.GetEnvironmentVariable("INDEXNODE_SERVE_TOKEN") is { Length: > 0 } et ? et.Trim() : cfg.Serve?.Token, Sync = SyncTrigger.FromEnvironment(http) is { Configured: true } syn ? syn : null };
+            ClipText = ClipServing.Create(store, paths, a, threads), ClipOut = new ClipExport(store, ClipServing.LayoutOf(paths, a)), ActorOut = new ActorExport(store, paths), ClipFrameReader = new ClipFrames(store) { RawSas = a.Has("clip-raw-frames") ? cfg.Sas : null, Hydrator = a.Has("clip-hydrate") ? new RestStore(http, cfg.Sas) : null }, ClipOrigins = (a.Get("clip-origins") ?? Environment.GetEnvironmentVariable("INDEXNODE_CLIP_ORIGINS") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries), SearchToken = Environment.GetEnvironmentVariable("INDEXNODE_SEARCH_TOKEN") is { Length: > 0 } stok ? stok.Trim() : null, Token = Environment.GetEnvironmentVariable("INDEXNODE_SERVE_TOKEN") is { Length: > 0 } et ? et.Trim() : cfg.Serve?.Token, Sync = SyncTrigger.FromEnvironment(http) is { Configured: true } syn ? syn : null };
         if (string.IsNullOrEmpty(server.Token)) Console.WriteLine("serve: no serve.token / INDEXNODE_SERVE_TOKEN: POST /v1/check answers 401 to everyone");
         using var cts = new CancellationTokenSource();
         // 0.13.21: SIGINT and SIGTERM stop serve gracefully; if the stop has not finished in 8 s the process exits anyway (a hung shutdown must not keep the port or the old binary alive)
