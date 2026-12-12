@@ -66,6 +66,14 @@ public sealed partial class NodeEngine
 
     // ---------------------------------------------------------------- the lanes
 
+    /// <summary>2026-12-12: lanes that look at the same candidate list start at different places (lane n starts at n, up to the first 8, then wraps), so they do not all race for one subject (after a reboot the same few lapsed markers headed every lane's list). Every candidate is still tried, in the same order from there.</summary>
+    internal static IReadOnlyList<T> StartAt<T>(IReadOnlyList<T> list, int lane)
+    {
+        int n = list.Count; if (n < 2) return list;
+        int k = Math.Min(n, 8), off = ((lane % k) + k) % k;
+        if (off == 0) return list;
+        return list.Skip(off).Concat(list.Take(off)).ToList();
+    }
     private async Task LaneLoop(int lane, CancellationToken ct)
     {
         try
@@ -96,7 +104,7 @@ public sealed partial class NodeEngine
                         if (look != null)
                         {
                             if (look.Stale.Count > 0) try { await queue.CleanStaleAsync(look.Stale, ct); } catch (Exception e) when (e is not OperationCanceledException) { }
-                            foreach (var (subject, runnable) in look.Candidates)
+                            foreach (var (subject, runnable) in StartAt(look.Candidates, lane))
                             {
                                 bool ran = false;
                                 try { ran = await TryClaimAndRunAsync(lane, subject, runnable, ct); }

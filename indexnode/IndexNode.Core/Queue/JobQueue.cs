@@ -470,10 +470,13 @@ public sealed class JobQueue
         if (!anything) return null;
         var name = paths.Active(subject);
         var body = Encoding.UTF8.GetBytes($"{{\"subject\":\"{subject}\",\"node\":\"{NodeId}\",\"at\":\"{NowUtc()}\"}}");
-        await store.PutAsync(name, body, null, null, true, ct);   // already there (a lapsed one we may take over): fine, the lease decides
-        string? lease;
-        try { lease = await store.AcquireLeaseAsync(name, Protocol.LeaseSeconds, ct); }
-        catch (StorageException e) when (e.Status == 404) { return null; }
+          string? lease;
+          using (StoreMeter.ExpectClaimRace())   // a lapsed marker (a killed run's) is already there and every lane races for it: the lost race is expected, not a breaker failure
+          {
+              await store.PutAsync(name, body, null, null, true, ct);   // already there (a lapsed one we may take over): fine, the lease decides
+              try { lease = await store.AcquireLeaseAsync(name, Protocol.LeaseSeconds, ct); }
+              catch (StorageException e) when (e.Status == 404) { return null; }
+          }
         if (lease == null) return null;
         int epoch = 0;
         bool ok;
