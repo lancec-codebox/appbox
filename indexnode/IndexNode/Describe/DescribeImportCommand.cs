@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using System.Text.Json;
 
 namespace IndexNode;
@@ -18,6 +19,35 @@ public static class DescribeImportCommand
             var d = EntryDrama.For(groups, id); var row = await table.GetAsync(Entry.DramaPartition, d.DramaKey, Entry.VersionFields, default);
             var up = await table.GetAsync("upload", id, ["entryVersion", "entryTitle"], default);
             Console.WriteLine($"{id}: drama {d.DramaKey}; {(EntryDrama.ShouldDescribe(groups, id, out var why) ? "describes" : "NOT the representative")} ({d.Why}); drama row {(row == null ? "none" : "entryVersion " + row.Num("entryVersion") + ", " + row.Str("entrySource"))}; upload row entryVersion {up?.Num("entryVersion")?.ToString() ?? "-"}");
+        }
+        return 0;
+    }
+
+    /// <summary>describe readback --only a,b --covers <dir>: read-only; the drama row and upload row of each upload, its entry/ blobs (names, bytes) and the cover saved to a folder.</summary>
+    public static async Task<int> ReadbackAsync(Args a)
+    {
+        var ids = (a.Get("only") ?? throw new ArgumentException("describe readback --only a,b,c [--covers <dir>]")).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var cfg = NodeConfig.Load(); var http = Commands.NewHttp();
+        var store = new OpCountingStore(new RestStore(http, cfg.Sas!), true); var table = new ReadOnlyMediaTable(new RestMediaTable(http, cfg.MediaTableSas!));
+        var paths = new Paths(a.Get("prefix") ?? "index/"); var groups = await EntryDrama.LoadAsync(store, paths, default);
+        var covers = a.Get("covers");
+        foreach (var id in ids)
+        {
+            var d = EntryDrama.For(groups, id);
+            var drow = await table.GetAsync(Entry.DramaPartition, d.DramaKey, null, default);
+            var urow = await table.GetAsync("upload", id, null, default);
+            Console.WriteLine($"== {id} (drama {d.DramaKey})");
+            Console.WriteLine($"drama row: {(drow == null ? "MISSING" : $"entryVersion {drow.Num("entryVersion")}, entrySource '{drow.Str("entrySource")}', entryTitle '{drow.Str("entryTitle")}'")}");
+            if (urow == null) { Console.WriteLine("upload row: MISSING"); continue; }
+            Console.WriteLine($"upload row: entryVersion {urow.Num("entryVersion")}; title '{urow.Str("entryTitle")}'; titleZh '{urow.Str("entryTitleZh")}'; name '{urow.Str("entryName")}'; at {urow.Str("entryAt")}");
+            Console.WriteLine($"  source: {urow.Str("entrySource")}");
+            Console.WriteLine($"  cover: {urow.Str("entryCover")} cast {urow.Str("entryCoverCast")}; description {urow.Str("entryDescription")?.Length} chars; plot {urow.Str("entryPlotOutline")?.Length} chars (blob '{urow.Str("entryPlotBlob")}'); problems {urow.Str("entryProblems")?.Length} chars");
+            if (JsonNode.Parse(urow.Str("entryCast") ?? "[]") is JsonArray cast)
+                foreach (var c in cast.OfType<JsonObject>()) Console.WriteLine($"  cast: {c["role"]}: {c["character"]?["en"]} / {c["character"]?["zh"]}; actor {c["actor"] ?? "-"}; cluster {c["cluster"]}");
+            var names = (await store.ListAsync(paths.Video(id, "entry/"), false, false, default)).Select(b => b.Name).OrderBy(x => x, StringComparer.Ordinal).ToList();
+            long total = 0; int n = 0;
+            foreach (var name in names) { var c = await store.GetAsync(name, default); if (c == null) { Console.WriteLine("  blob MISSING " + name); continue; } n++; total += c.Data.Length; if (covers != null && name.EndsWith("/entry/cover.jpg")) { Directory.CreateDirectory(covers); await File.WriteAllBytesAsync(Path.Combine(covers, id + ".jpg"), c.Data, default); Console.WriteLine($"  cover saved: {Path.GetFullPath(Path.Combine(covers, id + ".jpg"))} ({c.Data.Length} bytes)"); } }
+            Console.WriteLine($"  blobs under entry/: {n} readable of {names.Count} listed, {total} bytes");
         }
         return 0;
     }
