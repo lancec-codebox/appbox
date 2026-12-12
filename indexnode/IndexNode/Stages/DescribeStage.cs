@@ -38,16 +38,17 @@ public sealed class DescribeStage(HttpClient http, DescribeRunConfig cfg, Descri
     {
         var id = ctx.BlobName; var ct = ctx.Token; var dir = WorkDir(id); var src = Path.Combine(dir, "src"); var run = Path.Combine(dir, "run");
         if (held.TryRemove(id, out _)) Interlocked.Decrement(ref backlog);
+        TrimWork();
         string from = "gate";
         // 0.13.174 (owner): the entry belongs to the drama group; when none of the group is described yet, the canonical is the one to describe
         var groups = await EntryDrama.LoadAsync(ctx.Store, ctx.Paths, ct);
-        if (!EntryDrama.ShouldDescribe(groups, id, out var notMe)) { Log.Info($"describe {id}: not described: {notMe}"); ctx.StepVersion = StepVersions.DescribeWindowed; return; }
+        if (!EntryDrama.ShouldDescribe(groups, id, out var notMe)) { Log.Info($"describe {id}: not described: {notMe}"); ctx.StepVersion = StepVersions.DescribeWindowed; DescribeWork.Slim(dir); return; }
         // 0.13.190 (owner, write mode): the version check BEFORE any model call (and before the gather): one read of the group's drama row; skip when it already has this entryVersion and entrySource (the imported entries are not redone)
         var table = MediaTables.For(ctx.Store) ?? throw new InvalidOperationException("describe: no media table attached");
         var pickKey = EntryDrama.For(groups, id).DramaKey;
         await StoreMeter.Current.PaceAsync("describe version check", ct);
         if (DescribeImport.Current(await table.GetAsync(Entry.DramaPartition, pickKey, Entry.VersionFields, ct), Entry.EntryVersion, Entry.ExpectedDramaSource()))
-        { Log.Info($"describe {id}: skip: drama {pickKey} already has entryVersion {Entry.EntryVersion} from this source (no model call)"); ctx.StepVersion = StepVersions.DescribeWindowed; return; }
+        { Log.Info($"describe {id}: skip: drama {pickKey} already has entryVersion {Entry.EntryVersion} from this source (no model call)"); ctx.StepVersion = StepVersions.DescribeWindowed; DescribeWork.Slim(dir); return; }
         var prev = Directory.Exists(src) && File.Exists(Path.Combine(run, "claims.windowed.json")) && File.Exists(Path.Combine(run, "result.json")) ? JsonNode.Parse(File.ReadAllText(Path.Combine(run, "result.json"))) as JsonObject : null;
         if ((string?)prev?["state"] == "held") from = (string?)prev["repair"] == "held" ? "critic" : "fixup";   // an earlier held run: the fix-up again from the writer's files, or (0.13.171) only the repair
         else
@@ -80,7 +81,7 @@ public sealed class DescribeStage(HttpClient http, DescribeRunConfig cfg, Descri
             Log.Info($"describe {id}: the run failed ({res["why"]}); nothing written; due again {at:yyyy-MM-ddTHH:mm:ssZ}");
             ctx.NextDue = at.ToString("yyyy-MM-ddTHH:mm:ssZ"); return;
         }
-        if (state == "gated") { Log.Info($"describe {id}: gated: {res["why"]}"); ctx.StepVersion = StepVersions.DescribeWindowed; return; }
+        if (state == "gated") { Log.Info($"describe {id}: gated: {res["why"]}"); ctx.StepVersion = StepVersions.DescribeWindowed; DescribeWork.Slim(dir); return; }
         if (state != "written") throw new InvalidOperationException($"describe {id}: the run ended {state}: {res["why"]}");
         bool fixedUp = (bool?)res["fixedUp"] == true;
         if (!fixedUp) Interlocked.Increment(ref notFixedUp);
@@ -99,7 +100,29 @@ public sealed class DescribeStage(HttpClient http, DescribeRunConfig cfg, Descri
         Interlocked.Add(ref found, pf); Interlocked.Add(ref repaired, prp); Interlocked.Add(ref standing, pst); Interlocked.Add(ref open, pop);
         if (pop > 0) Interlocked.Increment(ref withOpen);
         ctx.StepVersion = StepVersions.DescribeWindowed;
-        Log.Info($"describe {id}: entry written ({ops}; drama row {plan.DramaKey}; {plan.Portraits.Count} portrait(s) referenced in place); fix-up {res["fixup"]}; problems {pf} found, {prp} repaired, {pst} standing, {pop} open{(pr?["repairSeconds"] is { } rs ? $" (repair {rs} s, {pr["repairIn"]} in / {pr["repairOut"]} out tokens)" : "")}; rules {rules.Hash}");
+        var freedNow = DescribeWork.Slim(dir);   // the entry is written: only the summary files stay (calls, result, problems, repairs, gate, manifest)
+        Log.Info($"describe {id}: entry written ({ops}; drama row {plan.DramaKey}; {plan.Portraits.Count} portrait(s) referenced in place); fix-up {res["fixup"]}; problems {pf} found, {prp} repaired, {pst} standing, {pop} open{(pr?["repairSeconds"] is { } rs ? $" (repair {rs} s, {pr["repairIn"]} in / {pr["repairOut"]} out tokens)" : "")}; rules {rules.Hash}; work folder trimmed to its summary files, {freedNow >> 10} KB freed");
+    }
+
+    static DateTime lastTrim;
+    /// <summary>Test hook: the work folder's total cap in bytes (null: the config's disk.work-gb).</summary>
+    internal static long? WorkCapOverride { get; set; }
+    /// <summary>The work-folder sweep (see <see cref="DescribeWork.Sweep"/>), at most every 10 minutes: failed dramas a day old are trimmed, and over disk.work-gb the finished folders go oldest first; a held or in-flight one never.</summary>
+    internal void TrimWork(bool force = false)
+    {
+        lock (typeof(DescribeStage))
+        {
+            if (!force && DateTime.UtcNow - lastTrim < DiskCommand.Every) return;
+            lastTrim = DateTime.UtcNow;
+        }
+        try
+        {
+            var cap = WorkCapOverride ?? DiskSettings.Bytes(NodeConfig.Load().DiskCaps.WorkGb);
+            var r = DescribeWork.Sweep(workRoot, cap, held.ContainsKey);
+            if (r.Slimmed > 0 || r.Deleted > 0) Log.Info($"describe work: {r.Slimmed} folder(s) trimmed to their summary files, {r.Deleted} finished folder(s) deleted over the cap, {r.Freed >> 20} MB freed");
+            if (cap > 0 && r.Remaining > cap) Log.Info($"describe work over cap: {r.Remaining / (double)(1L << 30):0.#} GB in use (held and in-flight folders are never deleted)");
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException) { Log.Info("describe work: sweep failed (" + e.Message + ")"); }
     }
 
     /// <summary>The rules for a stage start: the local file when set, else ONE read of the store copy. Throws when neither gives one (the stage does not run without tag rules).</summary>

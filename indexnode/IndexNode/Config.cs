@@ -343,5 +343,7 @@ public sealed class DiskSettings
     public double SearchCacheGb { get; set; } = 2;
     /// <summary>disk.temp-gb: IndexNode's temp folder (work folders, downloads, zips, frames, ffmpeg and yt-dlp scratch).</summary>
     public double TempGb { get; set; } = 20;
+    /// <summary>disk.work-gb: the describe stage's work folder (--work, indexnode-describe/); finished dramas are trimmed to their summary files at once, finished folders go oldest first over the cap, a held or in-flight one never.</summary>
+    public double WorkGb { get; set; } = 20;
     public static long Bytes(double gb) => gb <= 0 ? 0 : (long)(gb * (1L << 30));
 }
