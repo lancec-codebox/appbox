@@ -33,6 +33,7 @@ public static class DescribeImportCommand
         var covers = a.Get("covers");
         foreach (var id in ids)
         {
+            await StoreMeter.Current.PaceAsync("describe readback", default);
             var d = EntryDrama.For(groups, id);
             var drow = await table.GetAsync(Entry.DramaPartition, d.DramaKey, null, default);
             var urow = await table.GetAsync("upload", id, null, default);
@@ -46,8 +47,8 @@ public static class DescribeImportCommand
                 foreach (var c in cast.OfType<JsonObject>()) Console.WriteLine($"  cast: {c["role"]}: {c["character"]?["en"]} / {c["character"]?["zh"]}; actor {c["actor"] ?? "-"}; cluster {c["cluster"]}");
             var names = (await store.ListAsync(paths.Video(id, "entry/"), false, false, default)).Select(b => b.Name).OrderBy(x => x, StringComparer.Ordinal).ToList();
             long total = 0; int n = 0;
-            foreach (var name in names) { var c = await store.GetAsync(name, default); if (c == null) { Console.WriteLine("  blob MISSING " + name); continue; } n++; total += c.Data.Length; if (covers != null && name.EndsWith("/entry/cover.jpg")) { Directory.CreateDirectory(covers); await File.WriteAllBytesAsync(Path.Combine(covers, id + ".jpg"), c.Data, default); Console.WriteLine($"  cover saved: {Path.GetFullPath(Path.Combine(covers, id + ".jpg"))} ({c.Data.Length} bytes)"); } }
-            Console.WriteLine($"  blobs under entry/: {n} readable of {names.Count} listed, {total} bytes");
+            foreach (var name in names) { n++; if (covers != null && name.EndsWith("/entry/cover.jpg")) { await StoreMeter.Current.PaceAsync("describe readback cover", default); var c = await store.GetAsync(name, default); if (c == null) { Console.WriteLine("  cover MISSING " + name); continue; } total += c.Data.Length; Directory.CreateDirectory(covers); await File.WriteAllBytesAsync(Path.Combine(covers, id + ".jpg"), c.Data, default); Console.WriteLine($"  cover saved: {Path.GetFullPath(Path.Combine(covers, id + ".jpg"))} ({c.Data.Length} bytes)"); } }
+            Console.WriteLine($"  blobs under entry/: {names.Count} listed (cover {total} bytes)");
         }
         return 0;
     }
