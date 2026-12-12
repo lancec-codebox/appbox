@@ -32,7 +32,7 @@ public static class EnsureCommand
         var suffix = variant switch { "cpu" => "", "fdd" => "-fdd", "gpu" => "-gpu", _ => throw new ArgumentException($"unknown variant '{variant}' (cpu, gpu, fdd)") };
         if (variant == "gpu" && win) throw new ArgumentException("the gpu variant is linux-x64 only");
         var asset = $"indexnode-{version}-{rid}{suffix}{(win ? ".exe" : "")}";
-        var dir = a.Get("dir") ?? Path.Combine(Environment.GetEnvironmentVariable("INDEXNODE_CONFIG_DIR") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "indexnode"), "versions", $"{version}{suffix}");
+        var dir = a.Get("dir") ?? Path.Combine(DataRoot.EnsureRoot(), "versions", $"{version}{suffix}");
         var exe = Path.Combine(dir, win ? "indexnode.exe" : "indexnode");
         if (!dev && File.Exists(exe) && File.Exists(exe + ".ok")) { Console.WriteLine(exe); return 0; }
 

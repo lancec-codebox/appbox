@@ -77,7 +77,8 @@ public static class MedusaSetup
         return sb.ToString();
     }
 
-    public static string DefaultDir() => OperatingSystem.IsWindows()
+    public static string DefaultDir() => DataRoot.Under("setup", LegacyDir);
+    static string LegacyDir() => OperatingSystem.IsWindows()
         ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "indexnode", "setup")
         : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "share", "indexnode", "setup");
 

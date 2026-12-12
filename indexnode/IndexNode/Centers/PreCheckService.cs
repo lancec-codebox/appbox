@@ -235,7 +235,7 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
             ["ok"] = true, ["name"] = "indexnode", ["version"] = version, ["pid"] = Environment.ProcessId, ["indexVersion"] = indexVersion < 0 ? null : indexVersion, ["models"] = new JsonArray(analyzer.Loaded.Select(m => (JsonNode?)m).ToArray()),
             ["uptimeSeconds"] = Math.Round((DateTimeOffset.UtcNow - started).TotalSeconds, 1), ["threads"] = threads, ["requests"] = Interlocked.Read(ref requests), ["searches"] = Interlocked.Read(ref searches), ["failures"] = Interlocked.Read(ref failures),
             ["framesCache"] = FramesCache.Current?.Stats(), ["codesScan"] = StreamedCodesScan.Current?.Health(), ["clip"] = ClipText?.Counters(), ["captures"] = Capture?.Counters(), ["export"] = export?.Counters(), ["clipExport"] = ClipOut?.Counters(), ["actorExport"] = ActorOut?.Counters(),
-            ["workingSetMB"] = Process.GetCurrentProcess().WorkingSet64 / (1024 * 1024),
+            ["workingSetMB"] = Process.GetCurrentProcess().WorkingSet64 / (1024 * 1024), ["disk"] = DiskCommand.CachedJson(),
             ["blockCache"] = new JsonObject { ["entries"] = b.Entries, ["mb"] = b.Bytes / (1024 * 1024), ["maxMb"] = b.MaxBytes / (1024 * 1024), ["hits"] = b.Hits, ["misses"] = b.Misses },
         };
     }

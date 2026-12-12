@@ -187,7 +187,7 @@ public class CdpTests
         var cfg = new BrowserConfig { ProfileDir = "/p", Port = 9333 };
         var a = BrowserLauncher.Args(cfg, false, "https://accounts.google.com", "https://www.youtube.com");
         Assert.DoesNotContain(a, x => x.StartsWith("--headless"));
-        Assert.Equal(["--user-data-dir=/p", "--remote-debugging-port=9333", "--no-first-run", "https://accounts.google.com", "https://www.youtube.com"], a);
+        Assert.Equal(["--user-data-dir=/p", "--disk-cache-size=268435456", "--remote-debugging-port=9333", "--no-first-run", "https://accounts.google.com", "https://www.youtube.com"], a);
         Assert.Contains("--headless=new", BrowserLauncher.Args(cfg, true));
     }
 

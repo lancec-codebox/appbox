@@ -45,7 +45,8 @@ public static class Publish
     public const string Version = "publish-1";
     public const int Sscd = 512;
 
-    public static string DefaultOut() => OperatingSystem.IsWindows()
+    public static string DefaultOut() => DataRoot.Under("site", LegacyOut);
+    static string LegacyOut() => OperatingSystem.IsWindows()
         ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "indexnode", "site")
         : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "share", "indexnode", "site");
 

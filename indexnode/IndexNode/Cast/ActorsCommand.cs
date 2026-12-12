@@ -57,7 +57,7 @@ public static class ActorsCommand
         {   // 0.13.146 (dev, read-only): the service's actor search for local pictures, without a server: the faces of each picture and the nearest actors (the actor index, or with --people-lookup the people index); --input-local reads the index from a folder (what `actors people --out-local` wrote)
             var wcfg = NodeConfig.Load(); using var whttp = Commands.NewHttp(); var wpaths = new Paths(a.Get("prefix") ?? "index/");
             IStore wstore = a.Get("input-local") is { } il ? new LocalStore(Path.GetFullPath(il)) : CentersCommands.OpenStore(a).Item2;
-            var look = new LookServer(wstore, wpaths, new Tools(whttp, wcfg), whttp, new SearchIndexCache(Path.Combine(Path.GetTempPath(), "who-" + Guid.NewGuid().ToString("N")[..8]), TimeSpan.FromMinutes(5)), a.Get("threads") is { } wt ? int.Parse(wt) : wcfg.EffectiveThreads) { People = a.Has("people-lookup") };
+            var look = new LookServer(wstore, wpaths, new Tools(whttp, wcfg), whttp, new SearchIndexCache(DiskCommand.WhoCache(), TimeSpan.FromMinutes(5)), a.Get("threads") is { } wt ? int.Parse(wt) : wcfg.EffectiveThreads) { People = a.Has("people-lookup") };
             if (look.People) Console.WriteLine("warm: " + await look.WarmPeopleAsync(CancellationToken.None));   // 0.13.149: the load `serve` does at start, so the first picture's timings are a search, not the load
             foreach (var img in a.Positional.Skip(1))
             {

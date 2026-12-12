@@ -111,6 +111,7 @@ public static class Program
         indexnode videos aggregate [--dry-run] [--threads N]   (builds index/data/videos.agg, one block per upload, from the per-upload video.json files, and writes videos/<id>/stretches.json; per-upload files are never changed)
         indexnode videos backfill [--dry-run] [--threads N]   (0.13.2: create index/videos/<id>/video.json for every upload that has none, from idx_summary, info.json, precheck.json, transcribe.zip and the AI probe; create-only; a video under an active claim is skipped and reported. Run once, from a westus2 node, before the search-index job relies on it)
         (a video id that starts with '-': --video=<id>, or put it after a bare --, e.g. indexnode classify set drama -- --QfpuGhs0U)
+        indexnode disk [--json]   (2026-12-12, read only: every local folder under the data root, its size, byte cap, what evicts it and its drive's free space. INDEXNODE_DATA_DIR=<dir> puts config, tools, caches, logs and temp all there; caps: index.local-cache-gb, disk.frame-codes-gb, disk.search-cache-gb, disk.temp-gb)
         indexnode repack [--videos <id>,<id>] [--dry] [--delete-loose] [--parallel <cores>]   one-off 0.9 -> 0.10.0 layout conversion (run on a node with all nodes stopped)
         indexnode process --job <id> [--steps cast,describe] [--threads N] [--ai-...]   (redo steps of one processed job in the store: real-data run; then 'publish --job <id>')
         indexnode describe ending --backfill [--dry-run N] [--limit N]   (0.10.4: adds the story ending to existing describe.zip; several dramas per AI call; --dry-run N prints the first prompt of N dramas, no AI call, nothing written)
@@ -167,7 +168,9 @@ public static class Program
             if (a.Positional.Count == 0 || a.Has("help")) { Console.WriteLine(Usage); return a.Has("help") ? 0 : 2; }
             var cmd = a.Positional[0].ToLowerInvariant();
             a.Positional.RemoveAt(0);
+            try { DataRoot.ApplyTemp(); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Console.Error.WriteLine("indexnode: cannot use the data dir's tmp (" + e.Message + ")"); return 1; }   // 2026-12-12: INDEXNODE_DATA_DIR: temp files too go under the root
             try { FramesCache.Configure(NodeConfig.Load()); } catch (Exception e) when (e is not OperationCanceledException) { }
+            if (cmd != "disk") try { var dcfg = NodeConfig.Load(); if (cmd is "run" or "serve" or "precheck-serve") DiskCommand.StartPeriodic(dcfg); else { var ds = DiskCommand.Enforce(dcfg); if (ds.Length > 0) Console.Error.WriteLine(ds); } } catch (Exception e) when (e is not OperationCanceledException) { }   // 2026-12-12: stale temp swept and the caches evicted to their caps at start (a node: again every 10 minutes)
             try { CacheMirror.Current = CacheMirror.FromEnvironment(Environment.GetEnvironmentVariable(NodeConfig.NodeNameEnv) ?? Environment.MachineName); } catch (Exception e) when (e is not OperationCanceledException) { Console.Error.WriteLine("indexnode: no cache mirror (" + e.Message + ")"); }   // 0.13.91
             try { RestStore.ClientName = ClientName(a.Get("node-name") ?? NodeConfig.Load().NodeName); } catch (Exception e) when (e is not OperationCanceledException) { RestStore.ClientName = ClientName(null); }   // 0.13.80: x-indexnode-node for the storage proxy
             StoreMeter.Current.Limits = NodeConfig.TryLoadStorageLimits();   // 0.13.18: the breaker settings (config storage.*)
@@ -211,6 +214,7 @@ public static class Program
                 "clip" => await ClipCommand.RunAsync(a),   // 2026-12-10: clip segments: dry-run, write-sample (index-test/ only), search
                 "stages" => await StagesCommand.RunAsync(a),
                 "ensure" => await EnsureCommand.RunAsync(a),
+                "disk" => await DiskCommand.RunAsync(a),   // 2026-12-12: read only: each local folder's size, cap and its drive's free space
                 "repack" => await Commands.RepackAsync(a),
                 "jobs" => await JobsCommand.RunAsync(a),
                 "trash" => await JobsCommand.TrashAsync(a),
@@ -1516,6 +1520,9 @@ public static class Commands
                 case "actors.index-max-wait-minutes": { var n = int.Parse(val); if (n < 0) throw new ArgumentException("actors.index-max-wait-minutes must be 0 or more"); (file.Actors ??= new()).IndexMaxWaitMinutes = n; break; }
                 case "search.keep-versions": case "search.keepversions": { var kv = int.Parse(val); if (kv < 0) throw new ArgumentException("search.keep-versions must be 0 or more"); (file.Search ??= new()).KeepVersions = kv; break; }
                 case "index.local-cache-gb": { var gb = double.Parse(val, System.Globalization.CultureInfo.InvariantCulture); if (gb < 0) throw new ArgumentException("index.local-cache-gb must be 0 or more"); (file.Search ??= new()).LocalCacheGb = gb; break; }
+                case "disk.frame-codes-gb": { var gb = double.Parse(val, System.Globalization.CultureInfo.InvariantCulture); if (gb < 0) throw new ArgumentException("disk.frame-codes-gb must be 0 (no cap) or more"); (file.Disk ??= new()).FrameCodesGb = gb; break; }
+                case "disk.search-cache-gb": { var gb = double.Parse(val, System.Globalization.CultureInfo.InvariantCulture); if (gb < 0) throw new ArgumentException("disk.search-cache-gb must be 0 (no cap) or more"); (file.Disk ??= new()).SearchCacheGb = gb; break; }
+                case "disk.temp-gb": { var gb = double.Parse(val, System.Globalization.CultureInfo.InvariantCulture); if (gb < 0) throw new ArgumentException("disk.temp-gb must be 0 (no cap) or more"); (file.Disk ??= new()).TempGb = gb; break; }
                 case "scan.mode": { var m = val.Trim().ToLowerInvariant(); if (m is not ("fast" or "exact")) throw new ArgumentException("scan.mode must be fast or exact"); (file.Search ??= new()).ScanMode = m; break; }
                 case "scan.rerank": { var rr = int.Parse(val); if (rr < 1) throw new ArgumentException("scan.rerank must be 1 or more"); (file.Search ??= new()).ScanRerank = rr; break; }
                 case "retain.enabled": (file.PreCheck ??= new()).RetainEnabled = bool.Parse(val); break;

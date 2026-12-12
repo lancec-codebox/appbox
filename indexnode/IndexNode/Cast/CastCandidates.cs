@@ -84,6 +84,7 @@ public static class CastCandidates
         var work = Path.Combine(Path.GetTempPath(), "cast-candidates-frames", id);
         // only the manifest and chunk indexes come down; the frames the candidates need are read by byte range (a few hundred of about 8,000), after the ghost chunks are hydrated
         Directory.CreateDirectory(work);
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => { try { Directory.Delete(work, true); } catch { } };   // 2026-12-12: scratch, gone when the command ends
         var man = await Read("frames/manifest.json") ?? throw new InvalidOperationException($"{id}: no frames/");
         await File.WriteAllBytesAsync(Path.Combine(work, "manifest.json"), man, ct);
         foreach (var c in JsonDocument.Parse(man).RootElement.GetProperty("chunks").EnumerateArray()) { var n = c.GetProperty("chunk").GetString()!; await File.WriteAllBytesAsync(Path.Combine(work, n + ".json"), await Read($"frames/{n}.json") ?? throw new InvalidOperationException($"{id}: frames/{n}.json is missing"), ct); }

@@ -87,7 +87,8 @@ public sealed class RollingFile
         size += bytes;
     }
 
-    public static string DefaultDir() => OperatingSystem.IsWindows()
+    public static string DefaultDir() => DataRoot.Under("logs", LegacyDir);
+    static string LegacyDir() => OperatingSystem.IsWindows()
         ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "indexnode", "logs")
         : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "share", "indexnode", "logs");
 

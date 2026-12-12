@@ -50,6 +50,7 @@ public static class FaceFrames
             index.Add(new JsonObject { ["face"] = face, ["t"] = Math.Round(t, 1), ["file"] = file });
         }
         File.WriteAllText(Path.Combine(outDir, "index.json"), index.ToJsonString(Roster.Pretty));
+        try { Directory.Delete(work, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }   // 2026-12-12: the manifest and chunk indexes are scratch
         return index.Count;
     }
 
