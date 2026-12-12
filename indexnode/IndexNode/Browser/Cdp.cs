@@ -148,6 +148,7 @@ public static class BrowserLauncher
         var a = new List<string>();
         if (headless) a.Add("--headless=new");
         a.Add("--user-data-dir=" + cfg.ResolveProfileDir());
+        a.Add("--disk-cache-size=268435456");   // 2026-12-12: the browser's HTTP cache is capped (256 MB) like every other local cache
         a.Add("--remote-debugging-port=" + cfg.ResolvePort());
         a.Add("--no-first-run");
         if (headless && OperatingSystem.IsLinux() && Environment.UserName == "root") a.Add("--no-sandbox");

@@ -85,21 +85,17 @@ public sealed class NodeConfig
     /// <summary>0.13.170: claude-serve settings (parallel); --parallel and INDEXNODE_CLAUDE_PARALLEL override.</summary>
     public ClaudeServeConfig? ClaudeServe { get; set; }
 
+    /// <summary>2026-12-12: byte caps of the local caches (config disk.*); the frames cache keeps search.localCacheGb.</summary>
+    public DiskSettings? Disk { get; set; }
+    [JsonIgnore] public DiskSettings DiskCaps => Disk ?? new();
+
     /// <summary>When false the node never downloads models by itself: a step whose model files are missing is not advertised and its jobs are not claimed.</summary>
     public bool ModelsAutoDownload { get; set; } = true;
 
     [JsonIgnore] public static JsonSerializerOptions Json { get; } = new() { WriteIndented = true, PropertyNameCaseInsensitive = true, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
 
-    public static string ConfigDir()
-    {
-        var env = Environment.GetEnvironmentVariable("INDEXNODE_CONFIG_DIR");
-        if (!string.IsNullOrEmpty(env)) return env;
-        if (OperatingSystem.IsWindows())
-            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "indexnode");
-        var xdg = Environment.GetEnvironmentVariable("XDG_CONFIG_HOME");
-        var home = string.IsNullOrEmpty(xdg) ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config") : xdg;
-        return Path.Combine(home, "indexnode");
-    }
+    /// <summary>The root of everything local: INDEXNODE_DATA_DIR, else INDEXNODE_CONFIG_DIR, else the per-OS folder (see <see cref="DataRoot"/>).</summary>
+    public static string ConfigDir() => DataRoot.Dir();
 
     public static string ConfigPath() => Path.Combine(ConfigDir(), "config.json");
     public static string ToolsDir() => Path.Combine(ConfigDir(), "tools");
@@ -287,7 +283,8 @@ public sealed class BrowserConfig
 
     public const int DefaultPort = 9333;
 
-    public static string DefaultProfileDir() => OperatingSystem.IsWindows()
+    public static string DefaultProfileDir() => DataRoot.Under("brave-profile", LegacyProfileDir);
+    static string LegacyProfileDir() => OperatingSystem.IsWindows()
         ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "indexnode", "brave-profile")
         : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "share", "indexnode", "brave-profile");
 
@@ -335,4 +332,16 @@ public sealed class SearchSettings
 public sealed class ClaudeServeConfig
 {
     public int? Parallel { get; set; }
+}
+
+/// <summary>2026-12-12 (config disk.*): the byte caps of the local caches, in GB, oldest file evicted first; 0 = no cap. The frames cache is search.localCacheGb (index.local-cache-gb). Required model and tool files are never evicted, only counted.</summary>
+public sealed class DiskSettings
+{
+    /// <summary>disk.frame-codes-gb: the frame-codes mirror (frame-codes/).</summary>
+    public double FrameCodesGb { get; set; } = 20;
+    /// <summary>disk.search-cache-gb: the downloaded search index versions (search-cache/); only the loaded version stays, so this is a safety cap.</summary>
+    public double SearchCacheGb { get; set; } = 2;
+    /// <summary>disk.temp-gb: IndexNode's temp folder (work folders, downloads, zips, frames, ffmpeg and yt-dlp scratch).</summary>
+    public double TempGb { get; set; } = 20;
+    public static long Bytes(double gb) => gb <= 0 ? 0 : (long)(gb * (1L << 30));
 }
