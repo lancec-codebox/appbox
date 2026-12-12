@@ -93,6 +93,25 @@ public static class DataRoot
         return (n, freed);
     }
 
+    /// <summary>The temp folder's eviction: whole top-level entries (a work folder or a loose file) whose newest write anywhere inside is at least <paramref name="minAge"/> old, oldest first, until the folder is at most <paramref name="maxBytes"/>. Never part of a folder, never an entry with a recent write (a long job's files). Returns (entries deleted, bytes freed, bytes still in use). maxBytes of 0 or less: no cap.</summary>
+    public static (int Entries, long Bytes, long Remaining) TrimTemp(string dir, long maxBytes, TimeSpan minAge, Func<DateTime>? now = null)
+    {
+        if (maxBytes <= 0 || !Directory.Exists(dir)) return (0, 0, 0);
+        var clock = (now ?? (() => DateTime.UtcNow))();
+        var items = new List<(string Path, DateTime Newest, long Size)>();
+        try { foreach (var e in Directory.EnumerateFileSystemEntries(dir)) items.Add((e, Newest(e), Size(e))); }
+        catch (IOException) { return (0, 0, 0); } catch (UnauthorizedAccessException) { return (0, 0, 0); }
+        long total = items.Sum(i => i.Size); int n = 0; long freed = 0;
+        foreach (var i in items.OrderBy(i => i.Newest))
+        {
+            if (total <= maxBytes) break;
+            if (clock - i.Newest < minAge) continue;
+            try { if (Directory.Exists(i.Path)) Directory.Delete(i.Path, true); else File.Delete(i.Path); total -= i.Size; freed += i.Size; n++; }
+            catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
+        return (n, freed, Math.Max(0, total));
+    }
+
     static void PruneEmptyDirs(string dir)
     {
         try { foreach (var d in Directory.GetDirectories(dir, "*", SearchOption.AllDirectories).OrderByDescending(x => x.Length)) try { if (!Directory.EnumerateFileSystemEntries(d).Any()) Directory.Delete(d); } catch (IOException) { } }

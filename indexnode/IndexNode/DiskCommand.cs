@@ -12,6 +12,8 @@ public static class DiskCommand
     public static readonly TimeSpan Every = TimeSpan.FromMinutes(10);
     /// <summary>A cache file written this recently is in use and is not evicted.</summary>
     public static readonly TimeSpan Protect = TimeSpan.FromMinutes(10);
+    /// <summary>A temp entry (folder or file) whose newest write is younger than this is never evicted.</summary>
+    public static readonly TimeSpan TempMinAge = TimeSpan.FromHours(1);
 
     public sealed record Row(string Name, string Path, string Kind, long? CapBytes, string Evicts, long Bytes, long? DriveFreeBytes, string Drive)
     {
@@ -89,7 +91,10 @@ public static class DiskCommand
         Note("frames-cache", DataRoot.Trim(System.IO.Path.Combine(root, "frames-cache"), DiskSettings.Bytes(cfg.Search?.LocalCacheGb ?? 20), Protect, f => !f.Name.EndsWith(".bin", StringComparison.OrdinalIgnoreCase), now));
         Note("frame-codes", DataRoot.Trim(System.IO.Path.Combine(root, "frame-codes"), DiskSettings.Bytes(d.FrameCodesGb), Protect, null, now));
         Note("search-cache", DataRoot.Trim(System.IO.Path.Combine(root, "search-cache"), DiskSettings.Bytes(d.SearchCacheGb), Protect, null, now));
-        Note("tmp", DataRoot.Trim(DataRoot.Custom ? DataRoot.TempRoot() : System.IO.Path.Combine(DataRoot.TempRoot(), "indexnode"), DiskSettings.Bytes(d.TempGb), Protect, null, now));
+        // temp: whole top-level entries only, and only when nothing in them was written for an hour (a describe run holds its folder for 15+ minutes)
+        var t = DataRoot.TrimTemp(DataRoot.Custom ? DataRoot.TempRoot() : System.IO.Path.Combine(DataRoot.TempRoot(), "indexnode"), DiskSettings.Bytes(d.TempGb), TempMinAge, now);
+        Note("tmp", (t.Entries, t.Bytes));
+        if (DiskSettings.Bytes(d.TempGb) is > 0 and var cap && t.Remaining > cap) sb.Append($" tmp over cap: {t.Remaining / (double)(1L << 30):0.#} GB in use;");
         return sb.Length == 0 ? "" : "disk:" + sb.ToString().TrimEnd(';');
     }
 
