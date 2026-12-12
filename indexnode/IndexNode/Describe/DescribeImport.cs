@@ -12,7 +12,6 @@ namespace IndexNode;
 public static class DescribeImport
 {
     /// <summary>The pause after each upload that touched the store.</summary>
-    public static int PaceMs = 2000;
     public sealed record Blob(string Name, int Bytes);
     public sealed record Item(string Upload, string Action, string Why, string? RunDir, List<Blob> Blobs, int Reads, int Writes, int TableReads, int TableWrites, string? Cover, string? CoverCast, List<string> Notes)
     {
@@ -68,6 +67,14 @@ public static class DescribeImport
         return t;
     }
 
+    /// <summary>THE plan of a finished run, built the same way by `describe import` and the live stage (entryVersion set).</summary>
+    public static (Entry.PlanV3? Plan, List<string> Bad) BuildPlan(string run, string id, string nowUtc, string work, bool allowUnfixed, string dramaKey)
+    {
+        var (plan, bad) = WindowedEntry.Plan(run, id, nowUtc, work, allowUnfixed, dramaKey: dramaKey, problems: []);
+        if (plan != null) plan.Upload.Row["entryVersion"] = Entry.EntryVersion;
+        return (plan, bad);
+    }
+
     /// <summary>True when the row already carries this entry (same version and source): the writer skips it.</summary>
     public static bool Current(TableRow? row, JsonObject planRow) =>
         row != null && row.Num("entryVersion") is { } v && planRow["entryVersion"] is JsonValue pv && (pv.TryGetValue<int>(out var pvi) ? v == pvi : pv.TryGetValue<double>(out var pvd) && v == pvd) && row.Str("entrySource") is { } s && s == (string?)planRow["entrySource"];
@@ -107,13 +114,13 @@ public static class DescribeImport
         if (loserOf != null) return Done("duplicate", $"same drama group as {loserOf}, which writes the group's entry ({(EntryDrama.For(groups, id).Canonical == loserOf ? "the canonical" : "more matched screen time")})");
         var pick = EntryDrama.For(groups, id);
         notes.Add("drama: " + pick.Why);
-        var (plan, bad) = WindowedEntry.Plan(run, id, nowUtc, Path.Combine(work, id), false, dramaKey: pick.DramaKey, problems: []);
+        var (plan, bad) = BuildPlan(run, id, nowUtc, Path.Combine(work, id), false, pick.DramaKey);
         if (plan == null) return Done("refused", "missing input: " + string.Join("; ", bad));
-        plan.Upload.Row["entryVersion"] = Entry.EntryVersion;
         notes.AddRange(plan.Upload.Notes);
+        await StoreMeter.Current.PaceAsync("describe import version check", ct);
         var cur = await table.GetAsync(Entry.DramaPartition, pick.DramaKey, Entry.VersionFields, ct); tr++;
         if (Current(cur, plan.DramaRow)) return Done("skip", $"drama {pick.DramaKey} already has entryVersion {Entry.EntryVersion} from this source");
-        var (cnotes, cover, ops) = await CommitAsync(store, table, paths, id, run, plan, det, dry, null, ct);
+        var (cnotes, cover, ops) = await CommitAsync(store, table, paths, id, run, plan, det, dry, p => StoreMeter.Current.PaceAsync("describe import write", p), ct);
         notes.AddRange(cnotes);
         if (coversOut != null && cover != null) { Directory.CreateDirectory(coversOut); await File.WriteAllBytesAsync(Path.Combine(coversOut, id + ".jpg"), cover, ct); }
         var blobs = plan.Upload.Blobs.Select(kv => new Blob(kv.Key, kv.Value.Length)).OrderBy(b => b.Name, StringComparer.Ordinal).ToList();
@@ -140,7 +147,6 @@ public static class DescribeImport
             catch (Exception e) when (e is not OperationCanceledException) { it = new(id, "refused", "error: " + e.Message, run, [], 0, 0, 0, 0, null, null, []); }
             if (others.Count > 0) it.Notes.Add("also in " + string.Join(", ", others) + " (this run is used)");
             items.Add(it); each?.Invoke(it);
-            if (it.Reads + it.Writes > 0) await Task.Delay(PaceMs, ct);   // ~5 real ops per upload (meta, tags, get, table): stay well under the 200/min storage breaker
         }
         return items;
     }

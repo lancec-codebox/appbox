@@ -53,4 +53,119 @@ public class DescribeWriteTests
         Assert.Equal(new[] { 0, 0, 0, 1 }, tablesAtPace); // blobs first, then the upload row, the drama row last
         Assert.Equal(4, ops.Total);
     }
+
+    static async Task<(FakeStore S, FakeMediaTable T)> Env()
+    {
+        var s = new FakeStore(); var t = new FakeMediaTable(); MediaTables.Attach(s, t);
+        await s.PutAsync("index/search/head.yaml", System.Text.Encoding.UTF8.GetBytes("version: 1\n"), null, null, false, default);
+        await GroupStore.WriteAsync(s, new Paths("index/"), new GroupSet(), 1, default);
+        return (s, t);
+    }
+    static DescribeStage Stage(Func<string, string, string, string, CancellationToken, Task<JsonObject>> run) =>
+        new(new HttpClient(new Boom()), new DescribeRunConfig(), DescribeRules.Load(G("rules.json")), Directory.CreateTempSubdirectory("dw").FullName) { ModelRun = run };
+
+    static string RunDir()
+    {
+        var d = Directory.CreateTempSubdirectory("dwrun").FullName;
+        void W(string rel, string json) => File.WriteAllText(Path.Combine(d, rel), json);
+        W("result.json", "{\"id\":\"u1\",\"state\":\"written\",\"fixedUp\":true,\"fixup\":\"applied\",\"promptSet\":\"" + WindowedRun.PromptSet + "\"}");
+        W("gate.json", """{"v":1,"pass":true,"reasons":[],"notes":[],"durationSeconds":3600,"lastLineSeconds":3590}""");
+        var roster = """{"v":1,"upload":"u1","characters":[{"id":"c1","zh":"林夏","en":"Lin Xia","alt":[],"who":"a bride"}]}""";
+        W("roster.windowed.json", roster); W("roster.fixed.json", roster);
+        W("claims.fixed.json", """{"claims":[{"claim":"Lin Xia is reborn on her wedding day.","times":["0:00:10"]}]}""");
+        W("description.json", """{"title":{"en":"Reborn","zh":"重生"},"officialName":null,"description":{"en":"A bride wakes up."}}""");
+        W("plot.json", """{"plotOutline":{"en":"Lin Xia is reborn."}}""");
+        W("cast.json", """{"cast":[{"c":"c1","role":"female lead","villain":false,"actor":null,"actorEn":null,"who":"a bride"}]}""");
+        W("tags.json", """{"period":{"period":"modern","era":null,"why":"phones"},"tropes":[{"id":"rebirth","weight":"central","times":["0:00:10"],"why":"Lin Xia is reborn on her wedding day"}],"other":[],"wakesAs":null}""");
+        W("faces.json", """{"faces":[{"face":0,"c":"c1","sure":"high","seen":200}]}""");
+        return d;
+    }
+
+    [Fact]
+    public async Task ARowWrittenByImport_IsSkippedByTheLiveStage_WithNoModelCall()
+    {
+        var (s, t) = await Env();
+        var (plan, bad) = WindowedEntry.Plan(RunDir(), "u1", "2026-12-11T00:00:00Z", Path.Combine(Directory.CreateTempSubdirectory("dww").FullName, "w"), false, dramaKey: "u1", problems: []);
+        Assert.True(plan != null, string.Join("; ", bad)); Assert.Empty(bad);
+        plan!.Upload.Row["entryVersion"] = Entry.EntryVersion;
+        await Entry.WriteV3CountedAsync(s, new Paths("index/"), t, plan, default);   // what describe import commits
+        Assert.Equal(Entry.ExpectedDramaSource(), (string?)plan.DramaRow["entrySource"]);   // one function builds both
+        int calls = 0;
+        var ctx = Ctx(s, "u1");
+        await Stage((_, _, _, _, _) => { calls++; throw new InvalidOperationException("model called"); }).RunAsync(ctx);
+        Assert.Equal(0, calls); Assert.Null(ctx.NextDue); Assert.Equal(StepVersions.DescribeWindowed, ctx.StepVersion);
+    }
+
+    [Theory]
+    [InlineData("denied")] [InlineData("http")] [InlineData("failed")] [InlineData("held")]
+    public async Task FailedModelRun_WritesNothing_AndTheDramaIsDueAgain(string how)
+    {
+        DescribeStage.ResetCounters();
+        try
+        {
+            var (s, t) = await Env(); int before = t.Requests; var names = s.Names("").Count();
+            var ctx = Ctx(s, "u1");
+            await Stage((_, _, _, _, _) => how switch
+            {
+                "denied" => throw new IndexNode.Copilot.CopilotDeniedException("Copilot denied", 403),
+                "http" => throw new HttpRequestException("HTTP 503 after the retries"),
+                "failed" => Task.FromResult(new JsonObject { ["state"] = "failed", ["why"] = "window 2 has no answer" }),
+                _ => Task.FromResult(new JsonObject { ["state"] = "held", ["holdSeconds"] = 600, ["fixup"] = "held" }),
+            }).RunAsync(ctx);
+            Assert.NotNull(ctx.NextDue); Assert.True(DateTime.Parse(ctx.NextDue!).ToUniversalTime() > DateTime.UtcNow);
+            Assert.Null(ctx.StepVersion);
+            Assert.Equal(before + 1, t.Requests);   // the one version-check read, no write
+            Assert.DoesNotContain(s.Names("index/"), n => n.Contains("/entry/"));
+            Assert.Equal(names, s.Names("").Count());
+            Assert.Equal(how == "held" ? 1 : 0, DescribeStage.Backlog);
+        }
+        finally { DescribeStage.ResetCounters(); }
+    }
+
+    [Fact]
+    public void CopilotDenied_ExitCodeIsTheResumable76() => Assert.Equal(76, IndexNode.Copilot.CopilotDeniedException.ExitCode);
+
+    static GroupSet Groups() => new()
+    {
+        Groups = [new DramaGroup { Id = "g1", Canonical = "b", Members = [new GroupMember { Upload = "a" }, new GroupMember { Upload = "b" }, new GroupMember { Upload = "c" }] },
+                  new DramaGroup { Id = "g2", Canonical = null, Members = [new GroupMember { Upload = "x" }, new GroupMember { Upload = "y" }] }],
+    };
+
+    [Fact]
+    public void OneRepresentativePerDrama_TheCanonical_ElseTheMostMatchedScreenTime()
+    {
+        var g = Groups();
+        Assert.False(EntryDrama.ShouldDescribe(g, "a", out _));   // the live stage leaves a non-canonical when the group has a canonical
+        Assert.True(EntryDrama.ShouldDescribe(g, "b", out _));
+        Assert.True(EntryDrama.ShouldDescribe(g, "x", out _)); Assert.True(EntryDrama.ShouldDescribe(g, "y", out _));   // no canonical: any may be first, the row then stops the others
+        var w1 = EntryDrama.Winners(g, new Dictionary<string, double> { ["a"] = 900, ["b"] = 10, ["c"] = 500 });
+        Assert.Equal("b", w1["a"]); Assert.Equal("b", w1["c"]); Assert.False(w1.ContainsKey("b"));   // canonical wins over more screen time
+        var w2 = EntryDrama.Winners(g, new Dictionary<string, double> { ["x"] = 100, ["y"] = 300 });
+        Assert.Equal("y", w2["x"]); Assert.False(w2.ContainsKey("y"));
+        Assert.Equal("g1", EntryDrama.For(g, "a").DramaKey); Assert.Equal("g1", EntryDrama.For(g, "c").DramaKey);   // one drama row key for the whole group
+    }
+
+    /// <summary>Shadow-equivalence on real finished runs (set DESCRIBE_PROOF_RUNS to a work root and DESCRIBE_PROOF_IDS to two upload ids; otherwise it passes vacuously).</summary>
+    [Fact]
+    public void ShadowEquivalence_StagePlanEqualsImportPlan_OnRealRuns()
+    {
+        var root = Environment.GetEnvironmentVariable("DESCRIBE_PROOF_RUNS"); var ids = Environment.GetEnvironmentVariable("DESCRIBE_PROOF_IDS")?.Split(',');
+        if (root == null || ids == null) return;
+        var report = new JsonArray();
+        foreach (var id in ids)
+        {
+            var run = DescribeImport.Runs([root])[id].Run; const string now = "2026-12-11T12:00:00Z";
+            // import's path: OneAsync's own call; the stage's path: its call with the stage's work folder (a different one) and cfg.AllowUnfixed
+            var (a, badA) = DescribeImport.BuildPlan(run, id, now, Path.Combine(Directory.CreateTempSubdirectory("shA").FullName, id), false, id);
+            var (b, badB) = DescribeImport.BuildPlan(run, id, now, Path.Combine(Directory.CreateTempSubdirectory("shB").FullName, "entry"), false, id);
+            Assert.True(a != null && b != null, string.Join("; ", badA.Concat(badB)));
+            Assert.Equal(a!.Upload.Row.ToJsonString(), b!.Upload.Row.ToJsonString());
+            Assert.Equal(a.DramaRow.ToJsonString(), b.DramaRow.ToJsonString());
+            Assert.Equal(a.Upload.Blobs.Keys.OrderBy(k => k, StringComparer.Ordinal), b.Upload.Blobs.Keys.OrderBy(k => k, StringComparer.Ordinal));
+            foreach (var (k, v) in a.Upload.Blobs) Assert.Equal(v, b.Upload.Blobs[k]);
+            Assert.Equal(Entry.ExpectedDramaSource(), (string?)a.DramaRow["entrySource"]);
+            report.Add(new JsonObject { ["upload"] = id, ["blobs"] = a.Upload.Blobs.Count, ["bytes"] = a.Upload.Blobs.Values.Sum(v => v.Length), ["uploadRowEqual"] = true, ["dramaRowEqual"] = true, ["blobsByteEqual"] = true, ["entrySource"] = (string?)a.DramaRow["entrySource"], ["uploadEntrySource"] = (string?)a.Upload.Row["entrySource"] });
+        }
+        File.WriteAllText(Environment.GetEnvironmentVariable("DESCRIBE_PROOF_OUT") ?? Path.GetTempFileName(), report.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+    }
 }

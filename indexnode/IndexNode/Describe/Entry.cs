@@ -26,7 +26,9 @@ public static class Entry
     static string V2Source() => "pipeline: " + string.Join(", ", new[] { "roster", "faces", "story", "summary", "cast" }.Select(n => PromptFile.Load(n).Version));
 
     /// <summary>0.13.190: the entryVersion and entrySource a v3 entry written now carries on its drama row (the row the skip check reads), known BEFORE any model call: the version check of a live write needs no run.</summary>
-    public static string ExpectedDramaSource() => V2Source() + ", review, tags, critic";
+    public static string ExpectedDramaSource() => V2Source() + DramaSourceTail;
+    /// <summary>What the v3 steps add to the pipeline source; the drama row's entrySource is V2Source + this (the upload row's later gets the windowed suffix, the drama row's never does).</summary>
+    public const string DramaSourceTail = ", review, tags, critic";
     public const string DramaPartition = "drama";
     public static readonly string[] UploadFields = ["entryTitle", "entryTitleZh", "entryName", "entryNameZh", "entryDescription", "entryPlotOutline", "entryPlotBlob", "entryCast", "entryCuesBlob", "entryClaimsBlob", "entrySource", "entryAt", "entryVersion"];
     /// <summary>A table string property holds at most 32,767 characters; a plot outline over this goes to a blob (entry/plot.en.txt) instead.</summary>
@@ -489,7 +491,7 @@ public static class Entry
         row["entryTags"] = tags.ToJsonString(o); row["entryTagsOther"] = other.ToJsonString(o); row["entryPeriod"] = period?.ToJsonString(o) ?? ""; row["entryWakesAs"] = wakes?.ToJsonString(o) ?? "";
         row["entryFaces"] = entryFaces.ToJsonString(o); row["entryVerdict"] = verdict.ToJsonString(o);
         row["entryCritic"] = new JsonObject { ["decision"] = (string?)critic?["decision"] ?? "off", ["high"] = critic?["high"]?.DeepClone(), ["medium"] = critic?["medium"]?.DeepClone() }.ToJsonString(o);
-        row["entryVersion"] = EntryVersion; row["entrySource"] = (string?)row["entrySource"] + ", review, tags, critic";
+        row["entryVersion"] = EntryVersion; row["entrySource"] = (string?)row["entrySource"] + DramaSourceTail;
         p2.Notes.Add($"v3: {tags.Count} tag(s) ({tags.Count(t => (string?)t!["level"] == "central")} central), {other.Count} other, period {(string?)period?["period"] ?? "none"}, wakes as {(wakes == null ? "none" : string.Join(" + ", ((JsonArray)wakes["roles"]!).Select(x => (string?)x)))}, {entryFaces.Count} named face(s); {((JsonArray?)review["corrections"] ?? []).Count} review correction(s) applied");
         // 0.13.174: the faces call's pick wins (cast/cand_hs_<face>_<k>.jpg, referenced in place); else the cast step's cast/portrait_<face>.jpg as before
         var picked = faces.OfType<JsonObject>().Where(f => f["face"] is JsonValue && PortraitOf(f) is JsonObject).ToDictionary(f => (int)f["face"]!, f => (string)PortraitOf(f)!["headShot"]!);

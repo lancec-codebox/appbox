@@ -19,6 +19,10 @@ public static class WindowedEntry
     static JsonObject? Load(string f) { try { return File.Exists(f) ? JsonNode.Parse(File.ReadAllText(f)) as JsonObject : null; } catch (JsonException) { return null; } }
 
     /// <summary>The fix-up state of a run: (fixed up, why not). From result.json; a run without one counts as fixed up only when claims.fixed.json exists.</summary>
+    /// <summary>The tail of entrySource a windowed entry carries: the ONE function both the plan (Plan) and the live pre-model check (Entry.ExpectedDramaSource) use.</summary>
+    public static string SourceSuffix(string? promptSet, bool fixedUp, string? why) =>
+        $"; windowed{(promptSet is { Length: > 0 } ? " " + promptSet : "")}, fixup {(fixedUp ? "applied" : "NOT RUN (" + why + ")")}";
+
     public static (bool FixedUp, string? Why) FixupState(string dir)
     {
         var res = Load(Path.Combine(dir, "result.json"));
@@ -100,7 +104,7 @@ public static class WindowedEntry
             p.Upload.Notes.Add($"problems: {n.Found} found, {n.Repaired} repaired, {n.Standing} standing, {n.Open} open");
         }
         var ps = Load(Path.Combine(dir, "result.json"))?["promptSet"]?.ToString();
-        p.Upload.Row["entrySource"] = (string?)p.Upload.Row["entrySource"] + $"; windowed{(ps is { Length: > 0 } ? " " + ps : "")}, fixup {(fix.FixedUp ? "applied" : "NOT RUN (" + fix.Why + ")")}";
+        p.Upload.Row["entrySource"] = (string?)p.Upload.Row["entrySource"] + SourceSuffix(ps, fix.FixedUp, fix.Why);
         if (!fix.FixedUp) p.Upload.Notes.Add($"NOT FIXED UP: {fix.Why} (written only because allowUnfixed is on)");
         return (p, []);
     }

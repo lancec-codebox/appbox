@@ -105,7 +105,7 @@ public static class WhatIf
             if (pe.Runnable(now)) { pri = pe.Priority; return null; }   // the ordinary path: the process entry is pending and due
             return pe.State == "pending" ? "not due yet" : "process " + pe.State;
         }
-        if (StageDeps.Derived.Contains(stage) && stage != "process" || stage == "process")
+        if (StageDeps.Derived.Contains(stage) && stage != "process" && !(stage == "describe" && s.Entries.ContainsKey("describe")) || stage == "process")   // 0.13.190: a describe entry that exists is judged by its own state and due time below (the derived path called every pending one "not due yet")
         {
             if (StageDeps.ReadyEntry(st, s, stage, now, ro) is { } re) { pri = re.Priority; return null; }
             if (s.Entries.TryGetValue(stage, out var e))

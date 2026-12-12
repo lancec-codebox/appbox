@@ -6,6 +6,22 @@ namespace IndexNode;
 /// --dry-run: the store and the table are read-only (any write throws); the report says per upload write / skip / refused, the blobs and sizes, and the ops.</summary>
 public static class DescribeImportCommand
 {
+    /// <summary>`describe check --ids a,b,c` (read-only): per upload its drama key and the drama row's entryVersion / entrySource (one table read each; "no row" = no entry yet), and the group's canonical.</summary>
+    public static async Task<int> CheckAsync(Args a)
+    {
+        var ids = (a.Get("only") ?? throw new ArgumentException("describe check --only a,b,c")).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var cfg = NodeConfig.Load(); var http = Commands.NewHttp();
+        var store = new OpCountingStore(new RestStore(http, cfg.Sas!), true); var table = new ReadOnlyMediaTable(new RestMediaTable(http, cfg.MediaTableSas!));
+        var paths = new Paths(a.Get("prefix") ?? "index/"); var groups = await EntryDrama.LoadAsync(store, paths, default);
+        foreach (var id in ids)
+        {
+            var d = EntryDrama.For(groups, id); var row = await table.GetAsync(Entry.DramaPartition, d.DramaKey, Entry.VersionFields, default);
+            var up = await table.GetAsync("upload", id, ["entryVersion", "entryTitle"], default);
+            Console.WriteLine($"{id}: drama {d.DramaKey}; {(EntryDrama.ShouldDescribe(groups, id, out var why) ? "describes" : "NOT the representative")} ({d.Why}); drama row {(row == null ? "none" : "entryVersion " + row.Num("entryVersion") + ", " + row.Str("entrySource"))}; upload row entryVersion {up?.Num("entryVersion")?.ToString() ?? "-"}");
+        }
+        return 0;
+    }
+
     public static async Task<int> RunAsync(Args a)
     {
         var roots = (a.Get("runs") ?? throw new ArgumentException("describe import --runs <root>[,<root>..] [--dry-run] [--only id,..] [--covers <dir>] [--report <file>] [--work <dir>]"))
