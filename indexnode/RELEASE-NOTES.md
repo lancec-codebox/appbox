@@ -1,3 +1,5 @@
+## 0.13.194
+- Describe stage trims a finished drama's work folder to its summary files. New config disk.work-gb (default 20) caps the work folder, oldest finished first, never a held or in-flight one.
 ## 0.13.193
 - One local data root: INDEXNODE_DATA_DIR (default unchanged when unset). Caches are capped (disk.* config) with oldest-first eviction; temp is evicted by whole top-level entries (newest write at least 1 h old), never part of a folder, and logs when still over the cap. New `indexnode disk` command and a `disk` section in the health JSON.
 ## 0.13.192
