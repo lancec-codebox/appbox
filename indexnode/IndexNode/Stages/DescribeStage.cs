@@ -31,6 +31,8 @@ public sealed class DescribeStage(HttpClient http, DescribeRunConfig cfg, Descri
     public static DescribeStage? Current { get; set; }
     /// <summary>0.13.174: the face detector for the cover crop (null: the candidate's stored box).</summary>
     public IFaceDetector? Detector { get; set; }
+    /// <summary>Test hook: replaces the windowed model run (id, src, run, from) so the stage's handling of a failed run can be tested without a model.</summary>
+    internal Func<string, string, string, string, CancellationToken, Task<JsonObject>>? ModelRun { get; set; }
 
     public async Task RunAsync(JobContext ctx)
     {
@@ -52,12 +54,12 @@ public sealed class DescribeStage(HttpClient http, DescribeRunConfig cfg, Descri
         {
             ctx.Report("describe", "gather");
             if (Directory.Exists(dir)) Directory.Delete(dir, true);
-            var g = await DescribeGather.RunAsync(ctx.Store, ctx.Paths, id, src, rules, ct);
-            if (g.FramesNote is { } fn) Log.Info($"describe {id}: {fn}");
+            if (ModelRun == null) { var g = await DescribeGather.RunAsync(ctx.Store, ctx.Paths, id, src, rules, ct);
+            if (g.FramesNote is { } fn) Log.Info($"describe {id}: {fn}"); }
         }
         ctx.Report("describe", from == "fixup" ? "fixup (resumed)" : "windows");
         JsonObject res;
-        try { res = await new WindowedRun(http, cfg, error: s => Log.Info($"describe {id}: {s}")) { GatheredSource = true, RulesHash = rules.Hash }.RunAsync(id, src, run, from, ct); }
+        try { res = ModelRun != null ? await ModelRun(id, src, run, from, ct) : await new WindowedRun(http, cfg, error: s => Log.Info($"describe {id}: {s}")) { GatheredSource = true, RulesHash = rules.Hash }.RunAsync(id, src, run, from, ct); }
         catch (Exception e) when (e is IndexNode.Copilot.CopilotDeniedException or HttpRequestException)
         {   // 0.13.190 (owner): the model calls failed (Copilot denied, 5xx after the retries): nothing is written, the drama stays due (not a failed attempt) and is tried again later
             var at = DateTime.UtcNow.AddMinutes(15);
@@ -72,6 +74,12 @@ public sealed class DescribeStage(HttpClient http, DescribeRunConfig cfg, Descri
             Log.Info($"describe {id}: usage limit on the {((string?)res["repair"] == "held" ? "repair" : "fix-up")}: held until {at:yyyy-MM-ddTHH:mm:ssZ} ({Backlog} upload(s) waiting for a fix-up; the writer's result is kept)");
             ctx.NextDue = at.ToString("yyyy-MM-ddTHH:mm:ssZ"); return;
         }
+        if (state == "failed")
+        {   // 0.13.190 (owner): the writer gave no answer (5xx / usage limit after the retries, ...): nothing is written and the drama stays due
+            var at = DateTime.UtcNow.AddMinutes(15);
+            Log.Info($"describe {id}: the run failed ({res["why"]}); nothing written; due again {at:yyyy-MM-ddTHH:mm:ssZ}");
+            ctx.NextDue = at.ToString("yyyy-MM-ddTHH:mm:ssZ"); return;
+        }
         if (state == "gated") { Log.Info($"describe {id}: gated: {res["why"]}"); ctx.StepVersion = StepVersions.DescribeWindowed; return; }
         if (state != "written") throw new InvalidOperationException($"describe {id}: the run ended {state}: {res["why"]}");
         bool fixedUp = (bool?)res["fixedUp"] == true;
@@ -80,10 +88,9 @@ public sealed class DescribeStage(HttpClient http, DescribeRunConfig cfg, Descri
         // 0.13.171: no content finding refuses: the entry carries the settled problem record; only a missing input is a failure (Transient)
         // 0.13.174 (owner): the described upload's output is the group's entry, keyed by the group
         var pick = EntryDrama.For(groups, id);
-        var (plan, bad) = WindowedEntry.Plan(run, id, Protocol.NowUtc(), Path.Combine(dir, "entry"), cfg.AllowUnfixed == true, dramaKey: pick.DramaKey, problems: []);
+        var (plan, bad) = DescribeImport.BuildPlan(run, id, Protocol.NowUtc(), Path.Combine(dir, "entry"), cfg.AllowUnfixed == true, pick.DramaKey);
         if (plan == null) throw new InvalidOperationException($"describe {id}: missing input for the entry: {string.Join("; ", bad)}");
         var pr = res["problems"] as JsonObject; int pf = (int?)pr?["found"] ?? 0, prp = (int?)pr?["repaired"] ?? 0, pst = (int?)pr?["standing"] ?? 0, pop = (int?)pr?["open"] ?? 0;
-        plan.Upload.Row["entryVersion"] = Entry.EntryVersion;
         // the SAME write as `describe import` (DescribeImport.CommitAsync: cover, portraits, blobs, upload row, drama row last), each write paced by the store meter
         var (wnotes, _, wops) = await DescribeImport.CommitAsync(ctx.Store, table, ctx.Paths, id, run, plan, Detector, false, p => StoreMeter.Current.PaceAsync("describe write", p), ct);
         foreach (var n in wnotes) Log.Info($"describe {id}: {n}");

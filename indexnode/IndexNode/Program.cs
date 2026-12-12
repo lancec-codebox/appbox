@@ -444,7 +444,7 @@ public static class Commands
                 }
             });
         }
-        IReadOnlySet<string>? shadowOnly = a.Get("shadow-describe") is { } sdIds ? File.ReadAllLines(sdIds).Select(l => l.Trim()).Where(l => l.Length > 0 && !l.StartsWith('#')).ToHashSet(StringComparer.Ordinal) : null;
+        IReadOnlySet<string>? shadowOnly = (a.Get("shadow-describe") ?? a.Get("describe-only")) is { } sdIds ? File.ReadAllLines(sdIds).Select(l => l.Trim()).Where(l => l.Length > 0 && !l.StartsWith('#')).ToHashSet(StringComparer.Ordinal) : null;
         var opts = new EngineOptions
         {
             OnlySubjects = shadowOnly,
@@ -474,7 +474,7 @@ public static class Commands
                 else { Console.Error.WriteLine($"indexnode: --with-import {what}: process and group are known"); return 2; }
             }
         }
-        if (shadowOnly is { } only)
+        if (shadowOnly is { } only && a.Get("shadow-describe") != null)
         {   // 0.13.170: the describe proof: describe entries for the listed uploads go to the shadow overlay's queue only; the run claims nothing else
             if (Shadow == null) { Console.Error.WriteLine("indexnode: --shadow-describe needs --shadow"); return 2; }
             await JobQueue.RequireSnapshotAsync(store, paths, default); var dq = new JobQueue(store, paths, "shadow-describe"); await dq.LoadAsync(default);
