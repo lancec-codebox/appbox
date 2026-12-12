@@ -122,6 +122,38 @@ public class DescribeWriteTests
         finally { DescribeStage.ResetCounters(); }
     }
 
+    /// <summary>2026-12-12: a written entry leaves only the summary files in the drama's work folder; a held run keeps the whole folder (the fix-up resumes from it).</summary>
+    [Fact]
+    public async Task WrittenDrama_KeepsOnlyItsSummaryFiles_AHeldOneKeepsEverything()
+    {
+        DescribeStage.ResetCounters();
+        try
+        {
+            var (s, t) = await Env();
+            var template = RunDir();
+            Task<JsonObject> Fake(string state, string id, string src, string run)
+            {
+                Directory.CreateDirectory(src); File.WriteAllBytes(Path.Combine(src, "frames.bin"), new byte[300]);
+                Directory.CreateDirectory(run);
+                foreach (var f in Directory.GetFiles(template)) File.Copy(f, Path.Combine(run, Path.GetFileName(f)), true);
+                File.WriteAllText(Path.Combine(run, "window-01.txt"), "writer output"); File.WriteAllText(Path.Combine(run, "calls.jsonl"), "{}\n"); File.WriteAllText(Path.Combine(run, "problems.json"), """{"found":0,"repaired":0,"standing":0,"open":0,"rows":[]}""");
+                var res = JsonNode.Parse(File.ReadAllText(Path.Combine(run, "result.json")))!.AsObject(); res["state"] = state; if (state == "held") res["holdSeconds"] = 600;
+                File.WriteAllText(Path.Combine(run, "result.json"), res.ToJsonString()); return Task.FromResult(res);
+            }
+            string[] Names(string d) => Directory.EnumerateFiles(d, "*", SearchOption.AllDirectories).Select(p => Path.GetRelativePath(d, p).Replace('\\', '/')).Order().ToArray();
+            DescribeStage stH = null!; stH = Stage((id, src, run, from, _) => Fake("held", id, src, run));
+            await stH.RunAsync(Ctx(s, "u1"));
+            Assert.Contains("run/window-01.txt", Names(stH.WorkDir("u1"))); Assert.Contains("src/frames.bin", Names(stH.WorkDir("u1")));   // held: untouched
+            DescribeStage.ResetCounters();
+            var st = Stage((id, src, run, from, _) => Fake("written", id, src, run));
+            var ctx = Ctx(s, "u2"); await st.RunAsync(ctx);
+            Assert.Equal(StepVersions.DescribeWindowed, ctx.StepVersion); Assert.Equal(1, DescribeStage.Written);
+            var left = Names(st.WorkDir("u2"));
+            Assert.Equal(["run/calls.jsonl", "run/gate.json", "run/problems.json", "run/result.json", "run/v3/gate.json"], left);   // the summary files that exist; the writer's and the gathered files are gone
+        }
+        finally { DescribeStage.ResetCounters(); }
+    }
+
     [Fact]
     public void CopilotDenied_ExitCodeIsTheResumable76() => Assert.Equal(76, IndexNode.Copilot.CopilotDeniedException.ExitCode);
 
