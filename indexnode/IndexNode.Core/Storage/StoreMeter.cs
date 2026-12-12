@@ -207,6 +207,7 @@ public sealed class StoreMeter
         var sc = step.Value;
         lock (gate)
         {
+            if (status == 409 && expectRace.Value > 0 && (op.Contains("[BlobAlreadyExists]") || op.Contains("[LeaseAlreadyPresent]"))) { var rop = op.Replace("[", "?").TrimEnd(']'); Count(total, site, rop, name, false); if (sc != null) Count(sc.Cells, site, rop, name, false); return; }   // 2026-12-12: a claim racing for a lapsed marker: the lost race is the expected answer, shown as "put?BlobAlreadyExists" / "lease?LeaseAlreadyPresent", never a failure
             if (status == 304) { CountNotModified(total, site, op, name); if (sc != null) CountNotModified(sc.Cells, site, op, name); return; }
             var sec = Minute(); Roll(sec);
             Count(total, site, op + "!" + status, name, true); if (sc != null) Count(sc.Cells, site, op + "!" + status, name, true);
@@ -236,6 +237,10 @@ public sealed class StoreMeter
         }
     }
 
+      static readonly AsyncLocal<int> expectRace = new();
+      /// <summary>2026-12-12: inside this scope a 409 BlobAlreadyExists (the create-only put of a claim's active marker, which a lapsed one already holds) or LeaseAlreadyPresent (another lane took the lease first) is an expected lost race: it stays in the op totals, is listed as "op?code", and never counts toward the failure breaker. Every other 409 (and 412) is still a failure.</summary>
+      public static IDisposable ExpectClaimRace() { expectRace.Value++; return new RaceScope(); }
+      sealed class RaceScope : IDisposable { bool done; public void Dispose() { if (!done) { done = true; expectRace.Value--; } } }
     static readonly AsyncLocal<int> expectAbsent = new();
     /// <summary>0.13.174: inside this scope a 404 is an expected absence (a probe for a file that may well not exist, e.g. a predecessor's actor units file): it is listed as "op?404" and never counts toward the failure breaker.</summary>
     public static IDisposable ExpectAbsent() { expectAbsent.Value++; return new Scope(); }
