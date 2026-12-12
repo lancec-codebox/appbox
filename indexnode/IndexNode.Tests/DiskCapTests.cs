@@ -82,7 +82,7 @@ public class DiskCapTests : IDisposable
         var codes = new[] { Put(Path.Combine(data, "frame-codes", "m1"), "log-0001.bin", 600, old.AddHours(-3)), Put(Path.Combine(data, "frame-codes", "m1"), "log-0002.bin", 600, old.AddHours(-1)) };
         var frames = new[] { Put(Path.Combine(data, "frames-cache"), "a.bin", 600, old.AddHours(-3)), Put(Path.Combine(data, "frames-cache"), "b.bin", 600, old.AddHours(-1)) };
         var search = new[] { Put(Path.Combine(data, "search-cache", "v1"), "bits.bin", 600, old.AddHours(-3)), Put(Path.Combine(data, "search-cache", "v2"), "bits.bin", 600, old.AddHours(-1)) };
-        var tmpF = new[] { Put(Path.Combine(data, "tmp", "indexnode"), "w1.dat", 600, old.AddHours(-3)), Put(Path.Combine(data, "tmp", "indexnode"), "w2.dat", 600, old.AddHours(-1)) };
+        var tmpF = new[] { Put(Path.Combine(data, "tmp"), "w1.dat", 600, old.AddHours(-3)), Put(Path.Combine(data, "tmp"), "w2.dat", 600, old.AddHours(-1)) };
         var model = Put(Path.Combine(data, "tools", "models"), "m.onnx", 5000, old.AddDays(-30)); var clip = Put(Path.Combine(data, "clip-metaclip2"), "t.onnx", 5000, old.AddDays(-30));
         double Gb(long bytes) => bytes / (double)(1L << 30);
         var cfg = new NodeConfig { Search = new SearchSettings { LocalCacheGb = Gb(5000) }, Disk = new DiskSettings { FrameCodesGb = Gb(5000), SearchCacheGb = Gb(5000), TempGb = Gb(5000) } };
@@ -97,6 +97,26 @@ public class DiskCapTests : IDisposable
         line = DiskCommand.Enforce(cfg, sweepTemp: false, now: () => DateTime.UtcNow);
         Assert.False(File.Exists(codes[0])); Assert.True(File.Exists(codes[1])); Assert.False(File.Exists(tmpF[0])); Assert.True(File.Exists(tmpF[1]));
         Assert.True(File.Exists(model)); Assert.True(File.Exists(clip));   // required files are exempt
+    }
+
+    [Fact]
+    public void TempOverCapEvictsWholeOldEntriesOnlyAndNeverAFolderWithARecentFile()
+    {
+        var data = Path.Combine(root, "data"); Set("INDEXNODE_DATA_DIR", data); var tmp = DataRoot.ApplyTemp()!;
+        var busy = Path.Combine(tmp, "busy"); Put(busy, "old1.dat", 500, Now.AddDays(-2)); Put(busy, "old2.dat", 500, Now.AddDays(-2)); Put(busy, "fresh.dat", 500, Now.AddMinutes(-20));
+        var oldDir = Path.Combine(tmp, "olddir"); Put(oldDir, "a.dat", 500, Now.AddHours(-5)); Put(oldDir, "b.dat", 500, Now.AddHours(-3));
+        Directory.SetLastWriteTimeUtc(busy, Now.AddDays(-2)); Directory.SetLastWriteTimeUtc(oldDir, Now.AddHours(-5));   // a folder's own write time counts too
+        var oldFile = Put(tmp, "loose.part", 500, Now.AddHours(-4));
+        var young = Put(tmp, "young.dat", 500, Now.AddMinutes(-30));
+        var r = DataRoot.TrimTemp(tmp, 1700, TimeSpan.FromHours(1), () => Now);
+        Assert.Equal(2, r.Entries); Assert.Equal(1500, r.Bytes);   // the oldest-written entries go whole: olddir (newest write 3 h) and loose.part (4 h): oldest first
+        Assert.False(Directory.Exists(oldDir)); Assert.False(File.Exists(oldFile));
+        Assert.Equal(3, Directory.GetFiles(busy).Length); Assert.True(File.Exists(young));   // a folder with one fresh file is untouched, old files in it included
+        Assert.Equal(2000, r.Remaining);
+        var r2 = DataRoot.TrimTemp(tmp, 100, TimeSpan.FromHours(1), () => Now);   // still over the cap: nothing else is old enough
+        Assert.Equal(0, r2.Entries); Assert.Equal(2000, r2.Remaining); Assert.Equal(3, Directory.GetFiles(busy).Length);
+        var cfg = new NodeConfig { Disk = new DiskSettings { FrameCodesGb = 0, SearchCacheGb = 0, TempGb = 100.0 / (1L << 30) } };
+        Assert.Contains("tmp over cap: ", DiskCommand.Enforce(cfg, sweepTemp: false, now: () => Now));
     }
 
     [Fact]
