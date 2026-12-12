@@ -1,3 +1,5 @@
+## 0.13.192
+- Export routes for the Cloudflare copy (read-only, serve token only): GET /v1/export/clip/state and /v1/export/clip/segment (ETag-checked ranges of the clip segments themselves), GET /v1/export/actors/state and /v1/export/actors/file (whole files of the actor and people index versions; a file range is 1 listing + 1 ranged read).
 ## 0.13.191
 - Phone Sync button: POST /v1/search/sync {status:true} answers the search index version and counts; {} steps the dh-search Worker /sync one bounded step per call (done=true when R2 is current). Needs INDEXNODE_SYNC_URL and INDEXNODE_SYNC_TRIGGER_KEY on the service. The phone page (0.1.17) calls it through the generic api() route, so no new APK: the Loader "sync" op of the first draft was reverted.
 ## 0.13.190

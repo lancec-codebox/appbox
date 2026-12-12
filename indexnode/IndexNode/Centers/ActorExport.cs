@@ -10,7 +10,7 @@ namespace IndexNode;
 /// 2026-12-12 (owner: incremental copy of ALL formats; actors option A: whole files when the head moves): the actor index and the people index through the check server, serve token only, read-only.
 ///   GET /v1/export/actors/state                       {actors:{version,files:[{name,size,etag}]}, people:{version,files:[...]}}: the two head.json reads and one folder listing each (4 store ops)
 ///   GET /v1/export/actors/file?set=actors|people&amp;v=N&amp;name=F&amp;from=OFF&amp;max=B&amp;etag=E   bytes of one file of that version (names: actors uploads.json codes.bin vec.f16 mean.f32; people people.json identities.json),
-///                                                     from OFF, at most B (default 32 MiB, cap 128 MiB); X-File-ETag, X-File-Length, X-Next-Offset; 412 when the file's ETag is not E. 1 store op (a ranged read conditional on E; E comes from the state).
+///                                                     from OFF, at most B (default 32 MiB, cap 128 MiB); X-File-ETag, X-File-Length, X-Next-Offset; 412 when the file's ETag is not E. 2 store ops (1 folder listing to find the file, 1 ranged read conditional on E; E comes from the state).
 /// A version's files are immutable once its head names it; the ETag condition still catches a rewritten file.
 /// </summary>
 public sealed class ActorExport(IStore store, Paths paths)
