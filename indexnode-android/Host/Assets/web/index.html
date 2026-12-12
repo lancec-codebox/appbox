@@ -90,6 +90,11 @@
   <div class="btns"><button class="b p" id="run">Run now</button><button class="b" id="stop">Stop</button></div>
   <div class="msg" id="runmsg"></div>
  </div></div>
+ <div class="card" id="synccard"><h2>Search sync</h2><div class="pad">
+  <div class="why" id="synclast">Last sync: unknown</div>
+  <div class="btns"><button class="b p" id="syncgo">Sync now</button></div>
+  <div class="msg" id="syncmsg"></div>
+ </div></div>
  <div class="card" id="plcard"><h2>Pipeline</h2><div class="pad">
   <div id="plsum" style="color:var(--mute)">Loading the counts…</div>
   <div class="seg" style="margin-top:8px"><button class="b on" data-h="24">24 hours</button><button class="b" data-h="72">3 days</button><button class="b" data-h="168">7 days</button><button class="b" id="plload">Refresh</button></div>
@@ -302,6 +307,11 @@ let pic=null, busy=false, taking=false, run=0;
 const svc=a=>call('service',a);
 // 0.1.8: any route of the service under /v1/: api('GET','/v1/x?y=1'), api('POST','/v1/x',{json:{...}}), api('POST','/v1/x',{image:b64,fields:{...}}). New screens use this, so they need no new app.
 const api=(method,path,extra)=>call('service',Object.assign({method,path},extra||{}));
+// 2026-12-12: Search sync. The service steps the Cloudflare copy sync (one bounded step per call); repeat until done. The Worker key never reaches the page.
+const syncLine=async()=>{try{const r=await svc({op:'sync',status:true});$('synclast').textContent='Last sync: index v'+r.version+(r.builtAt?' · '+String(r.builtAt).replace('T',' ').slice(0,16)+' UTC':'')+' · '+r.uploads+' uploads, '+r.removed+' removed';}catch(e){$('synclast').textContent='Last sync: unavailable ('+e.message.replace(/^[A-Za-z]+Exception: /,'')+')';}};
+let syncing=false;
+$('syncgo').onclick=async()=>{if(syncing)return;syncing=true;const b=$('syncgo'),m=$('syncmsg');b.disabled=true;m.className='msg';let steps=0,codes=0,vec=0;try{for(;;){const r=await svc({op:'sync'});steps++;codes+=r.codesBytes||0;vec+=r.vectorsCopied||0;m.textContent='Step '+steps+': '+(codes/1048576).toFixed(0)+' MB of codes, '+vec+' vectors'+(r.done?' · done':'…');if(r.done)break;if(steps>400)throw new Error('stopped after 400 steps');}m.textContent='Synced in '+steps+' step'+(steps>1?'s':'')+': '+(codes/1048576).toFixed(0)+' MB of codes, '+vec+' vectors';}catch(e){m.className='msg bad';m.textContent=e.message.replace(/^[A-Za-z]+Exception: /,'');}b.disabled=false;syncing=false;syncLine();};
+syncLine();
 const clock=t=>{t=Math.max(0,Math.round(t));return Math.floor(t/3600)+':'+String(Math.floor(t/60)%60).padStart(2,'0')+':'+String(t%60).padStart(2,'0');};
 const yt=(id,t)=>'https://www.youtube.com/watch?v='+encodeURIComponent(id)+(t>0?'&t='+Math.floor(t)+'s':'');
 // page 0.1.11.3 (owner 2026-12-03: "I want to be able to actually just copy it"): a Copy link button beside each video link; one handler for all of them

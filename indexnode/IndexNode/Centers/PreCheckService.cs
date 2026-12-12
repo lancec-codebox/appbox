@@ -134,6 +134,8 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
     /// <summary>0.13.159: GET /v1/export/search/state|codes|vectors (the Cloudflare search copy pulls what is new through here; serve token only).</summary>
     public SearchExport Export => export ??= new SearchExport(async ct => index.Loaded ?? await IndexAsync(ct), Codes, store, paths) { Excluded = Excluded };
     SearchExport? export;
+    /// <summary>2026-12-12: the phone-triggered sync of the Cloudflare search copy (env INDEXNODE_SYNC_URL + INDEXNODE_SYNC_TRIGGER_KEY). Null: no route.</summary>
+    public SyncTrigger? Sync { get; init; }
     bool SearchTokenOk(HttpContext c) => !string.IsNullOrEmpty(SearchToken) && c.Request.Headers.Authorization.ToString() is { } auth && auth.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)
         && System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(System.Text.Encoding.UTF8.GetBytes(auth[7..].Trim()), System.Text.Encoding.UTF8.GetBytes(SearchToken));
     public Tools? Tools { get; init; }
@@ -612,7 +614,8 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
         if (Look != null) Look.Excluded = Excluded;   // 0.13.164: one set for the search, the actor answers, the export and the exclude route
         Look?.Map(app, c => { Interlocked.Increment(ref requests); return TokenOk(c) || SearchTokenOk(c); }, TokenOk);   // 0.13.63: the verdict route writes: the serve token only, never the search token
         if (ClipText != null) MapClip(app, ClipText);
-        Export.Map(app, c => { Interlocked.Increment(ref requests); return TokenOk(c); });   // 0.13.159: the search export: the serve token only, never the search token
+        Export.Map(app, c => { Interlocked.Increment(ref requests); return TokenOk(c); });
+        Sync?.Map(app, c => { Interlocked.Increment(ref requests); return TokenOk(c); });   // 2026-12-12: the phone's Sync button (POST /v1/search/sync): the serve token only   // 0.13.159: the search export: the serve token only, never the search token
         return app;
     }
 }
@@ -655,7 +658,7 @@ public static class ServeCommand
         var analyzer = new PreCheckAnalyzer(tools, cfg, http, store, paths, cache) { Blocks = blocks, InProcess = true };
 
         var server = new PreCheckServer(analyzer, cache, store, paths, blocks, st, threads, Commands.VersionString, a.Get("concurrency") is { } c ? int.Parse(c) : 2) { ImageConfig = cfg, ImageHttp = http, Tools = tools, Look = new LookServer(store, paths, tools, http, cache, threads) { People = a.Has("people-lookup") || cfg.ActorsPeopleLookup == true },
-            ClipText = ClipServing.Create(store, paths, a, threads), ClipFrameReader = new ClipFrames(store) { RawSas = a.Has("clip-raw-frames") ? cfg.Sas : null, Hydrator = a.Has("clip-hydrate") ? new RestStore(http, cfg.Sas) : null }, ClipOrigins = (a.Get("clip-origins") ?? Environment.GetEnvironmentVariable("INDEXNODE_CLIP_ORIGINS") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries), SearchToken = Environment.GetEnvironmentVariable("INDEXNODE_SEARCH_TOKEN") is { Length: > 0 } stok ? stok.Trim() : null, Token = Environment.GetEnvironmentVariable("INDEXNODE_SERVE_TOKEN") is { Length: > 0 } et ? et.Trim() : cfg.Serve?.Token };
+            ClipText = ClipServing.Create(store, paths, a, threads), ClipFrameReader = new ClipFrames(store) { RawSas = a.Has("clip-raw-frames") ? cfg.Sas : null, Hydrator = a.Has("clip-hydrate") ? new RestStore(http, cfg.Sas) : null }, ClipOrigins = (a.Get("clip-origins") ?? Environment.GetEnvironmentVariable("INDEXNODE_CLIP_ORIGINS") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries), SearchToken = Environment.GetEnvironmentVariable("INDEXNODE_SEARCH_TOKEN") is { Length: > 0 } stok ? stok.Trim() : null, Token = Environment.GetEnvironmentVariable("INDEXNODE_SERVE_TOKEN") is { Length: > 0 } et ? et.Trim() : cfg.Serve?.Token, Sync = SyncTrigger.FromEnvironment(http) is { Configured: true } syn ? syn : null };
         if (string.IsNullOrEmpty(server.Token)) Console.WriteLine("serve: no serve.token / INDEXNODE_SERVE_TOKEN: POST /v1/check answers 401 to everyone");
         using var cts = new CancellationTokenSource();
         // 0.13.21: SIGINT and SIGTERM stop serve gracefully; if the stop has not finished in 8 s the process exits anyway (a hung shutdown must not keep the port or the old binary alive)

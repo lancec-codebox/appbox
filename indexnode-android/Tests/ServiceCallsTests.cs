@@ -47,6 +47,15 @@ public class ServiceCallsTests
     }
 
     [Fact]
+    public async Task Sync_is_one_step_of_the_Cloudflare_copy_and_status_is_read_only()
+    {
+        var f = new Fake(); var s = f.Make();
+        await s.CallAsync(Arg(new { op = "sync" }), default); await s.CallAsync(Arg(new { op = "sync", status = true }), default);
+        Assert.Equal(["POST https://svc.example/v1/search/sync", "POST https://svc.example/v1/search/sync"], f.Calls.Select(c => c.Method + " " + c.Url).ToArray());
+        Assert.Equal(["{}", "{\"status\":true}"], f.Calls.Select(c => Encoding.UTF8.GetString(c.Body!)).ToArray()); Assert.All(f.Calls, c => Assert.Equal("Bearer tok", c.Auth));
+    }
+
+    [Fact]
     public async Task The_review_of_ai_holds_lists_shows_and_sends_a_verdict()
     {
         var f = new Fake(); var s = f.Make();
