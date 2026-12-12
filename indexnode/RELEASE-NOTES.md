@@ -1,3 +1,5 @@
+## 0.13.190
+- Describe write mode: the live describe stage writes through the same plan as describe import (BuildPlan/CommitAsync), skips uploads already imported at the current version before calling the model, paces its writes with StoreMeter, and writes nothing when a step fails. Adds a read-only readback check of an upload entry (rows, blobs, cover).
 ## 0.13.189
 - Clip step: a clip-only claim lists the folder raw, reads the grouping record from the media table row (video.json only as fallback) and does not read back its outputs: about 9-11 store ops per step instead of 42 reads.
 ## 0.13.188
