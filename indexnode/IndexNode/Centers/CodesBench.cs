@@ -20,7 +20,9 @@ public static class CodesBench
         Directory.CreateDirectory(dir);
         var (cfg, store, paths, _) = CentersCommands.OpenStore(a);
         var ct = CancellationToken.None;
+        StoreMeter.Current.Limits = new StorageLimits { MaxPerMinPerLane = 5000, MaxPerStep = 100000, MaxFailuresPerMin = 1000 };   // a bench reads on purpose: the breaker is for the nodes
         if (a.Has("check-bench")) return await CheckBenchAsync(a, cfg, store, paths, dir);
+        if (a.Get("fetch-samples") is { } outDir) return await FetchSamplesAsync(a, store, paths, outDir, ct);
         var idx = await SearchData.LoadAsync(store, paths, null, ct) ?? throw new InvalidOperationException("no search index");
         var segs = idx.Uploads.Select(u => FrameCodes.ParsePointer(u.Codes)).Where(p => p != null).Select(p => p!.Value.Segment).Distinct().OrderBy(s => s).ToList();
         var names = segs.Select(s => FrameCodes.Segment(paths, idx.MeanVersion, s)).ToList();
@@ -80,11 +82,36 @@ public static class CodesBench
         return identical ? 0 : 1;
     }
 
+    /// <summary>2026-12-13: `codes-bench --fetch-samples <folder> [--count 8] [--cap-mb 1500]`: reads the newest complete samples (index/videos/&lt;id&gt;/sample/) from the store ONCE into <folder> under their store names (so `--check-bench --samples <folder>` can use them); refused past the cap. Writes nothing to the store.</summary>
+    static async Task<int> FetchSamplesAsync(Args a, IStore store, Paths paths, string outDir, CancellationToken ct)
+    {
+        int count = a.Get("count") is { } c ? int.Parse(c) : 8; long cap = (a.Get("cap-mb") is { } cm ? long.Parse(cm) : 1500) << 20;
+        var prefix = paths.Video("", "").TrimEnd('/') + "/";
+        var all = await store.ListAsync(prefix, false, false, ct);
+        var marks = all.Where(b => b.Name.EndsWith("/sample/sample.json", StringComparison.Ordinal)).OrderByDescending(b => b.Created ?? DateTimeOffset.MinValue).Take(count * 3).ToList();
+        Console.WriteLine($"listed {all.Count} blobs, {marks.Count} newest samples looked at");
+        long total = 0; int got = 0;
+        foreach (var mk in marks)
+        {
+            if (got >= count) break;
+            var dirName = mk.Name[..^"sample.json".Length];
+            var files = all.Where(b => b.Name.StartsWith(dirName, StringComparison.Ordinal)).ToList();
+            long size = files.Sum(f => f.Size);
+            if (!files.Any(f => f.Name.EndsWith("sample0.mp4", StringComparison.Ordinal))) continue;
+            if (total + size > cap) { Console.WriteLine($"skip {dirName}: {size >> 20} MB would pass the cap"); continue; }
+            foreach (var f in files) { var to = Path.Combine(outDir, f.Name.Replace('/', Path.DirectorySeparatorChar)); Directory.CreateDirectory(Path.GetDirectoryName(to)!); await store.DownloadToFileAsync(f.Name, to, ct); }
+            if (await store.GetAsync(dirName.Replace("/sample/", "/") + "info.json", ct) is { } inf) { }   // not needed: the check reads info.json from sample/
+            total += size; got++; Console.WriteLine($"{got}: {dirName} {files.Count} file(s), {size >> 20} MB");
+        }
+        Console.WriteLine($"fetched {got} sample(s), {total >> 20} MB into {outDir}");
+        return 0;
+    }
+
     /// <summary>2026-12-13: `codes-bench --check-bench --dir <codes folder> --samples <folder of synthetic0.. sample dirs> [--cores 4] [--compare 1,4] [--checks 1,4] [--gate 2] [--out f.json]`: whole sample checks (decode, SSCD, scan, face and audio steps as the check server runs them)
     /// through one shared <see cref="StreamedCodesScan"/> over a local copy of the codes, the process held to --cores cores. Per run: the wall time of each check and of the whole run, the step split and the process CPU use.</summary>
     static async Task<int> CheckBenchAsync(Args a, NodeConfig cfg, IStore real, Paths paths, string codesDir)
     {
-        int cores = a.Get("cores") is { } cs ? int.Parse(cs) : 4, gate = a.Get("gate") is { } g ? int.Parse(g) : 2;
+        int cores = a.Get("cores") is { } cs ? int.Parse(cs) : 4; var gates = (a.Get("gate") ?? "2").Split(',').Select(int.Parse).ToList();
         if (cores < Environment.ProcessorCount) Process.GetCurrentProcess().ProcessorAffinity = (IntPtr)((1L << cores) - 1);
         var samples = Path.GetFullPath(a.Get("samples") ?? throw new ArgumentException("--samples <folder>"));
         var compares = (a.Get("compare") ?? "1,4").Split(',').Select(int.Parse).ToList(); var counts = (a.Get("checks") ?? "1,4").Split(',').Select(int.Parse).ToList();
@@ -92,13 +119,18 @@ public static class CodesBench
         var cache = new SearchIndexCache(Path.Combine(NodeConfig.ConfigDir(), "search-cache"), TimeSpan.FromMinutes(60));
         var rep = new JsonArray();
         var sampleStore = new LocalStore(samples);
+        var ids = Directory.Exists(Path.Combine(samples, "index", "videos")) ? Directory.GetDirectories(Path.Combine(samples, "index", "videos")).Select(Path.GetFileName).Where(x => File.Exists(Path.Combine(samples, "index", "videos", x!, "sample", "sample.json"))).OrderBy(x => x, StringComparer.Ordinal).ToList() : [];
+        if (ids.Count == 0) throw new ArgumentException("no index/videos/<id>/sample/sample.json under --samples");
+        Console.WriteLine($"{ids.Count} sample(s): {string.Join(" ", ids)}");
+        int gateNow = 2;
         async Task<(double Wall, List<(double Wall, Dictionary<string, double> Split, string Decision, int Batch)> Each)> RunAsync(PreCheckAnalyzer an, int n)
         {
             var each = new (double, Dictionary<string, double>, string, int)[n]; var sw = Stopwatch.StartNew();
             await Task.WhenAll(Enumerable.Range(0, n).Select(async i =>
             {
-                string id = "synthetic" + (i % 4); var job = JobDescriptor.NewDownload("https://www.youtube.com/watch?v=" + id, 360, null); job.JobId = id;
-                var ctx = new JobContext { Job = job, Stage = "check", Store = sampleStore, Paths = paths, NodeId = "bench", Token = CancellationToken.None, ThreadShare = () => cores, Report = (_, _) => { } };
+                string id = ids[i % ids.Count]!; var job = JobDescriptor.NewDownload("https://www.youtube.com/watch?v=" + id, 360, null); job.JobId = id;
+                int share = a.Has("share-div") ? Math.Max(1, cores / gateNow) : cores;
+                var ctx = new JobContext { Job = job, Stage = "check", Store = sampleStore, Paths = paths, NodeId = "bench", Token = CancellationToken.None, ThreadShare = () => share, Report = (_, _) => { } };
                 var stage = new PreCheckStage(tools, an, st, Commands.VersionString); var w = Stopwatch.StartNew();
                 var run = await stage.AnalyzeSampleAsync(ctx, null, CancellationToken.None, strict: true);
                 var secs = run!.Record["seconds"] as JsonObject; var split = PreCheckServer.StepSplit(secs); split["total"] = w.Elapsed.TotalSeconds;
@@ -106,12 +138,13 @@ public static class CodesBench
             }));
             return (sw.Elapsed.TotalSeconds, each.ToList());
         }
-        foreach (var cmp in compares)
+        foreach (var gate in gates) foreach (var cmp in compares)
         {
+            gateNow = gate;
             StreamedCodesScan.Current = new StreamedCodesScan(new LocalStore(codesDir), paths) { Threads = cmp };
             var an = new PreCheckAnalyzer(tools, cfg, http, real, paths, cache) { InProcess = true, CpuGate = new SemaphoreSlim(gate) };
             await an.WarmAsync(cores, CancellationToken.None);
-            if (cmp == compares[0]) { var w0 = await RunAsync(an, 1); Console.WriteLine($"warm-up check {w0.Wall:F1}s (not counted)"); }
+            if (gate == gates[0] && cmp == compares[0]) { var w0 = await RunAsync(an, 1); Console.WriteLine($"warm-up check {w0.Wall:F1}s (not counted)"); }
             foreach (var n in counts)
             {
                 var p = Process.GetCurrentProcess(); var cpu0 = p.TotalProcessorTime; var r = await RunAsync(an, n); p.Refresh();

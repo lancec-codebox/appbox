@@ -21,6 +21,8 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
     readonly SemaphoreSlim slots = new(Math.Max(1, concurrency));
     /// <summary>2026-12-13: the CPU-heavy parts (frame decode, SSCD embedding) of every check are bounded by this (the same count as the slots); a sample check holds no slot while it waits on the streamed codes scan, so the checks of one pass join one scan's batch.</summary>
     readonly SemaphoreSlim cpu = Share(analyzer, concurrency);
+    /// <summary>2026-12-13: the threads one check's decode and embedding use: the server's threads split over the checks the gate lets run at once, so they fill the cores and no more (measured on 4 cores: gate 2/3/4 take the same time, 4 threads each at 2 at once oversubscribed).</summary>
+    int CheckThreads => Math.Max(1, threads / Math.Max(1, concurrency));
     static SemaphoreSlim Share(PreCheckAnalyzer a, int n) { var g = new SemaphoreSlim(Math.Max(1, n)); a.CpuGate ??= g; return a.CpuGate; }
     readonly DateTimeOffset started = DateTimeOffset.UtcNow;
     int indexVersion = -1; long requests, failures, searches;
@@ -221,7 +223,7 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
             var stage = checkStage ??= new PreCheckStage(Tools ?? throw new InvalidOperationException("no tools"), CheckAnalyzer ?? analyzer, settings, version);
             // the exclusion is per call (ctx.ExcludeId below), never set on the shared analyzer
             var job = JobDescriptor.NewDownload("https://www.youtube.com/watch?v=" + id, 360, null); job.JobId = id;
-            var ctx = new JobContext { Job = job, Stage = "check", Store = store, Paths = paths, NodeId = "serve", Token = ct, ThreadShare = () => threads, Report = (_, _) => { }, ExcludeId = excludeSelf ? id : null };
+            var ctx = new JobContext { Job = job, Stage = "check", Store = store, Paths = paths, NodeId = "serve", Token = ct, ThreadShare = () => CheckThreads, Report = (_, _) => { }, ExcludeId = excludeSelf ? id : null };
             var run = await stage.AnalyzeSampleAsync(ctx, null, ct, strict: true);
             var rec = run!.Record;
             await RecordRowAsync(store, id, rec, ct, paths);   // 0.13.113; 0.13.141 with the youtube section
