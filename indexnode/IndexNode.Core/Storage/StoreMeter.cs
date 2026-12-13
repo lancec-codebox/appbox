@@ -112,7 +112,7 @@ public sealed class StoreMeter
         public void Dispose()
         {
             step.Value = prev;
-            if (label != null && sc.Ops > 0) Log.Info($"{label}: {sc.Ops} store ops ({sc.Cells.Values.Sum(x => x.Failed)} failed); top sites: {Top(Rows(sc.Cells), 5)}");
+            if (label != null && sc.Ops > 0) Log.Info($"{label}: {sc.Ops} store ops ({sc.Cells.Values.Sum(x => x.Failed)} failed); top sites: {Top(Rows(sc.Cells), 5)}{FailedText(Rows(sc.Cells))}");
         }
     }
     /// <summary>0.13.88: everything inside the scope is outside the current step's budget (a cache fill such as the frame codes log's re-sync); the per-minute
@@ -275,6 +275,12 @@ public sealed class StoreMeter
 
     static IReadOnlyList<SiteRow> Rows(ConcurrentDictionary<(string, string), Cell>? d) => d == null ? [] : d.Select(kv => new SiteRow(kv.Key.Item1, kv.Key.Item2, kv.Value.Count, kv.Value.Failed, kv.Value.Example, kv.Value.NotModified, kv.Value.Blobs)).OrderByDescending(r => r.Count).ToList();
     List<SiteRow> WindowRows() => window.GroupBy(o => (o.Site, o.Op)).Select(g => new SiteRow(g.Key.Site, g.Key.Op, g.Count(), g.Count(x => x.Failed), g.Select(x => x.Name).FirstOrDefault(n => n != null), 0, g.Select(x => x.Name).Where(n => n != null).Distinct().Count())).OrderByDescending(r => r.Count).ToList();
+/// <summary>0.13.201: each failed op by name, so a failure in the per-job line can be found: "; failed: Entry.WriteAsync put[<blob>]!409" (site, op, the blob of the first failure, the status). Empty when nothing failed.</summary>
+      public static string FailedText(IReadOnlyList<SiteRow> rows)
+      {
+          var f = rows.Where(r => r.Failed > 0 && r.Op.Contains('!')).ToList(); if (f.Count == 0) return "";
+          return "; failed: " + string.Join("; ", f.Take(8).Select(r => { var i = r.Op.IndexOf('!'); return $"{r.Site} {r.Op[..i]}[{r.Example ?? "?"}]{r.Op[i..]}" + (r.Failed > 1 ? $" x{r.Failed}" : ""); }));
+      }
     /// <summary>"site op xN" per row; with examples: how many distinct blobs and one of them ("295 blobs, e.g. ..."), or "all on one blob" when it really is one: never a lone path that reads like a loop on one file.</summary>
     static string Top(IReadOnlyList<SiteRow> rows, int n, bool withExample = false) => string.Join("; ", rows.Take(n).Select(r => $"{r.Site} {r.Op} x{r.Count}" + (!withExample || r.Example == null ? "" : r.Blobs > 1 ? $" ({r.Blobs} blobs, e.g. {r.Example})" : r.Blobs == 1 && r.Count > 1 ? $" (all on one blob: {r.Example})" : $" (e.g. {r.Example})")));
 

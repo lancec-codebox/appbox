@@ -45,6 +45,9 @@ public sealed class DescribeProgress(string nodeId, string version, int lanes)
     /// <summary>True when the record should be written now: never written yet in this run, or a minute since the last write.</summary>
     public bool Due(DateTimeOffset now) { lock (gate) return now - lastFlush >= TimeSpan.FromSeconds(FlushSeconds); }
     public void Flushed(DateTimeOffset now) { lock (gate) lastFlush = now; }
+    /// <summary>0.13.201: the due check and the mark in ONE lock section: of the lanes that reach the flush together, exactly one gets true and writes (two could both pass Due before either marked).</summary>
+    public bool TryBegin(DateTimeOffset now) { lock (gate) { if (now - lastFlush < TimeSpan.FromSeconds(FlushSeconds)) return false; lastFlush = now; return true; } }
+    readonly SemaphoreSlim flushing = new(1, 1);   // a forced flush and a due one never write the blob at the same time
 
     public JsonObject ToJson(DateTimeOffset now, int? left)
     {
@@ -76,7 +79,8 @@ public sealed class DescribeProgress(string nodeId, string version, int lanes)
     /// <summary>Writes the record (the one write the stage makes outside the entry's own) when it is due, or when forced. Never throws: a failed progress write must not fail a describe job.</summary>
     public async Task FlushAsync(IStore store, Paths paths, int? left, bool force, CancellationToken ct)
     {
-        var now = DateTimeOffset.UtcNow; if (!force && !Due(now)) return;
+        var now = DateTimeOffset.UtcNow; if (force) Flushed(now); else if (!TryBegin(now)) return;   // the due check and the mark are one step: of lanes arriving together, one writes
+        await flushing.WaitAsync(CancellationToken.None);
         try
         {
             if (!Loaded)
@@ -84,10 +88,10 @@ public sealed class DescribeProgress(string nodeId, string version, int lanes)
                   BlobContent? b; using (StoreMeter.ExpectAbsent()) b = await store.GetAsync(File(paths, NodeId), ct);
                   Load(b is { } ? JsonNode.Parse(b.Data) as JsonObject : null);
               }
-            Flushed(now);
             await store.PutAsync(File(paths, NodeId), System.Text.Encoding.UTF8.GetBytes(ToJson(now, left).ToJsonString()), null, null, false, ct, "application/json");
         }
         catch (Exception e) when (e is not OperationCanceledException) { Log.Info("describe progress: not written (" + Redact.Sas(e.Message) + ")"); }
+        finally { flushing.Release(); }
     }
 
     // ------------------------------------------------------------------ the block
