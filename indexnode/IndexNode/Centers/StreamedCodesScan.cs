@@ -7,7 +7,7 @@ namespace IndexNode;
 public sealed record CodeHit(int Upload, int Row, int Dist, uint Offset, float Time);
 
 /// <summary>0.13.181: what one request saw of its scan.</summary>
-public sealed record CodesScanInfo(long Scan, double QueueMs, double ScanMs, int Batch, int Reads, long Bytes, long Length, int Parts, int Missing, double ReadWaitMs = 0, double CompareMs = 0, double CopyMs = 0);
+public sealed record CodesScanInfo(long Scan, double QueueMs, double ScanMs, int Batch, int Reads, long Bytes, long Length, int Parts, int Missing, double ReadWaitMs = 0, double CompareMs = 0, double CopyMs = 0, double ReadMs = 0);
 
 /// <summary>
 /// 0.13.181 (owner 2026-12-10): the frame codes flavor of <see cref="BatchedBlobScan{TReq,TRes}"/>: the codes scanned straight from the log in standard blob, no local copy. A request names its index version,
@@ -21,8 +21,15 @@ public sealed class StreamedCodesScan(IStore store, Paths paths)
 
     public int ChunkBytes { get; init; } = 64 << 20;
     public int InFlight { get; init; } = 8;
+    /// <summary>2026-12-13: the compare's workers (serve option codes-compare-threads; default every logical core).</summary>
     public int Threads { get; init; } = Math.Max(1, Environment.ProcessorCount);
+    /// <summary>Rows a worker takes at a time (one part is at most 50,000 rows).</summary>
+    public const int UnitRows = 4096;
+    /// <summary>Rows compared against all queries before the next rows: 256 x 64 B = 16 KB, inside the L1 cache.</summary>
+    public const int TileRows = 256;
     public int Retries { get; init; } = 2;
+    /// <summary>2026-12-13: reads only, no compare (the store's read rate alone); the hits are empty. Tests and the bench.</summary>
+    public bool CompareOff { get; init; }
     /// <summary>A part is at most 50,000 frames (3.6 MB) and its header.</summary>
     public const int MaxPartBytes = 4 << 20;
     /// <summary>Tests: called with the scan number when a scan starts (after its batch is taken), before any read.</summary>
@@ -33,7 +40,7 @@ public sealed class StreamedCodesScan(IStore store, Paths paths)
 
     readonly object gate = new();
     BatchedBlobScan<Query, Found>? loop;
-    BatchedBlobScan<Query, Found> Loop { get { lock (gate) return loop ??= new(store, "codes", batch => new Pass(batch, paths, Math.Max(1, Threads))) { ChunkBytes = ChunkBytes, InFlight = InFlight, Retries = Retries, OnScanStart = OnScanStart }; } }
+    BatchedBlobScan<Query, Found> Loop { get { lock (gate) return loop ??= new(store, "codes", batch => new Pass(batch, paths, Math.Max(1, Threads))) { ChunkBytes = ChunkBytes, InFlight = InFlight, Retries = Retries, CompareOff = CompareOff, OnScanStart = OnScanStart }; } }
 
     public int Waiting => Loop.Waiting;
     public JsonObject Health() => Loop.Health();
@@ -42,7 +49,7 @@ public sealed class StreamedCodesScan(IStore store, Paths paths)
     public async Task<(List<CodeHit>[] Hits, CodesScanInfo Info)> NearestAsync(SearchData idx, IReadOnlyList<ulong[]> qs, int k, CancellationToken ct, int exclude = -1, Func<string, bool>? skip = null)
     {
         var (f, i) = await Loop.EnqueueAsync(new Query(idx, qs, k, exclude, skip), ct);
-        return (f.Hits, new CodesScanInfo(i.Scan, i.QueueMs, i.ScanMs, i.Batch, i.Reads, i.Bytes, i.Length, f.Parts, f.Missing, i.ReadWaitMs, i.CompareMs, i.CopyMs));
+        return (f.Hits, new CodesScanInfo(i.Scan, i.QueueMs, i.ScanMs, i.Batch, i.Reads, i.Bytes, i.Length, f.Parts, f.Missing, i.ReadWaitMs, i.CompareMs, i.CopyMs, i.ReadMs));
     }
 
     /// <summary>Per stripe and request and query: the candidates and the threshold.</summary>
@@ -50,6 +57,8 @@ public sealed class StreamedCodesScan(IStore store, Paths paths)
     {
         public readonly List<CodeHit>[] Mine = Enumerable.Range(0, queries).Select(_ => new List<CodeHit>(4 * k + 64)).ToArray();
         public readonly int[] Thr = Enumerable.Repeat(int.MaxValue, queries).ToArray();
+        /// <summary>The size of Mine[q] that triggers the next cut of the candidates.</summary>
+        public readonly int[] Lim = Enumerable.Repeat(4 * k, queries).ToArray();
     }
 
     /// <summary>One scan of the frame codes for one batch.</summary>
@@ -98,32 +107,43 @@ public sealed class StreamedCodesScan(IStore store, Paths paths)
             }
             parts += here.Count;
             if (here.Count == 0) return;
-            int stripes = Math.Min(threads, here.Count);
-            Parallel.For(0, stripes, new ParallelOptions { MaxDegreeOfParallelism = stripes }, s =>
+            // 2026-12-13: the compare of a buffer by every worker. The buffer's parts are cut into units of at most UnitRows rows, handed out one at a time (a worker that is done takes the next, so a buffer of one part
+            // still uses every core); inside a unit the rows go TileRows at a time (the tile's codes stay in the L1 cache) against every query of the request. Each worker keeps its own candidates and thresholds
+            // (lanes[worker]); the lanes are merged by Result, which sorts by (distance, upload, row): the k nearest do not depend on who compared what.
+            var units = new List<(int Part, int Row, int Count)>();
+            for (int pi = 0; pi < here.Count; pi++) for (int r0 = 0; r0 < here[pi].Count; r0 += UnitRows) units.Add((pi, r0, Math.Min(UnitRows, here[pi].Count - r0)));
+            int workers = Math.Min(threads, units.Count), next = -1;
+            Parallel.For(0, workers, new ParallelOptions { MaxDegreeOfParallelism = workers }, s =>
             {
                 var hist = new int[FrameCodes.CodeBytes * 8 + 1];
                 fixed (byte* b0 = buf)
                 {
-                    for (int pi = s; pi < here.Count; pi += stripes)
+                    int u;
+                    while ((u = Interlocked.Increment(ref next)) < units.Count)
                     {
-                        var p = here[pi]; var r = batch[p.Req]; var lane = lanes[s][p.Req]; int k = r.K; if (k <= 0) continue;
+                        var (pi, r0, n) = units[u]; var p = here[pi]; var r = batch[p.Req]; var lane = lanes[s][p.Req]; int k = r.K; if (k <= 0) continue;
                         byte* d = b0 + p.Off + p.DataOff; byte* offs = d + (long)p.Count * FrameCodes.CodeBytes; byte* times = offs + (long)p.Count * 4;
-                        for (int qi = 0; qi < r.Qs.Count; qi++)
+                        for (int t0 = 0; t0 < n; t0 += TileRows)
                         {
-                            var q = r.Qs[qi]; ulong q0 = q[0], q1 = q[1], q2 = q[2], q3 = q[3], q4 = q[4], q5 = q[5], q6 = q[6], q7 = q[7]; int t = lane.Thr[qi]; var m = lane.Mine[qi]; byte* c = d;
-                            for (int row = 0; row < p.Count; row++, c += FrameCodes.CodeBytes)
+                            int tn = Math.Min(TileRows, n - t0); int rowBase = r0 + t0; byte* c0 = d + (long)rowBase * FrameCodes.CodeBytes;
+                            for (int qi = 0; qi < r.Qs.Count; qi++)
                             {
-                                int dist = FrameCodesUpload.Dist(c, q0, q1, q2, q3, q4, q5, q6, q7);
-                                if (dist > t) continue;
-                                m.Add(new CodeHit(p.Upload, p.First + row, dist, Unsafe.ReadUnaligned<uint>(offs + 4L * row), Unsafe.ReadUnaligned<float>(times + 4L * row)));
-                                if (m.Count > 4 * k)
+                                var q = r.Qs[qi]; ulong q0 = q[0], q1 = q[1], q2 = q[2], q3 = q[3], q4 = q[4], q5 = q[5], q6 = q[6], q7 = q[7]; int t = lane.Thr[qi], lim = lane.Lim[qi]; var m = lane.Mine[qi]; byte* c = c0;
+                                for (int row = rowBase; row < rowBase + tn; row++, c += FrameCodes.CodeBytes)
                                 {
-                                    Array.Clear(hist); foreach (var h in m) hist[h.Dist]++;
-                                    int tt = 0, cum = 0; while (tt < hist.Length - 1 && cum + hist[tt] < k) { cum += hist[tt]; tt++; }
-                                    m.RemoveAll(h => h.Dist > tt); t = tt;
+                                    int dist = FrameCodesUpload.Dist(c, q0, q1, q2, q3, q4, q5, q6, q7);
+                                    if (dist > t) continue;
+                                    m.Add(new CodeHit(p.Upload, p.First + row, dist, Unsafe.ReadUnaligned<uint>(offs + 4L * row), Unsafe.ReadUnaligned<float>(times + 4L * row)));
+                                    if (m.Count > lim)
+                                    {
+                                        Array.Clear(hist); foreach (var h in m) hist[h.Dist]++;
+                                        int tt = 0, cum = 0; while (tt < hist.Length - 1 && cum + hist[tt] < k) { cum += hist[tt]; tt++; }
+                                        m.RemoveAll(h => h.Dist > tt); t = tt;
+                                        lim = Math.Max(4 * k, 2 * m.Count);   // 2026-12-13: with many ties at the cut (a flat or repeated frame) m stays over 4k: the next cut waits until it doubles, not for every add
+                                    }
                                 }
+                                lane.Thr[qi] = t; lane.Lim[qi] = lim;
                             }
-                            lane.Thr[qi] = t;
                         }
                     }
                 }

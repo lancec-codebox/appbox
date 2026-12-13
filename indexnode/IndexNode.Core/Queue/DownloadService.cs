@@ -455,13 +455,18 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
         await full.AppendLinesAsync([new QLine { T = "retry", S = id, Stage = "sample", At = at, Due = at, Job = job }], ct);
     }
 
+    /// <summary>2026-12-13: how many sample checks one pass runs at the same time (they share the streamed codes scan's batch; the CPU-heavy part of each is bounded by the check server's own slots).</summary>
+    public int CheckParallelism { get; set; } = 16;
+
     /// <summary>A finished sample is checked once (the full queue has no "check" entry for it yet): a duplicate settles it, AI holds its download, anything else adds the full download.</summary>
     public async Task<int> CheckSamplesAsync(CancellationToken ct)
     {
         await full.PollAsync(ct);
         var todo = full.Read(st => st.Subjects.Values.Where(s => s.Entries.GetValueOrDefault("sample") is { State: "done" } && !s.Entries.ContainsKey("check") && !s.Entries.ContainsKey("download")).Select(s => (s.Id, S: s.Entries["sample"], s.Pub)).OrderBy(x => x.Id, StringComparer.Ordinal).ToList());
         int n = 0;
-        foreach (var (id, sm, pub) in todo) if (await CheckSharedAsync(id, sm, pub, ct)) n++;
+        // 2026-12-13 (owner: "the download service feeds the scanner one check at a time"): the pass's checks start together (at most CheckParallelism at once), so the ones that wait on the streamed codes scan join
+        // ONE scan's batch instead of one scan each (a scan was 20-40 s: the fourth waiting sample waited for three scans). Each check is independent and writes its own lines.
+        await Parallel.ForEachAsync(todo, new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, CheckParallelism), CancellationToken = ct }, async (x, t) => { if (await CheckSharedAsync(x.Id, x.S, x.Pub, t)) Interlocked.Increment(ref n); });
         return n;
     }
 
