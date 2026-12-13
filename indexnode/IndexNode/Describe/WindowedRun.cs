@@ -281,6 +281,9 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
     /// <summary>0.13.177: tests set the environment the endpoint list reads (credential variables); default the process's.</summary>
     public Func<string, string?> Env { get; init; } = Environment.GetEnvironmentVariable;
 
+    /// <summary>0.13.204: set by the last fix-up call when EVERY reviewer endpoint answered it with the content-filter 400: "endpoint: message" for each. Null otherwise.</summary>
+    public List<string>? FilterRefusal { get; private set; }
+
     /// <summary>0.13.177: one pass of the reviewer list; the answer or the error (a 429 on the last tried entry sets <see cref="LimitHold"/>), the client that answered, its entry and the skipped entries.</summary>
     async Task<((JsonObject? Answer, string? Error) A, AiClient? Client, ReviewerEndpoint? By, List<string> Tried)> ReviewAsync(IReadOnlyList<ReviewerEndpoint> list, string? key, string? effort, string prompt, string tool, CancellationToken ct)
     {
@@ -289,6 +292,7 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
             var r = await ReviewerEndpoints.CallAsync(list, http, effort, key, Env, prompt, tool, ct, CopilotHttp);
             if (r.Answer != null) { Console.Error.WriteLine($"describe {tool}: answered by {r.By!.Name} ({r.By.Model}){(r.Tried.Count > 0 ? "; skipped " + string.Join("; ", r.Tried) : "")}"); return ((r.Answer, null), r.Client, r.By, r.Tried); }
             if (r.Last is AiRateLimitException rl) LimitHold = rl.RetryAfter is { } ra && ra > TimeSpan.Zero ? ra : DefaultHold;
+            if (r.Filtered.Count > 0 && r.Filtered.Count == list.Count) FilterRefusal = r.Filtered;   // 0.13.204: every endpoint answered the content-filter 400
             var m = "no reviewer endpoint answered: " + string.Join("; ", r.Tried);
             return ((null, r.Last is AiRateLimitException ? "usage limit: " + m : (m.Length > 300 ? m[..300] : m)), null, null, r.Tried);
         }
@@ -298,7 +302,7 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
     /// <summary>The fix-up call: one call through AiClient, tool record_fixes forced, to the fix-up base URL (Foundry: Responses; claude-serve: chat). (fixes, null) or (null, why it was skipped).</summary>
     public async Task<(JsonArray? Fixes, string? Skipped, JsonArray? Roster)> FixupCallAsync(string prompt, CancellationToken ct)
     {
-        var sw = Stopwatch.StartNew(); string? err = null; JsonObject? ans = null; LimitHold = null;
+        var sw = Stopwatch.StartNew(); string? err = null; JsonObject? ans = null; LimitHold = null; FilterRefusal = null;
         var (a, client, by, tried) = await ReviewAsync(cfg.FixupList(), cfg.FixupKey, cfg.FixupEffort, prompt, "fixup", ct);
         ans = a.Answer; err = a.Error;
         var u = client?.LastUsage ?? [];
@@ -379,6 +383,10 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
         // 2026-12-12: leads the step named but no cited comment holds (dropped), and cast actors no description, credit or comment supports: recorded open, never sent to the repair (nothing to repair)
         var leadsResult = Load(Path.Combine(dir, Leads.File))?["result"] as JsonObject;
         var noted = Leads.ProblemRows(leadsResult).Concat(Leads.RecitedRows(leadsResult)).Concat(Cast.ActorRows(dir)).ToList();
+        if (res["fixupRefused"] is JsonObject frj)
+        {   // 0.13.204: recorded open, never sent to the repair (the same endpoints refused the prompt)
+            noted.Add(DescribeProblems.Row("fixup-refused", "fixup", "fixup", $"every reviewer endpoint answered the fix-up with the content-filter 400; the entry is written unfixed. endpoints: {string.Join(", ", (frj["endpoints"] as JsonArray ?? []).Select(x => x?.ToString()))}; message: {frj["message"]}", null, [], null, "high"));
+        }
         if (noted.Count > 0) { settled = settled.Concat(noted).ToList(); DescribeProblems.Number(settled); found += noted.Count; }
         var n = DescribeProblems.Count(settled, found);
         DescribeProblems.Save(dir, settled, n, call);
@@ -526,6 +534,12 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
             {   // not silent (owner 2026-12-08): the entry is marked not fixed up, with the model, the endpoint and why, and the command prints an ERROR line
                 res["fixup"] = "skipped: " + skipped; res["fixedUp"] = false;
                 res["fixupError"] = new JsonObject { ["model"] = cfg.FixupModel, ["endpoint"] = string.Join(", ", cfg.FixupList().Select(e => e.Name + " " + Endpoint(e.BaseUrl))), ["why"] = skipped };
+                if (FilterRefusal is { } fr)
+                {   // 0.13.204 (owner, standing: never refuse an entry): every endpoint refused the prompt (content filter 400): the entry is still written, unfixed, with a fixup-refused problem record
+                    var msg = string.Join(" | ", fr);
+                    res["fixupRefused"] = new JsonObject { ["endpoints"] = new JsonArray(cfg.FixupList().Select(e => (JsonNode?)(e.Name + " " + Endpoint(e.BaseUrl))).ToArray()), ["message"] = msg.Length > 600 ? msg[..600] : msg };
+                    res["fixup"] = "refused: every reviewer endpoint answered the content filter (HTTP 400)";
+                }
                 errorLine(FixupErrorLine(res)!);
             }
             else

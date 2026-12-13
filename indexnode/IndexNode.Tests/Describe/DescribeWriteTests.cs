@@ -12,7 +12,7 @@ public class DescribeWriteTests
         public int Calls;
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage r, CancellationToken ct) { Calls++; throw new HttpRequestException("model down"); }
     }
-    static JobContext Ctx(FakeStore s, string id) => new() { Job = JobDescriptor.NewStep("describe", id), Stage = "describe", BlobName = id, Store = s, Paths = new Paths("index/"), NodeId = "n", Token = default, ThreadShare = () => 1, Report = (_, _) => { } };
+    internal static JobContext Ctx(FakeStore s, string id) => new() { Job = JobDescriptor.NewStep("describe", id), Stage = "describe", BlobName = id, Store = s, Paths = new Paths("index/"), NodeId = "n", Token = default, ThreadShare = () => 1, Report = (_, _) => { } };
 
     [Fact]
     public async Task Current_ComparesVersionAndSource()
@@ -54,17 +54,17 @@ public class DescribeWriteTests
         Assert.Equal(4, ops.Total);
     }
 
-    static async Task<(FakeStore S, FakeMediaTable T)> Env()
+    internal static async Task<(FakeStore S, FakeMediaTable T)> Env()
     {
         var s = new FakeStore(); var t = new FakeMediaTable(); MediaTables.Attach(s, t);
         await s.PutAsync("index/search/head.yaml", System.Text.Encoding.UTF8.GetBytes("version: 1\n"), null, null, false, default);
         await GroupStore.WriteAsync(s, new Paths("index/"), new GroupSet(), 1, default);
         return (s, t);
     }
-    static DescribeStage Stage(Func<string, string, string, string, CancellationToken, Task<JsonObject>> run) =>
+    internal static DescribeStage Stage(Func<string, string, string, string, CancellationToken, Task<JsonObject>> run) =>
         new(new HttpClient(new Boom()), new DescribeRunConfig(), DescribeRules.Load(G("rules.json")), Directory.CreateTempSubdirectory("dw").FullName) { ModelRun = run };
 
-    static string RunDir()
+    internal static string RunDir()
     {
         var d = Directory.CreateTempSubdirectory("dwrun").FullName;
         void W(string rel, string json) => File.WriteAllText(Path.Combine(d, rel), json);
