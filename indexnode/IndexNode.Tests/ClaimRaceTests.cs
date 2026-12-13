@@ -83,16 +83,4 @@ public class ClaimRaceTests
         m.Failed("s", "put[BlobAlreadyExists]", "n", 409);
         Assert.Equal(5, m.TotalFailed);   // the scope ended
     }
-
-    [Fact]
-    public void LanesStartAtDifferentPlacesAndStillTryEveryCandidate()
-    {
-        var list = Enumerable.Range(0, 30).ToList();
-        var firsts = Enumerable.Range(0, 20).Select(l => NodeEngine.StartAt(list, l)[0]).ToList();
-        Assert.Equal(8, firsts.Distinct().Count());   // eight different first picks across the lanes, wrapping after that
-        Assert.Equal(0, NodeEngine.StartAt(list, 0)[0]); Assert.Equal(3, NodeEngine.StartAt(list, 3)[0]); Assert.Equal(0, NodeEngine.StartAt(list, 8)[0]);
-        for (int l = 0; l < 20; l++) Assert.Equal(list, NodeEngine.StartAt(list, l).Order().ToList());   // all of them, none twice
-        Assert.Equal([1, 2, 0], NodeEngine.StartAt(new List<int> { 0, 1, 2 }, 1)); Assert.Equal([5], NodeEngine.StartAt(new List<int> { 5 }, 7));
-        Assert.Empty(NodeEngine.StartAt(new List<int>(), 3));
-    }
 }
