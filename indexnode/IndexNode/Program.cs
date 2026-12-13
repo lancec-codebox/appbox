@@ -1256,10 +1256,14 @@ public static class Commands
         return await Repack.RunAsync(store, paths, cfg.NodeId ?? "repack", only is { Count: > 0 } ? only : null, a.Has("dry"), a.Has("delete-loose"), int.TryParse(a.Get("parallel"), out var par) ? par : Environment.ProcessorCount, Console.WriteLine, cts.Token);
     }
 
+internal const int StatusMaxPerMin = 2000;
+    internal static void StatusLimits(StorageLimits l) { if (l.MaxPerMin < StatusMaxPerMin) { l.MaxPerMin = StatusMaxPerMin; l.WarnPerMin = StatusMaxPerMin * 3 / 4; } }
     public static async Task<int> StatusAsync(Args a)
     {
         var (cfg, store, paths, _) = Open(a);
         var now = DateTimeOffset.UtcNow;
+        // 0.13.201: status reads every node's record (about 200 on the live store), then the queue and the Describe block; the default 200 a minute (a one-lane node's) opened its breaker before the block. A one-off read-only command: its own limit is 2,000 a minute unless --max-per-min says otherwise.
+        if (!a.Has("max-per-min")) StatusLimits(StoreMeter.Current.Limits);
         if (a.Has("json")) { Console.WriteLine(StatusSnapshot.Serialize(await StatusSnapshot.BuildAsync(store, paths, now, default))); return 0; }
         Console.WriteLine($"prefix {paths.Prefix}   this node: {cfg.NodeId ?? "(none yet)"}  threads={cfg.EffectiveThreads}");
         Console.WriteLine(StatusLines.MediaTable(cfg.MediaTableSas, now));
