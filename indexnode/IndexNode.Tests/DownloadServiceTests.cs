@@ -132,7 +132,8 @@ public class DownloadServiceTests
             if (now == ids.Length) all.TrySetResult();
             if (await Task.WhenAny(all.Task, Task.Delay(TimeSpan.FromSeconds(10), ct)) != all.Task) throw new TimeoutException("the checks were not all in flight together");
             Interlocked.Decrement(ref inFlight); return Verdict(id);
-        }, 10);
+        }, 10) { CheckParallelism = ids.Length };   // the default is 6 (0.13.204); this test wants every sample in flight together
+        Assert.Equal(6, new DownloadService(gateRig.Full, gateRig.Work, gateRig.Proc, (_, _) => Task.FromResult<JsonObject?>(null), 10).CheckParallelism);
         Assert.Equal(ids.Length, await svc.CheckSamplesAsync(default)); Assert.Equal(ids.Length, peak);
 
         var one = await Rig.Make(10, lines); foreach (var id in ids) one.Decisions[id] = Verdict(id);   // the same samples, one by one (the old way)

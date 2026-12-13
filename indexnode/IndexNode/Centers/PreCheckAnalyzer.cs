@@ -18,6 +18,7 @@ public sealed class PreCheckAnalyzer(Tools tools, NodeConfig cfg, HttpClient htt
     /// <summary>The language ID on ~60 s from the middle of the clip. Never throws: a model that cannot be downloaded or loaded gives Unavailable (the record then falls back to the metadata and says why).</summary>
     public async Task<SpeechResult> SpeechAsync(string samplePath, int threads, double seconds, double minSeconds, CancellationToken ct)
     {
+        var gate = CpuGate; if (gate != null) await gate.WaitAsync(ct);   // 0.13.204: the whole-WAV read (a float[] per check) and the language model run under the same CPU gate as decode and SSCD
         try
         {
             float[]? pcm = InProcess && SpeechOverride == null ? InProcessMedia.ReadWav(await File.ReadAllBytesAsync(samplePath, ct)) : null;
@@ -35,6 +36,7 @@ public sealed class PreCheckAnalyzer(Tools tools, NodeConfig cfg, HttpClient htt
             return new SpeechResult(lang, dubbed, segs.Count, secs, dur, null) { ChunksUsed = used, ChunksNoSpeech = none, Source = source, Chunks = segs };
         }
         catch (Exception e) when (e is not OperationCanceledException) { return new SpeechResult(null, false, 0, 0, 0, "SenseVoice unavailable: " + e.Message); }
+        finally { gate?.Release(); }
     }
     /// <summary>`precheck --exclude-self`: the upload whose own centers are left out of the lookup (its id), and how many centers that dropped in the last analysis.</summary>
     readonly AsyncLocal<string?> exclude = new();   // 0.13.21: per async flow, so concurrent /v1/check requests do not see each other's id
