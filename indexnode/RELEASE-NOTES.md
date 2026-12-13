@@ -1,3 +1,5 @@
+## 0.13.198
+- Describe leads: the leads check compares romanised names compactly and re-cites names whose cited id was not shown; leads and cast guard an actor name that is a character name.
 ## 0.13.197
 - Describe leads step: extracts lead actor names from all comments (new leads prompt and LeadsCommand), folding simplified and traditional Chinese in the cited-name check.
 ## 0.13.196
