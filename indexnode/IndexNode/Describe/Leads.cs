@@ -67,7 +67,9 @@ public static class Leads
     }
 
     static string? S(JsonNode? n) => n is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
-    static bool In(string name, string text) => name.Length > 0 && Norm(text).Contains(Norm(name), StringComparison.Ordinal);
+    /// <summary>Norm with spaces, hyphens and apostrophes removed, so a romanised "Song Yifan" equals "Song Yi Fan".</summary>
+    static string Compact(string s) => System.Text.RegularExpressions.Regex.Replace(Norm(s), @"[\s\-\u2010-\u2015'\u2018\u2019\u02bc]+", "");
+    static bool In(string name, string text) { var n = Compact(name); return n.Length > 0 && Compact(text).Contains(n, StringComparison.Ordinal); }
 
     /// <summary>
     /// Checks a record_leads answer against the comments it cites: a name is kept only when it stands (folded, case-insensitive) in the text of at least one cited comment that was shown; its
@@ -77,7 +79,7 @@ public static class Leads
     {
         var byId = comments.GroupBy(c => c.Id).ToDictionary(g => g.Key, g => g.First().Text);
         var visible = shown == null ? null : shown.ToHashSet();
-        var dropped = new JsonArray();
+        var dropped = new JsonArray(); var recited = new JsonArray();
         JsonObject? One(JsonNode? n, string role)
         {
             if (n is not JsonObject o) return null;
@@ -85,6 +87,16 @@ public static class Leads
             var cited = (o["comments"] as JsonArray ?? []).Select(S).OfType<string>().Select(x => x.Trim().Trim('[', ']')).Where(x => x.Length > 0).Distinct().ToList();
             var real = cited.Where(x => byId.ContainsKey(x) && (visible == null || visible.Contains(x))).ToList();
             void Drop(string why) => dropped.Add(new JsonObject { ["role"] = role, ["name"] = name, ["comments"] = new JsonArray(cited.Select(x => (JsonNode?)x).ToArray()), ["why"] = why });
+            if (real.Count == 0 && cited.Count > 0)
+            {
+                // The model mangled or invented the cited id: look for the name in every shown comment before dropping it.
+                var found = comments.Where(c => (visible == null || visible.Contains(c.Id)) && In(name, c.Text)).Select(c => c.Id).Distinct().ToList();
+                if (found.Count > 0)
+                {
+                    recited.Add(new JsonObject { ["role"] = role, ["name"] = name, ["cited"] = new JsonArray(cited.Select(x => (JsonNode?)x).ToArray()), ["comments"] = new JsonArray(found.Select(x => (JsonNode?)x).ToArray()) });
+                    real = found;
+                }
+            }
             if (real.Count == 0) { Drop(cited.Count == 0 ? "cites no comment" : "cites no comment that was shown"); return null; }
             var holders = real.Where(x => In(name, byId[x])).ToList();
             if (holders.Count == 0) { Drop("the name is in none of the cited comments"); return null; }
@@ -94,7 +106,7 @@ public static class Leads
         }
         var others = new JsonArray();
         foreach (var x in (answer?["others"] as JsonArray ?? []).OfType<JsonObject>()) if (One(x, S(x["role"]) ?? "other") is { } kept) { kept["role"] = S(x["role"]) ?? "other"; others.Add(kept); }
-        return new JsonObject { ["male"] = One(answer?["male"], "male lead"), ["female"] = One(answer?["female"], "female lead"), ["others"] = others, ["dropped"] = dropped };
+        return new JsonObject { ["male"] = One(answer?["male"], "male lead"), ["female"] = One(answer?["female"], "female lead"), ["others"] = others, ["dropped"] = dropped, ["recited"] = recited };
     }
 
     /// <summary>The problem rows for the dropped names: recorded, never a refusal; no repair applies (the comments cannot be repaired).</summary>
@@ -102,6 +114,13 @@ public static class Leads
     {
         foreach (var d in (leads?["dropped"] as JsonArray ?? []).OfType<JsonObject>())
             yield return DescribeProblems.Row("check:lead-uncited", "leads", "leads." + (S(d["role"]) ?? "lead"), $"the leads step named \"{S(d["name"])}\" as the {S(d["role"])} but {S(d["why"])} (comments {string.Join(", ", (d["comments"] as JsonArray ?? []).Select(S))}): dropped", null, [], null, "low");
+    }
+
+    /// <summary>Problem rows for names kept after the model cited a comment id that was not shown: the name stands in other shown comments, so it is kept and re-cited (minor).</summary>
+    public static IEnumerable<JsonObject> RecitedRows(JsonObject? leads)
+    {
+        foreach (var d in (leads?["recited"] as JsonArray ?? []).OfType<JsonObject>())
+            yield return DescribeProblems.Row("check:lead-recited", "leads", "leads." + (S(d["role"]) ?? "lead"), $"the leads step cited comment(s) {string.Join(", ", (d["cited"] as JsonArray ?? []).Select(S))} for \"{S(d["name"])}\" that were not shown; the name stands in comment(s) {string.Join(", ", (d["comments"] as JsonArray ?? []).Select(S))}: kept and re-cited", null, [], null, "low");
     }
 
     /// <summary>The cast step's hint: the checked leads as one block, or "" when the step found none.</summary>

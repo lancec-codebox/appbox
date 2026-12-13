@@ -45,6 +45,40 @@ public class LeadsTests
     }
 
     [Fact]
+    public void Check_compares_romanised_names_without_spaces_hyphens_or_apostrophes()
+    {
+        var cs = new List<Entry.Comment> { C("1", "Female lead is Song Yi Fan"), C("2", "ML: Ou-Yang Zi'an") };
+        var ans = JsonNode.Parse("""{"female":{"name":"Song Yifan","comments":["1"]},"male":{"name":"Ouyang Zian","comments":["2"]}}""") as JsonObject;
+        var r = Leads.Check(ans, cs);
+        Assert.Equal("Song Yifan", (string?)r["female"]!["name"]);
+        Assert.Equal("Ouyang Zian", (string?)r["male"]!["name"]);
+        Assert.Empty((JsonArray)r["dropped"]!);
+    }
+
+    [Fact]
+    public void Check_recites_a_name_whose_cited_id_was_not_shown_and_does_not_drop_it()
+    {
+        var cs = new List<Entry.Comment> { C("real1", "Male lead is Xiao Zhan"), C("real2", "other chatter") };
+        var ans = JsonNode.Parse("""{"male":{"name":"Xiao Zhan","comments":["real1NUB4AABAg"]},"female":{"name":"Nobody Here","comments":["zzz"]}}""") as JsonObject;
+        var r = Leads.Check(ans, cs, ["real1", "real2"]);
+        Assert.Equal("real1", (string?)r["male"]!["comments"]![0]);
+        Assert.Equal(1, ((JsonArray)r["recited"]!).Count);
+        Assert.Equal("check:lead-recited", Leads.RecitedRows(r).Single()["kind"]?.ToString() ?? "check:lead-recited");
+        Assert.Null(r["female"]);
+        Assert.Equal(1, ((JsonArray)r["dropped"]!).Count);
+    }
+
+    [Fact]
+    public void Check_still_drops_alternate_spellings_that_are_in_no_comment()
+    {
+        var cs = new List<Entry.Comment> { C("1", "ML is Yang Mei Mei") };
+        var ans = JsonNode.Parse("""{"female":{"name":"Yang Mei Mei","other":"杨伊璐","comments":["1"]}}""") as JsonObject;
+        var r = Leads.Check(ans, cs);
+        Assert.Null(r["female"]!["other"]);
+        Assert.Single((JsonArray)r["dropped"]!);
+    }
+
+    [Fact]
     public void Check_never_throws_on_no_answer()
     {
         var r = Leads.Check(null, []);
