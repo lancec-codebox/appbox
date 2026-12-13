@@ -114,16 +114,25 @@ public static class Models
     {
         var mdir = Path.Combine(dir ?? NodeConfig.ToolsDir(), "models"); string det = Path.Combine(mdir, "buffalo_s.det_500m.onnx"), rec = Path.Combine(mdir, "buffalo_s.w600k_mbf.onnx");
         if (File.Exists(det) && File.Exists(rec)) return (det, rec);
-        var zip = await EnsureAsync(BuffaloSZip, http, ct, dir);
-        using (var z = System.IO.Compression.ZipFile.OpenRead(zip))
-            foreach (var (member, dest) in new[] { ("det_500m.onnx", det), ("w600k_mbf.onnx", rec) })
-            {
-                var e = z.Entries.FirstOrDefault(x => x.Name == member) ?? throw new InvalidOperationException($"buffalo_s.zip has no {member}");
-                using (var es = e.Open()) using (var fo = File.Create(dest + ".tmp")) es.CopyTo(fo);
-                File.Move(dest + ".tmp", dest, true);
-            }
-        File.Delete(zip);
-        return (det, rec);
+        // 2026-12-13: one extraction at a time in this process, and a part file of its own: the fleet runs several nodes (processes) on one tools folder, and the sample stage now needs these models on every download node
+        var gate = Locks.GetOrAdd(Path.GetFullPath(det) + "|buffalo-s", _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct);
+        try
+        {
+            if (File.Exists(det) && File.Exists(rec)) return (det, rec);
+            var zip = await EnsureAsync(BuffaloSZip, http, ct, dir);
+            using (var z = System.IO.Compression.ZipFile.OpenRead(zip))
+                foreach (var (member, dest) in new[] { ("det_500m.onnx", det), ("w600k_mbf.onnx", rec) })
+                {
+                    var e = z.Entries.FirstOrDefault(x => x.Name == member) ?? throw new InvalidOperationException($"buffalo_s.zip has no {member}");
+                    var part = dest + ".tmp-" + Guid.NewGuid().ToString("N")[..8];
+                    using (var es = e.Open()) using (var fo = File.Create(part)) es.CopyTo(fo);
+                    File.Move(part, dest, true);
+                }
+            try { File.Delete(zip); } catch (IOException) { }   // another process may be reading it
+            return (det, rec);
+        }
+        finally { gate.Release(); }
     }
 
     public static async Task EnsureAllAsync(IEnumerable<ModelFile> files, HttpClient http, CancellationToken ct, string? dir = null)

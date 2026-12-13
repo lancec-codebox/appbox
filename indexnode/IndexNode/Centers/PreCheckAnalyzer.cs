@@ -3,7 +3,7 @@ using System.Diagnostics;
 namespace IndexNode;
 
 /// <summary>The desktop implementation of the download pre-check: the node's own frames step on the sample clip, its own int8 SSCD, the lookup in the cached search index, the AI probe.</summary>
-public sealed class PreCheckAnalyzer(Tools tools, NodeConfig cfg, HttpClient http, IStore store, Paths paths, SearchIndexCache cache) : IPreCheckAnalyzer
+public sealed class PreCheckAnalyzer(Tools tools, NodeConfig cfg, HttpClient http, IStore store, Paths paths, SearchIndexCache cache) : IPreCheckAnalyzer, IVectorsAnalyzer
 {
     /// <summary>Embeds the extracted frames (000000.jpg ...) as f16 rows. Default: the node's own int8 SSCD. Tests replace it (no model download in tests).</summary>
     public delegate Task<byte[]> Embedder(string framesDir, int count, BarCrop box, int threads, Action<string> progress, CancellationToken ct);
@@ -135,15 +135,15 @@ public sealed class PreCheckAnalyzer(Tools tools, NodeConfig cfg, HttpClient htt
     /// The analysis proper, on frames already extracted (000000.jpg ... in <paramref name="fdir"/>) and an audio file: bar box (from the frames when not given), SSCD, lookup, AI probe, language ID.
     /// The service runs exactly this on what a node sent; the in-process path runs it on the sample it just extracted.
     /// </summary>
-    public async Task<PreCheckAnalysis> AnalyzeFramesAsync(string fdir, int count, BarCrop? box, string? audioPath, PreCheckSettings s, int threads, Action<string> progress, Dictionary<string, double> secs, string? excludeId, CancellationToken ct, IReadOnlyList<SegInfo>? segInfo = null)
+    public async Task<PreCheckAnalysis> AnalyzeFramesAsync(string fdir, int count, BarCrop? box, string? audioPath, PreCheckSettings s, int threads, Action<string> progress, Dictionary<string, double> secs, string? excludeId, CancellationToken ct, IReadOnlyList<SegInfo>? segInfo = null, SegmentVectors? pre = null)
     {
         var idx = await cache.GetAsync(store, paths, ct);
         if (idx == null) return PreCheckAnalysis.Skipped("no search index");
         if (count == 0) return new PreCheckAnalysis(null, idx.Version, 0, 0, [], 0, secs);
         var sw = Stopwatch.StartNew();
-        var crop = box ?? FrameBox(fdir, count);
-        var f16 = await EmbedAsync(fdir, count, crop, threads, progress, ct);
-        secs["sscd"] = sw.Elapsed.TotalSeconds; sw.Restart();
+        byte[] f16;
+        if (pre != null) f16 = pre.F16;   // 2026-12-13: the node's vectors
+        else { var crop = box ?? FrameBox(fdir, count); f16 = await EmbedAsync(fdir, count, crop, threads, progress, ct); secs["sscd"] = sw.Elapsed.TotalSeconds; sw.Restart(); }
         var rows = AiProbe.RowsFromF16(f16);
         if (rows.Length == 0) return new PreCheckAnalysis(null, idx.Version, 0, 0, [], 0, secs);
         foreach (var r in rows) Sscd.L2Normalize(r);
@@ -190,7 +190,8 @@ public sealed class PreCheckAnalyzer(Tools tools, NodeConfig cfg, HttpClient htt
         secs["ai"] = sw.Elapsed.TotalSeconds; sw.Restart();
         // 0.13.144: the face probe on the same frames (the two-probe AI rule). A failure leaves it out: the check then decides by the frame probe alone, as before.
         AiFaceResult? face = null;
-        if (s.AiRule)
+        if (s.AiRule && pre != null) face = pre.Face;
+        else if (s.AiRule)
         {
             progress("faces");
             try { face = await FaceProbeAsync(fdir, count, threads, ct); }
@@ -295,27 +296,82 @@ public sealed class PreCheckAnalyzer(Tools tools, NodeConfig cfg, HttpClient htt
         var all = Path.Combine(work, "all"); Directory.CreateDirectory(all);
         try
         {
-            int per = s.Frames <= 0 ? 0 : Math.Max(1, s.Frames / Math.Max(1, segments.Count));
-            var info = new List<SegInfo>(); int n = 0; BarCrop? box = null; double frameSecs = 0;
-            for (int k = 0; k < segments.Count; k++)
-            {
-                var ss = new Dictionary<string, double>();
-                if (CpuGate != null) await CpuGate.WaitAsync(ct);
-                PreCheckFrames.Extracted f;
-                try { f = await PreCheckFrames.ExtractSampleAsync(tools, cfg, segments[k].Path, Path.Combine(work, "s" + k), 0, 0, per <= 0 ? 0 : per, threads, progress, ss, ct); } finally { CpuGate?.Release(); }
-                frameSecs += ss.GetValueOrDefault("frames");
-                if (box == null && f.Count > 0) box = f.Box;
-                for (int i = 0; i < f.Count; i++) File.Move(Path.Combine(f.Dir, $"{i:D6}.jpg"), Path.Combine(all, $"{n + i:D6}.jpg"), true);
-                info.Add(new SegInfo(segments[k].Position, segments[k].Start, segments[k].End, f.Count)); n += f.Count;
-            }
-            secs["frames"] = frameSecs;
-            var a = await AnalyzeFramesAsync(all, n, box, null, s, threads, progress, secs, excludeId ?? ExcludeId, ct, info);
+            var x = await ExtractAllAsync(segments, s, threads, progress, work, all, ct);
+            secs["frames"] = x.Secs;
+            var a = await AnalyzeFramesAsync(all, x.Count, x.Box, null, s, threads, progress, secs, excludeId ?? ExcludeId, ct, x.Info);
             if (excludeId == null) Excluded = a.Excluded;
             return a;
         }
         finally { try { Directory.Delete(work, true); } catch { } }
     }
 
+
+    /// <summary>The frames of every segment (each decoded and subsampled to its share of precheck.frames), numbered in time order across the segments in <paramref name="all"/>.</summary>
+    sealed record AllFrames(int Count, BarCrop? Box, List<SegInfo> Info, List<double> Times, double Secs);
+    async Task<AllFrames> ExtractAllAsync(IReadOnlyList<SampleSegment> segments, PreCheckSettings s, int threads, Action<string> progress, string work, string all, CancellationToken ct)
+    {
+        int per = s.Frames <= 0 ? 0 : Math.Max(1, s.Frames / Math.Max(1, segments.Count));
+        var info = new List<SegInfo>(); var times = new List<double>(); int n = 0; BarCrop? box = null; double frameSecs = 0;
+        for (int k = 0; k < segments.Count; k++)
+        {
+            var ss = new Dictionary<string, double>();
+            if (CpuGate != null) await CpuGate.WaitAsync(ct);
+            PreCheckFrames.Extracted f;
+            try { f = await PreCheckFrames.ExtractSampleAsync(tools, cfg, segments[k].Path, Path.Combine(work, "s" + k), 0, 0, per <= 0 ? 0 : per, threads, progress, ss, ct); } finally { CpuGate?.Release(); }
+            frameSecs += ss.GetValueOrDefault("frames");
+            if (box == null && f.Count > 0) box = f.Box;
+            for (int i = 0; i < f.Count; i++) File.Move(Path.Combine(f.Dir, $"{i:D6}.jpg"), Path.Combine(all, $"{n + i:D6}.jpg"), true);
+            info.Add(new SegInfo(segments[k].Position, segments[k].Start, segments[k].End, f.Count)); times.AddRange(f.Times); n += f.Count;
+        }
+        return new AllFrames(n, box, info, times, frameSecs);
+    }
+
+    /// <summary>2026-12-13: what the frames step, the SSCD embedding and the face probe produce from the segments: the part of the check a download node can do (see <see cref="SampleVectorsIo"/>). The codes scan and the speech step are not in it.</summary>
+    public async Task<SegmentVectors> ComputeVectorsAsync(IReadOnlyList<SampleSegment> segments, PreCheckSettings s, int threads, Action<string> progress, CancellationToken ct)
+    {
+        var secs = new Dictionary<string, double>();
+        var work = Path.Combine(Path.GetTempPath(), "indexnode-vectors-" + Guid.NewGuid().ToString("N")[..10]);
+        var all = Path.Combine(work, "all"); Directory.CreateDirectory(all);
+        try
+        {
+            var x = await ExtractAllAsync(segments, s, threads, progress, work, all, ct);
+            secs["frames"] = x.Secs;
+            if (x.Count == 0) return new SegmentVectors([], 0, x.Info, x.Times, null, secs);
+            var sw = Stopwatch.StartNew();
+            var f16 = await EmbedAsync(all, x.Count, x.Box ?? FrameBox(all, x.Count), threads, progress, ct);
+            secs["sscd"] = sw.Elapsed.TotalSeconds; sw.Restart();
+            AiFaceResult? face = null;
+            if (s.AiRule)
+            {
+                progress("faces");
+                try { face = await FaceProbeAsync(all, x.Count, threads, ct); }
+                catch (Exception e) when (e is InvalidOperationException or InvalidDataException or IOException or HttpRequestException or Microsoft.ML.OnnxRuntime.OnnxRuntimeException) { Log.Info("vectors: the face probe did not run: " + e.Message.Split((char)10)[0]); }
+                secs["aiFaces"] = sw.Elapsed.TotalSeconds;
+            }
+            return new SegmentVectors(f16, x.Count, x.Info, x.Times, face, secs);
+        }
+        finally { try { Directory.Delete(work, true); } catch { } }
+    }
+
+    /// <summary>What a vectors file must say to be used here: the SSCD model (name and sha256 of the file this analyzer would load), the face models, the frame settings.</summary>
+    public async Task<VectorsIdentity> VectorsIdentityAsync(PreCheckSettings s, CancellationToken ct)
+    {
+        string sscd, sha;
+        if (EmbedOverride != null) { sscd = "override"; sha = ""; }
+        else { var p = await Sscd.EnsureModelAsync(cfg, http, ct); sscd = Sscd.ModelId(p); sha = await ModelSha.OfAsync(p, ct); }
+        return new VectorsIdentity(sscd, sha, s.AiRule ? AiFaceProbe.ModelId + "/buffalo_s" : "", s.AiRule ? Models.BuffaloSZip.Sha256 : "", AiProbe.ModelId, s.Frames, FrameSettings.From(cfg).JpegQ, InProcess ? "inprocess-bicubic-v1" : "ffmpeg-v1", await tools.FfmpegVersionAsync(ct));
+    }
+
+    /// <summary>The analysis of segments whose vectors a node already computed: no fetch of the segments, no decode, no SSCD, no face probe; the lookup, the AI probe on the rows and the members run as always.</summary>
+    public async Task<PreCheckAnalysis> AnalyzeVectorsAsync(SegmentVectors v, PreCheckSettings s, int threads, Action<string> progress, string? excludeId, CancellationToken ct)
+    {
+        if (await cache.GetAsync(store, paths, ct) == null) return PreCheckAnalysis.Skipped("no search index");
+        var secs = new Dictionary<string, double> { ["vectorsFromNode"] = 1 };
+        foreach (var (k, d) in v.Secs) secs["node" + char.ToUpperInvariant(k[0]) + k[1..]] = d;
+        var a = await AnalyzeFramesAsync("", v.Count, null, null, s, threads, progress, secs, excludeId ?? ExcludeId, ct, v.Info, v);
+        if (excludeId == null) Excluded = a.Excluded;
+        return a;
+    }
 
     /// <summary>The bar box from the frames themselves (a service that only received JPEGs): up to 24 evenly spaced frames, the frames step's rule.</summary>
     static BarCrop FrameBox(string fdir, int count)

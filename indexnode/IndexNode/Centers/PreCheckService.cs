@@ -162,11 +162,12 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
         double q = G("scanQueueMs") / 1000, sc = G("lookupScan"), total = G("total");
         var d = new Dictionary<string, double> { ["fetch"] = G("fetch"), ["frames"] = G("frames"), ["sscd"] = G("sscd"), ["scanQueue"] = q, ["scan"] = sc, ["lookupOther"] = Math.Max(0, G("lookup") - sc - q), ["ai"] = G("ai"), ["aiFaces"] = G("aiFaces"), ["members"] = G("members"), ["speech"] = G("speech"), ["total"] = total };
         d["other"] = Math.Max(0, total - d.Where(kv => kv.Key != "total").Sum(kv => kv.Value));
+        d["vectorsFromNode"] = G("vectorsFromNode");   // 2026-12-13: 1 when the check used the node's vectors file (not a time: StepMeans counts it, StepText names it)
         return d;
     }
     void NoteSteps(Dictionary<string, double> d) { lock (stepLock) { recentSteps.Enqueue(d); while (recentSteps.Count > StepWindow) recentSteps.Dequeue(); } }
-    JsonObject? StepMeans() { lock (stepLock) { if (recentSteps.Count == 0) return null; var o = new JsonObject { ["checks"] = recentSteps.Count }; foreach (var k in StepKeys) o[k] = Math.Round(recentSteps.Average(x => x.GetValueOrDefault(k)), 2); return o; } }
-    static string StepText(Dictionary<string, double> d) => string.Join(" ", StepKeys.Where(k => d.GetValueOrDefault(k) >= 0.05 || k == "total").Select(k => k + " " + d[k].ToString("0.0")));
+    JsonObject? StepMeans() { lock (stepLock) { if (recentSteps.Count == 0) return null; var o = new JsonObject { ["checks"] = recentSteps.Count }; foreach (var k in StepKeys) o[k] = Math.Round(recentSteps.Average(x => x.GetValueOrDefault(k)), 2); o["vectorsFromNode"] = recentSteps.Count(x => x.GetValueOrDefault("vectorsFromNode") > 0); return o; } }
+    static string StepText(Dictionary<string, double> d) => string.Join(" ", StepKeys.Where(k => d.GetValueOrDefault(k) >= 0.05 || k == "total").Select(k => k + " " + d[k].ToString("0.0"))) + (d.GetValueOrDefault("vectorsFromNode") > 0 ? "; vectors from node" : "; vectors computed here");
     /// <summary>0.13.26: the download service (serve --download-service): set, the two /v1/download endpoints answer; otherwise 404.</summary>
     public DownloadService? Downloads { get; set; }
     /// <summary>0.13.158: fleet control (the download service host sets it).</summary>

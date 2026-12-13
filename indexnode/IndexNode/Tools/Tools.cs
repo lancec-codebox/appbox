@@ -220,12 +220,36 @@ public sealed class Tools(HttpClient http, NodeConfig? config = null) : ITools
 
     public Task InstallFfmpegPinnedAsync(CancellationToken ct) => InstallFfmpegAsync(ct);
 
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> VersionLines = new(StringComparer.Ordinal);
+    /// <summary>2026-12-13: the first line of `ffmpeg -version` up to the copyright (e.g. "ffmpeg version n9.0.2-982-g836df4e858") of the ffmpeg this instance resolves; recorded in vectors.json and compared by the check server.</summary>
+    public async Task<string> FfmpegVersionAsync(CancellationToken ct)
+    {
+        var ff = await FfmpegAsync(ct);
+        if (VersionLines.TryGetValue(ff, out var v)) return v;
+        var r = await Proc.RunAsync(ff, ["-version"], ct);
+        var line = (r.Stdout.Split('\n').FirstOrDefault() ?? "").Trim(); var c = line.IndexOf(" Copyright", StringComparison.Ordinal); if (c > 0) line = line[..c];
+        return VersionLines[ff] = line.Length > 0 ? line : "unknown";
+    }
+
+    /// <summary>2026-12-13: this instance's ffmpeg and ffprobe become IndexNode's own pinned build (<see cref="FfmpegVersion"/>) in the tools folder, installed once when absent (a runner's PATH ffmpeg is not the build the check server runs, and the frames the vectors come from must be made by the same one). Throws when the pinned build cannot be had.</summary>
+    public async Task UsePinnedFfmpegAsync(CancellationToken ct)
+    {
+        await gate.WaitAsync(ct);
+        try
+        {
+            async Task<bool> Pinned() { var f = InTools("ffmpeg"); var p = InTools("ffprobe"); if (f == null || p == null) return false; var r = await Proc.RunAsync(f, ["-version"], ct); return r.ExitCode == 0 && (r.Stdout.Split('\n').FirstOrDefault() ?? "").Contains(FfmpegVersion, StringComparison.Ordinal); }
+            if (!await Pinned()) { await InstallFfmpegAsync(ct); if (!await Pinned()) throw new InvalidOperationException($"the pinned ffmpeg {FfmpegVersion} is not in {NodeConfig.ToolsDir()}"); }
+            ffmpeg = InTools("ffmpeg"); ffprobe = InTools("ffprobe");
+        }
+        finally { gate.Release(); }
+    }
+
     private async Task InstallFfmpegAsync(CancellationToken ct)
     {
         var asset = FfmpegFor(OperatingSystem.IsWindows(), RuntimeInformation.OSArchitecture == Architecture.Arm64);
         var tools = NodeConfig.ToolsDir();
         Directory.CreateDirectory(tools);
-        var tmp = Path.Combine(tools, "dl");
+        var tmp = Path.Combine(tools, "dl-" + Guid.NewGuid().ToString("N")[..8]);   // 2026-12-13: one per call: several nodes (processes) on one tools folder never share an unpack folder
         Directory.CreateDirectory(tmp);
         if (OperatingSystem.IsWindows())
         {

@@ -205,6 +205,7 @@ public static class Program
                 "precheck" => await PreCheckCommand.RunAsync(a),
                 "sample" => await SampleCommands.SampleAsync(a),
                 "check" => await SampleCommands.CheckAsync(a),
+            "vectors-parity" => await VectorsParity.RunAsync(a),
                 "region" => await RegionCommand.RunAsync(a),   // 0.13.17: read-only diagnostic of the region rule
                 "claude-serve" => await IndexNode.Claude.ClaudeServeCommand.RunAsync(a),   // 0.13.165: a local chat-completions endpoint over the Claude CLI
                 "serve" or "precheck-serve" => await ServeCommand.RunAsync(a),   // precheck-serve: the old name, a hidden alias
@@ -386,6 +387,9 @@ public static class Commands
             ["actors-index"] = new ActorsIndexStage(store) { People = cfg.ActorsPeopleIndex == true },
             ["classify"] = new ClassifyStage(store) { Ai = () => ProcessStage.Ai is { Configured: true } ai0 ? (new AiClient(http, ai0), ai0.TextModel ?? ai0.VisionModel!) : null },
         };
+        // 2026-12-13 (owner: the download nodes compute the sample's vectors): the sample stage uploads vectors.bin + vectors.json with the sample; --no-sample-vectors (or INDEXNODE_NO_SAMPLE_VECTORS=1) leaves it to the check server as before
+        if (handlers.TryGetValue("sample", out var sampleH) && sampleH is SampleStage sampleStage && !a.Has("no-sample-vectors") && Environment.GetEnvironmentVariable("INDEXNODE_NO_SAMPLE_VECTORS") != "1")
+            { var vecTools = new Tools(http, cfg); sampleStage.Vectors = new NodeSampleVectors(new PreCheckAnalyzer(vecTools, cfg, http, store, paths, new SearchIndexCache(Path.Combine(NodeConfig.ConfigDir(), "search-cache"), TimeSpan.FromMinutes((cfg.PreCheck ?? new()).IndexRecheckMinutes))) { InProcess = true }, vecTools, nodeId, Commands.VersionString); }
         if (childProbe != null)
         {
             var actorsStage = ActorsCommand.NewStage(store, http, a, false, null, childProbe); handlers["actors"] = actorsStage;

@@ -14,6 +14,8 @@ public sealed class SampleStage(ITools tools, IStore store, DownloadGate gate, P
     public const string Dir = "sample/";
     /// <summary>0.13.21: the inline check (config check.url); null = the check entry is added as before.</summary>
     public InlineCheckClient? Inline { get; init; }
+    /// <summary>2026-12-13: the node computes the sample's vectors (see <see cref="ISampleVectors"/>); null = it does not (Android, tests, --no-sample-vectors).</summary>
+    public ISampleVectors? Vectors { get; set; }
 
     /// <summary>What one sample download produced; the workspace holds the files until it is disposed.</summary>
     public sealed class Result : IAsyncDisposable
@@ -113,12 +115,14 @@ public sealed class SampleStage(ITools tools, IStore store, DownloadGate gate, P
             if (string.IsNullOrEmpty(job.Url)) throw new PermanentFailure("job has no url");
             await using var res = await FetchAsync(id, job.Url, true, ctx.Report, ct);
             Traffic.Current.Add(Traffic.YoutubeIn, await res.Work.TotalBytesAsync(ct));
+            var vectorsTask = StartVectors(ctx, id, res, ct);   // computed while the segments upload
             ctx.Report("upload", "0%");
             for (int k = 0; k < res.Segments.Count; k++) await store.PutFileAsync(paths.Video(id, Dir + res.Segments[k]), await res.Work.LocalPathAsync(res.Segments[k], ct), "video/mp4", null, ct);
             if (res.Audio != null) await store.PutFileAsync(paths.Video(id, Dir + res.Audio), await res.Work.LocalPathAsync(res.Audio, ct), "audio/x-matroska", null, ct);
             if (res.Info != null) await store.PutAsync(paths.Video(id, Dir + "info.json"), JsonSerializer.SerializeToUtf8Bytes(res.Info), null, null, false, ct, "application/json");
             if (await res.Work.ExistsAsync("description.txt", ct)) await store.PutFileAsync(paths.Video(id, Dir + "description.txt"), await res.Work.LocalPathAsync("description.txt", ct), "text/plain; charset=utf-8", null, ct);
             if (await res.Work.ExistsAsync("video.jpg", ct)) await store.PutFileAsync(paths.Video(id, Dir + "thumb.jpg"), await res.Work.LocalPathAsync("video.jpg", ct), "image/jpeg", null, ct);
+            await UploadVectorsAsync(ctx, id, res, vectorsTask, 0, ct);   // 2026-12-13: before sample.json (its presence says the sample is complete); a failure here only leaves the files out
             // video.json (the check writes the pre-check record into it): created here by the holder of the video's lease
             await VideoJson.UpdateAsync(ctx.Store, paths, id, root => { if (root["youtube"] == null) root["youtube"] = VideoJson.YoutubeFrom(res.Info, id, job.Url, res.Duration); root["sample"] = Marker(res, ctx.NodeId); }, ct);
             await store.PutAsync(paths.Video(id, Dir + "sample.json"), JsonSerializer.SerializeToUtf8Bytes(Marker(res, ctx.NodeId)), null, null, false, ct, "application/json");   // last: its presence says the sample is complete
@@ -127,6 +131,46 @@ public sealed class SampleStage(ITools tools, IStore store, DownloadGate gate, P
         if (ctx.Queue is { Paths.IsLegacyLayout: false }) { Log.Info($"sample {ctx.Job.JobId}: done; the download service checks it (no inline check, no check entry added by the downloader)"); return; }   // 0.13.26: split layout: the service folds the done sample back, checks it and decides
         if (Inline != null && await TryInlineAsync(ctx)) return;
         await AddCheck(ctx);
+    }
+
+    /// <summary>2026-12-13: starts the vectors of the downloaded segments (the node's CPU is otherwise idle while the segments upload); null when this host computes none. Never throws except on cancel.</summary>
+    Task<SampleVectorsOutput?>? StartVectors(JobContext ctx, string id, Result res, CancellationToken ct)
+    {
+        if (Vectors == null) return null;
+        return Task.Run(async () =>
+        {
+            try
+            {
+                ctx.Report("sample", "vectors");
+                var segs = new List<SampleSegment>();
+                for (int k = 0; k < res.Segments.Count; k++) segs.Add(new SampleSegment(await res.Work.LocalPathAsync(res.Segments[k], ct), res.Windows[k].Start, res.Windows[k].End, res.Windows[k].Position));
+                return await Vectors.ComputeAsync(segs, settings, Math.Max(1, ctx.ThreadShare()), p => { }, ct);
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                Log.Info($"sample {id}: vectors not computed ({Redact.Sas(e.Message)}); the check server will compute them");
+                return null;
+            }
+        }, ct);
+    }
+
+    /// <summary>The vectors, uploaded as vectors.bin then vectors.json (the json names the bin's size and sha256, so a json without its bin is never trusted). Never throws except on cancel: the check server computes what is missing.</summary>
+    async Task UploadVectorsAsync(JobContext ctx, string id, Result res, Task<SampleVectorsOutput?>? started, double computeStart, CancellationToken ct)
+    {
+        if (started == null) return;
+        try
+        {
+            var o = await started;
+            if (o == null) { Log.Info($"sample {id}: no vectors computed (the check server will)"); return; }
+            await store.PutAsync(ctx.Paths.Video(id, Dir + SampleVectorsFile.BinName), o.Bin, null, null, false, ct, "application/octet-stream");
+            await store.PutAsync(ctx.Paths.Video(id, Dir + SampleVectorsFile.JsonName), JsonSerializer.SerializeToUtf8Bytes(o.Meta), null, null, false, ct, "application/json");
+            res.Seconds["vectors"] = o.Seconds.Values.Sum();   // the node's compute time (frames + sscd + faces); the part that overlapped the segment upload is not added to the sample's wall time
+            foreach (var (k, v) in o.Seconds) res.Seconds["v-" + k] = v;
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            Log.Info($"sample {id}: vectors not uploaded ({Redact.Sas(e.Message)}); the check server will compute them");
+        }
     }
 
     /// <summary>The inline check: true when the serve instance answered and its record and the finished check entry are in (the engine appends them with the sample's done line, in ONE append); false: fall back to the check entry.</summary>

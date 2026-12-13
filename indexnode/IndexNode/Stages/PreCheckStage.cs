@@ -114,8 +114,29 @@ public sealed class PreCheckStage(Tools tools, IPreCheckAnalyzer analyzer, PreCh
         var info = infoBlob == null ? new JsonObject() : JsonNode.Parse(infoBlob.Data) as JsonObject ?? new JsonObject();
         var work = Path.Combine(Path.GetTempPath(), "indexnode", "ck-" + id + "-" + Guid.NewGuid().ToString("N")[..6]);
         Directory.CreateDirectory(work);
+        // 2026-12-13 (owner: the download nodes compute the vectors): a vectors file from the sample's node, when its models and settings are this server's, replaces the fetch of the segments, the decode, the SSCD and the face probe
+        SegmentVectors? vec = null;
+        if (keepSample == null && analyzer is IVectorsAnalyzer va)
+        {
+            var why = "";
+            try { var ident = await va.VectorsIdentityAsync(s, ct); (vec, why) = await SampleVectorsIo.TryLoadAsync(store, paths, id, m, ident, ct); }
+            catch (Exception e) when (e is not OperationCanceledException) { why = "vectors not read: " + Redact.Sas(e.Message); }
+            Log.Info(vec != null ? $"check {id}: vectors from node {vec.NodeVersion} ({vec.Count} frames): the segments are not fetched, no decode, SSCD or face probe here" : $"check {id}: vectors not used ({why}): the segments are analysed here");
+        }
         try
         {
+            if (vec != null)
+            {
+                var vsegs = (m["segments"] as JsonArray)!.OfType<JsonObject>().Select(sg => new SampleSegment(Path.Combine(work, (string)sg["file"]!), (double)sg["start"]!, (double)sg["end"]!, (double?)sg["position"] ?? 0.5)).ToList();
+                // the speech step (only when it can change the decision) needs the audio: fetched then, not before
+                async Task<string?> LateAudio(CancellationToken c2)
+                {
+                    var an = (string?)m["audio"] is { Length: > 0 } a0 ? a0 : null;
+                    var from = an ?? (string)((m["segments"] as JsonArray)![0]!["file"]!); var to = Path.Combine(work, from);
+                    await store.DownloadToFileAsync(paths.Video(id, SampleStage.Dir + from), to, c2); return to;
+                }
+                return await FinishAsync(ctx, vsegs, (double)m["duration"]!, info, keepSample, 0, sw, "sample", strict, null, 0, vec, LateAudio);
+            }
             ctx.Report("check", "fetch"); var swFetch = System.Diagnostics.Stopwatch.StartNew();
             var segs = new List<SampleSegment>();
             foreach (var sg in (m["segments"] as JsonArray)?.OfType<JsonObject>() ?? [])
@@ -152,13 +173,13 @@ public sealed class PreCheckStage(Tools tools, IPreCheckAnalyzer analyzer, PreCh
     private static Run? SkipOf(JobContext ctx, bool strict, string why) => strict ? throw new InvalidOperationException($"pre-check could not run for {ctx.Job.JobId}: {why}") : null;
 
     /// <summary>The analysis of cut or downloaded segments (shared by the stored-video check and the sample check): frames, one SSCD batch, lookup, every member, the language ID only when needed. No write of any kind.</summary>
-    private async Task<Run?> FinishAsync(JobContext ctx, List<SampleSegment> segs, double duration, JsonObject info, string? keepSample, double cutSeconds, System.Diagnostics.Stopwatch sw, string source, bool strict, string? audio = null, double fetchSeconds = 0)
+    private async Task<Run?> FinishAsync(JobContext ctx, List<SampleSegment> segs, double duration, JsonObject info, string? keepSample, double cutSeconds, System.Diagnostics.Stopwatch sw, string source, bool strict, string? audio = null, double fetchSeconds = 0, SegmentVectors? vec = null, Func<CancellationToken, Task<string?>>? lateAudio = null)
     {
         var s = settings; var id = ctx.Job.JobId; var ct = ctx.Token;
         var (start, end) = (segs[0].Start, segs[^1].End);
         if (keepSample != null) { Directory.CreateDirectory(keepSample); for (int k = 0; k < segs.Count; k++) File.Copy(segs[k].Path, Path.Combine(keepSample, segs.Count == 1 ? "sample.mp4" : $"sample{k}.mp4"), true); }
         PreCheckAnalysis analysis;
-        try { analysis = await analyzer.AnalyzeSegmentsAsync(segs, s, Math.Max(1, ctx.ThreadShare()), p => ctx.Report("precheck", p), ctx.ExcludeId, ct); }
+        try { analysis = vec != null ? await ((IVectorsAnalyzer)analyzer).AnalyzeVectorsAsync(vec, s, Math.Max(1, ctx.ThreadShare()), p => ctx.Report("precheck", p), ctx.ExcludeId, ct) : await analyzer.AnalyzeSegmentsAsync(segs, s, Math.Max(1, ctx.ThreadShare()), p => ctx.Report("precheck", p), ctx.ExcludeId, ct); }
         catch (Exception e) when (e is not OperationCanceledException) { Log.Info($"process {id}: pre-check skipped (analysis failed: {e.Message})"); return SkipOf(ctx, strict, "analysis failed: " + e.Message); }
         if (analysis.SkippedReason != null) { Log.Info($"process {id}: pre-check skipped ({analysis.SkippedReason})"); return SkipOf(ctx, strict, analysis.SkippedReason); }
         analysis = analysis with { Group = ProposeGroup(analysis, segs, s) };
@@ -167,7 +188,7 @@ public sealed class PreCheckStage(Tools tools, IPreCheckAnalyzer analyzer, PreCh
         if (PreCheck.SpeechNeeded(analysis, decision))
         {
             var sw2 = System.Diagnostics.Stopwatch.StartNew();
-            var speech = await analyzer.SpeechAsync(audio ?? segs[0].Path, s, Math.Max(1, ctx.ThreadShare()), ct);
+            var speech = await analyzer.SpeechAsync(audio ?? (lateAudio != null ? await lateAudio(ct) : null) ?? segs[0].Path, s, Math.Max(1, ctx.ThreadShare()), ct);
             var sec = new Dictionary<string, double>(analysis.Seconds) { ["speech"] = sw2.Elapsed.TotalSeconds };
             analysis = analysis with { Speech = speech, Seconds = sec };
             decision = PreCheck.Decide(analysis, duration, _ => null, s);
