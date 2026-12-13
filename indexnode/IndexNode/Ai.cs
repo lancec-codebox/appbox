@@ -13,6 +13,13 @@ namespace IndexNode;
 /// </summary>
 /// <summary>0.13.170: the endpoint answered 429 (a usage limit); <see cref="RetryAfter"/> is its Retry-After as a wait from the answer, null when it sent none.</summary>
 /// <summary>0.13.177: an HTTP error from the AI endpoint with its status (the reviewer list falls back on auth, not-found, 429 and 5xx).</summary>
+/// <summary>0.13.201: a reply the endpoint ended early (Responses status "incomplete": incomplete_details.reason max_output_tokens or content_filter; chat finish_reason length or content_filter). Partial is the text it had.</summary>
+public sealed class AiIncompleteException(string reason, string partial) : InvalidOperationException($"the AI reply was cut off by the endpoint ({reason}) after {partial.Length} characters")
+{
+    public string Reason { get; } = reason;
+    public string Partial { get; } = partial;
+}
+
 public class AiHttpException(string message, int status) : InvalidOperationException(message)
 {
     public int Status { get; } = status;
@@ -67,7 +74,7 @@ public sealed class AiClient(HttpClient http, AiConfig cfg) : IChat
     public async Task<(int Status, string Body)> PostRawAsync(string path, JsonObject body, CancellationToken ct) { var r = await PostAsync(path, body, ct); return (r.Status, r.Body); }
 
     /// <summary>Output budget per call: describe replies are whole JSON documents (64 cut them off before the closing brace).</summary>
-    public const int MaxOutputTokens = 32768;
+    public const int MaxOutputTokens = 32768, MaxOutputCeiling = 131072;
 
     /// <summary>Tokens the endpoint reported over this client's life (0 when it reports none).</summary>
     public long InputTokens => Interlocked.Read(ref inTokens);
@@ -213,29 +220,31 @@ public sealed class AiClient(HttpClient http, AiConfig cfg) : IChat
     static string Head(string s) => Redact.Sas(s.Length > 200 ? s[..200] : s);
 
     /// <summary>One forced tool call: the arguments as JSON text, or (when the model answered in text anyway) that text.</summary>
-    private async Task<string> ToolCallAsync(string model, JsonNode content, string tool, CancellationToken ct)
+    private async Task<string> ToolCallAsync(string model, JsonNode content, string tool, CancellationToken ct, int maxOut = MaxOutputTokens)
     {
         bool responses = cfg.EffectiveApi == AiConfig.ApiResponses || (cfg.EffectiveApi == AiConfig.ApiAuto && (chosen.GetValueOrDefault(model) == AiConfig.ApiResponses || IsGpt(model)));
         if (responses)
         {
             var body = new JsonObject
             {
-                ["model"] = model, ["max_output_tokens"] = MaxOutputTokens,
-                ["input"] = new JsonArray(new JsonObject { ["role"] = "user", ["content"] = ToResponsesContent(content) }),
-                // a describe step (DescribeTools): the same full strict list on every call, tool_choice picks the step's tool; any other tool keeps the one open-schema function
+                ["model"] = model, ["max_output_tokens"] = maxOut,
+                  ["input"] = new JsonArray(new JsonObject { ["role"] = "user", ["content"] = ToResponsesContent(content) }),
+                  // a describe step (DescribeTools): the same full strict list on every call, tool_choice picks the step's tool; any other tool keeps the one open-schema function
                 ["tools"] = DescribeTools.NameOf(tool) is { } dn ? DescribeTools.Responses() : DescribeTools.ExtraResponses(tool) ?? new JsonArray(new JsonObject { ["type"] = "function", ["name"] = tool, ["description"] = ToolNote, ["parameters"] = Params() }),
                 ["tool_choice"] = new JsonObject { ["type"] = "function", ["name"] = DescribeTools.NameOf(tool) ?? DescribeTools.ExtraName(tool) ?? tool },
             };
             if (cfg.Effort is { Length: > 0 } ef) body["reasoning"] = new JsonObject { ["effort"] = ef };   // 0.13.177: the describe fix-up on Foundry gpt-6.1-sol (chat refuses tools with effort)
             var r = await PostAsync("/responses", body, ct);
             if (!r.Ok || ErrorMessage(r.Body) != null) { if (ToolsRefused(r.Body)) throw new ToolsUnsupportedException(Head(r.Body)); throw Fail(r); }
-            var root = JsonNode.Parse(r.Body); var text = new StringBuilder();
-            foreach (var item in (root?["output"] as JsonArray) ?? [])
-            {
-                if (item?["type"]?.GetValue<string>() == "function_call" && item["arguments"]?.GetValue<string>() is { } a) return a;   // the forced tool's arguments
-                if (item?["content"] is JsonArray cs) foreach (var c in cs) if (c?["text"]?.GetValue<string>() is { } t) text.Append(t);
-            }
-            return text.ToString();
+            var root = JsonNode.Parse(r.Body); var text = new StringBuilder(); string? partial = null;
+              var incomplete = root?["status"]?.GetValue<string>() == "incomplete";   // 0.13.201: the endpoint ended the reply early; its arguments are cut mid-string, never a whole answer
+              foreach (var item in (root?["output"] as JsonArray) ?? [])
+              {
+                  if (item?["type"]?.GetValue<string>() == "function_call" && item["arguments"]?.GetValue<string>() is { } a) { if (!incomplete) return a; partial = a; }   // the forced tool's arguments
+                  if (item?["content"] is JsonArray cs) foreach (var c in cs) if (c?["text"]?.GetValue<string>() is { } t) text.Append(t);
+              }
+              if (incomplete) throw new AiIncompleteException(root?["incomplete_details"]?["reason"]?.GetValue<string>() ?? "unknown", partial ?? text.ToString());
+              return text.ToString();
         }
         else
         {
@@ -251,9 +260,11 @@ public sealed class AiClient(HttpClient http, AiConfig cfg) : IChat
                 body["tool_choice"] = "auto"; r = await PostChatAsync(model, body, ct);
             }
             if (!r.Ok || ErrorMessage(r.Body) != null) { if (r.Status is not (429 or >= 500) && (ToolsRefused(r.Body) || IsUnsupportedApi(r.Body))) throw new ToolsUnsupportedException(Head(r.Body)); throw Fail(r); }
-            var msg = JsonNode.Parse(r.Body)?["choices"]?[0]?["message"];
-            if (msg?["tool_calls"]?[0]?["function"]?["arguments"]?.GetValue<string>() is { } a) return a;
-            return msg?["content"]?.GetValue<string>() ?? "";
+            var choice = JsonNode.Parse(r.Body)?["choices"]?[0]; var msg = choice?["message"];
+              var fin = choice?["finish_reason"]?.GetValue<string>(); var cut = fin is "length" ? "max_output_tokens" : fin is "content_filter" ? fin : null;
+              if (msg?["tool_calls"]?[0]?["function"]?["arguments"]?.GetValue<string>() is { } a) { if (cut != null) throw new AiIncompleteException(cut, a); return a; }
+              if (cut != null) throw new AiIncompleteException(cut, msg?["content"]?.GetValue<string>() ?? "");
+              return msg?["content"]?.GetValue<string>() ?? "";
         }
     }
 
@@ -262,11 +273,17 @@ public sealed class AiClient(HttpClient http, AiConfig cfg) : IChat
     {
         if (!noTools.ContainsKey(model))
         {
-            string? last = null; Exception? err = null;
+            string? last = null; Exception? err = null; int cap = MaxOutputTokens;
             for (int k = 0; k <= AiJson.Retries; k++)
             {
-                try { last = await ToolCallAsync(model, k == 0 ? content : AiJson.WithError(content, last!, err!.Message), tool, ct); }
+                try { last = await ToolCallAsync(model, k == 0 ? content : AiJson.WithError(content, last!, err!.Message), tool, ct, cap); }
                 catch (ToolsUnsupportedException e) { noTools[model] = true; Log.Info($"ai {model}: tool calls refused ({e.Message}); using text replies"); break; }
+                catch (AiIncompleteException e)
+                {   // 0.13.201: a reply the endpoint cut off is named (not "Expected end of string"); a token cut asks again with twice the budget, a content-filter cut asks again as before
+                    err = new FormatException(e.Message); last = e.Partial; if (e.Reason == "max_output_tokens") cap = Math.Min(cap * 2, MaxOutputCeiling);
+                    Log.Info($"ai {model}: {tool} answer {k + 1} was cut off ({e.Reason}, {e.Partial.Length} characters, next budget {cap}); {(k < AiJson.Retries ? "asking again" : "giving up")}");
+                    continue;
+                }
                 try { return Describe.ParseObject(last); }
                 catch (Exception e) when (e is JsonException or FormatException) { err = e; Log.Info($"ai {model}: {tool} answer {k + 1} did not parse ({AiJson.Short(e.Message)}); {(k < AiJson.Retries ? "asking again with the error" : "giving up")}"); }
             }

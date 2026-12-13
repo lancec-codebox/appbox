@@ -216,6 +216,41 @@ public class AiConfigTests
         Assert.Equal(name, (string)body["tool_choice"]!["name"]!);
     }
 
+    static string Incomplete(string reason, string args) => "{\"status\":\"incomplete\",\"incomplete_details\":{\"reason\":\"" + reason + "\"},\"output\":[{\"type\":\"function_call\",\"name\":\"record_fixes\",\"arguments\":" + System.Text.Json.JsonSerializer.Serialize(args) + "}]}";
+
+    [Fact]
+    public async Task A_reply_cut_by_the_token_budget_is_asked_again_with_twice_the_budget()   // 0.13.201: "Expected end of string" was a cut fix-up
+    {
+        var caps = new List<int>(); int n = 0;
+        var fake = new Fake((r, b) => { caps.Add((int)System.Text.Json.Nodes.JsonNode.Parse(b)!["max_output_tokens"]!); return n++ == 0 ? (200, Incomplete("max_output_tokens", "{\"fixes\":[{\"n\":1,\"why\":\"cut here")) : (200, "{\"status\":\"completed\",\"output\":[{\"type\":\"function_call\",\"name\":\"record_fixes\",\"arguments\":\"{\\\"fixes\\\":[]}\"}]}"); });
+        var c = new AiClient(new HttpClient(fake), new AiConfig { BaseUrl = "http://gw/v1", TextModel = "gpt-6-luna" });
+        var res = await c.JsonAsync("gpt-6-luna", System.Text.Json.Nodes.JsonValue.Create("data"), "fixup", default);
+        Assert.Empty((System.Text.Json.Nodes.JsonArray)res["fixes"]!);
+        Assert.Equal([AiClient.MaxOutputTokens, AiClient.MaxOutputTokens * 2], caps);
+    }
+
+    [Fact]
+    public async Task A_reply_cut_by_the_content_filter_is_asked_again_at_the_same_budget_and_fails_with_the_reason()
+    {
+        var caps = new List<int>();
+        var fake = new Fake((r, b) => { caps.Add((int)System.Text.Json.Nodes.JsonNode.Parse(b)!["max_output_tokens"]!); return (200, Incomplete("content_filter", "{\"fixes\":[{\"n\":1")); });
+        var c = new AiClient(new HttpClient(fake), new AiConfig { BaseUrl = "http://gw/v1", TextModel = "gpt-6-luna" });
+        var e = await Assert.ThrowsAsync<FormatException>(() => c.JsonAsync("gpt-6-luna", System.Text.Json.Nodes.JsonValue.Create("data"), "fixup", default));
+        Assert.Contains("cut off by the endpoint (content_filter)", e.Message);
+        Assert.Equal(3, caps.Count); Assert.All(caps, x => Assert.Equal(AiClient.MaxOutputTokens, x));
+    }
+
+    [Fact]
+    public async Task A_budget_cut_every_time_stops_at_the_ceiling_and_names_the_cut()
+    {
+        var caps = new List<int>();
+        var fake = new Fake((r, b) => { caps.Add((int)System.Text.Json.Nodes.JsonNode.Parse(b)!["max_output_tokens"]!); return (200, Incomplete("max_output_tokens", "{\"fixes\":[")); });
+        var c = new AiClient(new HttpClient(fake), new AiConfig { BaseUrl = "http://gw/v1", TextModel = "gpt-6-luna" });
+        var e = await Assert.ThrowsAsync<FormatException>(() => c.JsonAsync("gpt-6-luna", System.Text.Json.Nodes.JsonValue.Create("data"), "fixup", default));
+        Assert.Contains("cut off by the endpoint (max_output_tokens)", e.Message);
+        Assert.Equal([32768, 65536, 131072], caps);
+    }
+
     [Fact]
     public void Every_describe_tool_is_strict_shaped_every_property_required_and_no_others()
     {
