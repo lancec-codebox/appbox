@@ -72,6 +72,16 @@ public static class JobsCommand
                 Console.WriteLine($"{lines.Count} job(s) moved back to pending");
                 return 0;
             }
+            case "redo":
+            {   // jobs redo --stage S --job ID [--job ID...] [--priority N] [--why text] [--dry-run]: a DONE entry of one stage goes pending again (the `retry` line `jobs retry` appends for a failed one); the log is only appended to
+                var stage = a.Get("stage"); var ids = (a.Multi.TryGetValue("job", out var jl) ? jl : []).Concat(a.Positional.Skip(1)).ToList();   // ids after the first --job (jobs redo --stage describe --job A B C) are positional
+                if (stage == null || ids.Count == 0) throw new ArgumentException("jobs redo --stage <stage> --job <id> [--job <id>...] [--priority N] [--why text] [--dry-run]");
+                var q = await Load(store, paths); bool dry = a.Has("dry-run") || a.Has("dry");
+                var res = await Redo.RunAsync(q, stage, ids, a.Get("priority") is { } rp ? int.Parse(rp) : null, a.Get("why"), dry, Protocol.NowUtc(), default);
+                foreach (var l in res.Lines) Console.WriteLine(l);
+                Console.WriteLine($"{res.Reopened.Count} {stage} entr(ies) {(dry ? "would be " : "")}made pending, {res.Refused.Count} refused{(dry ? " (dry run: nothing written)" : "")}");
+                return res.Refused.Count > 0 ? 1 : 0;
+            }
             case "search-index":
             {   // 0.13.180: queue one search index build now (the line a node adds at start when the index is behind); --dry-run prints it
                 bool dry = a.Has("dry-run"); var q = await Load(store, paths);
