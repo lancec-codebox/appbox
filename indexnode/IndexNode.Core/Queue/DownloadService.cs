@@ -455,8 +455,8 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
         await full.AppendLinesAsync([new QLine { T = "retry", S = id, Stage = "sample", At = at, Due = at, Job = job }], ct);
     }
 
-    /// <summary>2026-12-13: how many sample checks one pass runs at the same time (they share the streamed codes scan's batch; the CPU-heavy part of each is bounded by the check server's own slots).</summary>
-    public int CheckParallelism { get; set; } = 16;
+    /// <summary>2026-12-13: how many sample checks one pass runs at the same time (0.13.204: 6, was 16: under load 16 checks held their buffers at once and the pass hit an OutOfMemoryException; they share the streamed codes scan's batch; the CPU-heavy part of each is bounded by the check server's own slots).</summary>
+    public int CheckParallelism { get; set; } = 6;
 
     /// <summary>A finished sample is checked once (the full queue has no "check" entry for it yet): a duplicate settles it, AI holds its download, anything else adds the full download.</summary>
     public async Task<int> CheckSamplesAsync(CancellationToken ct)
