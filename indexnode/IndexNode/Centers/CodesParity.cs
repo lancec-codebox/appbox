@@ -26,7 +26,7 @@ public static class CodesParity
         var sw = Stopwatch.StartNew();
         var view = await new FrameCodesCache(Path.Combine(NodeConfig.ConfigDir(), "frame-codes")).ViewAsync(store, paths, idx, ct);
         Console.WriteLine($"local copy: {view.Frames:N0} frames, {view.Missing} uploads without codes, {sw.Elapsed.TotalSeconds:F1}s");
-        var scan = new StreamedCodesScan(store, paths) { ChunkBytes = (a.Get("codes-chunk-mb") is { } cm ? int.Parse(cm) : 64) << 20, InFlight = a.Get("codes-in-flight") is { } ci ? int.Parse(ci) : 8, Threads = threads };
+        var scan = new StreamedCodesScan(store, paths) { ChunkBytes = (a.Get("codes-chunk-mb") is { } cm ? int.Parse(cm) : 64) << 20, InFlight = StreamedCodesScan.InFlightFrom(a.Get("codes-in-flight")), Threads = threads };
         var tmp = Path.Combine(outDir, "img"); Directory.CreateDirectory(tmp);
         var rows = new JsonArray(); var queries = new List<(string Doc, float[] Q, ulong[] Code)>(); int failed = 0;
         long peakWs = 0; void Ws() { var w = Process.GetCurrentProcess().WorkingSet64; if (w > peakWs) peakWs = w; }

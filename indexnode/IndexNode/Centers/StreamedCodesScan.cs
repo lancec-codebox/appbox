@@ -20,7 +20,16 @@ public sealed class StreamedCodesScan(IStore store, Paths paths)
     public static StreamedCodesScan? Current { get; set; }
 
     public int ChunkBytes { get; init; } = 64 << 20;
-    public int InFlight { get; init; } = 8;
+    public int InFlight { get; init; } = DefaultInFlight;
+    /// <summary>0.13.204: reads in flight per scan. 8 before; the first server scan on 0.13.203 was read-bound at 325 MB/s with 8 in flight, and this machine's reads rise from 659 to 986 MB/s going 8 -> 16 (64 MB chunks).</summary>
+    public const int DefaultInFlight = 16;
+    /// <summary>The in-flight count to use: the command-line value (--codes-in-flight), else env INDEXNODE_CODES_IN_FLIGHT, else <see cref="DefaultInFlight"/>; a value that is not a whole number from 1 to 64 is ignored.</summary>
+    public static int InFlightFrom(string? arg)
+    {
+        foreach (var s in new[] { arg, Environment.GetEnvironmentVariable("INDEXNODE_CODES_IN_FLIGHT") })
+            if (int.TryParse(s?.Trim(), out var n) && n is >= 1 and <= 64) return n;
+        return DefaultInFlight;
+    }
     /// <summary>2026-12-13: the compare's workers (serve option codes-compare-threads; default every logical core).</summary>
     public int Threads { get; init; } = Math.Max(1, Environment.ProcessorCount);
     /// <summary>Rows a worker takes at a time (one part is at most 50,000 rows).</summary>

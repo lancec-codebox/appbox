@@ -680,7 +680,7 @@ public static class ServeCommand
         // 0.13.181 (owner 2026-12-10): the frame codes are streamed from the store, one batched scan at a time, no local copy of the log; --codes-local keeps the memory-mapped local copy (dev runs)
         if (!a.Has("codes-local"))
         {
-            StreamedCodesScan.Current = new StreamedCodesScan(store, paths) { ChunkBytes = (a.Get("codes-chunk-mb") is { } cm ? int.Parse(cm) : 64) << 20, InFlight = a.Get("codes-in-flight") is { } ci ? int.Parse(ci) : 8, Threads = threads };
+            StreamedCodesScan.Current = new StreamedCodesScan(store, paths) { ChunkBytes = (a.Get("codes-chunk-mb") is { } cm ? int.Parse(cm) : 64) << 20, InFlight = StreamedCodesScan.InFlightFrom(a.Get("codes-in-flight")), Threads = threads };
             Console.WriteLine($"serve: frame codes streamed from the store ({StreamedCodesScan.Current.ChunkBytes >> 20} MB ranges, {StreamedCodesScan.Current.InFlight} in flight, one scan at a time); --codes-local for the local copy");
         }
         var analyzer = new PreCheckAnalyzer(tools, cfg, http, store, paths, cache) { Blocks = blocks, InProcess = true };
