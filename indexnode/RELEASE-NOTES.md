@@ -1,3 +1,5 @@
+## 0.13.199
+- Describe leads: CharacterOf matches by containment only for a full name (CJK 3+ characters, Latin 3+ words); shorter names must be equal.
 ## 0.13.198
 - Describe leads: the leads check compares romanised names compactly and re-cites names whose cited id was not shown; leads and cast guard an actor name that is a character name.
 ## 0.13.197
