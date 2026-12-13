@@ -1,3 +1,9 @@
+## 0.13.203
+
+- Samples checked together (2026-12-13): the download service starts every finished sample's check of a pass at once (up to 16 at a time) instead of one after another, so they join one streamed codes scan batch; the check server no longer holds a slot while a check waits on the scan. Decode and embedding are bounded by a CPU gate (the `--concurrency` count, default 2), and each check's decode/embed threads are the server's threads divided by that count, so they fill the cores without oversubscribing them. `ExcludeId` is per call (it travels with the check's job context), not set on the shared analyzer. A node still waits for its verdict.
+- Check step times: every check records fetch, decode (frames), SSCD, scan queue wait, scan, the rest of the lookup, the face model, audio and the remainder; they are in the `serve: check` log line and as a 50-check rolling mean in health (`checkSteps`).
+- Codes scan: the compare runs in tiles across `Threads` cores; the scan reports its read-only time (readMs, MB/s) beside the compare time. `search codes-bench` gains `--read-sweep inFlight:chunkMB,...` (the real store's read rate, compare off), `--fetch-samples` and `--check-bench` (whole checks through the shared scan, `--gate`, `--compare`, `--checks`).
+
 ## 0.13.202
 
 - Describe fix-up, a reply cut off by the endpoint's content filter now goes straight to the next endpoint of the list (wupeter3 to Copilot) instead of being asked again on the same one (the live run's 3 tries all hit the filter on 23baXmnzIYM). Other cut-offs keep their retries, a token cut still doubles its budget. The endpoint that answered, and each one skipped with its reason (`content_filter after N characters`), is in the fix-up row's `endpoint` and `tried`.
