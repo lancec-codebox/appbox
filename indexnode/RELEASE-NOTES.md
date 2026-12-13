@@ -3,6 +3,7 @@
 - The codes scan's in-flight reads can be set on the serve without a rebuild: env `INDEXNODE_CODES_IN_FLIGHT` (1 to 64; the `--codes-in-flight` option wins over it; anything else is ignored). The default stays 8 (64 MB chunks): the scan holds in-flight + 2 chunk buffers, so 8 holds 640 MB and 16 holds 1.15 GB.
 - Checks of a pass: `CheckParallelism` 6 (was 16). On 0.13.204's first server run the pass logged an OutOfMemoryException with 16 checks at once. The language-ID step (it reads the whole WAV into a `float[]`) now runs under the same CPU gate as decode and SSCD; the sample fetch goes to disk, so it holds no bytes and is not gated.
 - `search codes-bench --in-flight N` for the compare runs; the bench prints its peak working set.
+- Describe: when every reviewer endpoint answers the fix-up prompt with the content-filter 400 (HTTP 400 "The response was filtered" / content management policy), the entry is written unfixed with a `fixup-refused` problem record and the claim is done (it was failed as "not fixed up" before). A filter cut on one endpoint still moves to the next; only all-endpoints-filtered counts as refused. The describe problem summary and `DescribeStage.FixupRefused` count these.
 
 ## 0.13.203
 
