@@ -13,18 +13,20 @@ public sealed class DescribeStage(HttpClient http, DescribeRunConfig cfg, Descri
     public bool MayStart(string subject) => held.ContainsKey(subject) || Open;
     /// <summary>Test hook: marks an upload as held (as a usage limit does).</summary>
     internal static void Hold(string id, DateTime until) { if (held.TryAdd(id, until)) Interlocked.Increment(ref backlog); }
-    static int backlog, notFixedUp, written, withOpen, found, repaired, standing, open;
+    static int backlog, notFixedUp, written, withOpen, found, repaired, standing, open, fixupRefused;
     static readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateTime> held = new(StringComparer.Ordinal);
     /// <summary>Uploads whose writer is done and whose fix-up is held by a usage limit.</summary>
     public static int Backlog => Volatile.Read(ref backlog);
+    /// <summary>0.13.204: entries written unfixed because every reviewer endpoint answered the fix-up with the content-filter 400.</summary>
+    public static int FixupRefused => Volatile.Read(ref fixupRefused);
     public static int NotFixedUp => Volatile.Read(ref notFixedUp);
     public static int Written => Volatile.Read(ref written);
     /// <summary>0.13.171: entries written with open problems, and the problem counts over the stage's entries.</summary>
     public static int WrittenWithOpen => Volatile.Read(ref withOpen);
-    public static string ProblemSummary => $"{Written} entr(ies) written, {WrittenWithOpen} with open problems; problems {Volatile.Read(ref found)} found, {Volatile.Read(ref repaired)} repaired, {Volatile.Read(ref standing)} standing, {Volatile.Read(ref open)} open";
+    public static string ProblemSummary => $"{Written} entr(ies) written, {WrittenWithOpen} with open problems; problems {Volatile.Read(ref found)} found, {Volatile.Read(ref repaired)} repaired, {Volatile.Read(ref standing)} standing, {Volatile.Read(ref open)} open{(FixupRefused > 0 ? $"; {FixupRefused} fix-up refused by every endpoint (written unfixed)" : "")}";
     /// <summary>False once <see cref="DescribeRunConfig.FixupBacklog"/> uploads wait for a fix-up: the stage stops claiming.</summary>
     public bool Open => Backlog < (cfg.FixupBacklog ?? DescribeRunConfig.DefaultFixupBacklog);
-    public static void ResetCounters() { backlog = notFixedUp = written = withOpen = found = repaired = standing = open = 0; held.Clear(); }
+    public static void ResetCounters() { backlog = notFixedUp = written = withOpen = found = repaired = standing = open = fixupRefused = 0; held.Clear(); }
 
     public string WorkDir(string id) => Path.Combine(workRoot, id);
     /// <summary>The node's describe stage (the engine asks it whether to claim).</summary>
@@ -103,11 +105,13 @@ public sealed class DescribeStage(HttpClient http, DescribeRunConfig cfg, Descri
         if (state != "written") throw new InvalidOperationException($"describe {id}: the run ended {state}: {res["why"]}");
         bool fixedUp = (bool?)res["fixedUp"] == true;
         if (!fixedUp) Interlocked.Increment(ref notFixedUp);
-        if (!fixedUp && cfg.AllowUnfixed != true) throw new InvalidOperationException($"describe {id}: not fixed up ({res["fixup"]}); no entry written (allow-unfixed is off)");
+        bool refused = res["fixupRefused"] != null;   // 0.13.204: every endpoint filtered the fix-up prompt: the entry is written anyway (problem record fixup-refused), the claim is done
+        if (refused) Interlocked.Increment(ref fixupRefused);
+        if (!fixedUp && cfg.AllowUnfixed != true && !refused) throw new InvalidOperationException($"describe {id}: not fixed up ({res["fixup"]}); no entry written (allow-unfixed is off)");
         // 0.13.171: no content finding refuses: the entry carries the settled problem record; only a missing input is a failure (Transient)
         // 0.13.174 (owner): the described upload's output is the group's entry, keyed by the group
         var pick = EntryDrama.For(groups, id);
-        var (plan, bad) = DescribeImport.BuildPlan(run, id, Protocol.NowUtc(), Path.Combine(dir, "entry"), cfg.AllowUnfixed == true, pick.DramaKey);
+        var (plan, bad) = DescribeImport.BuildPlan(run, id, Protocol.NowUtc(), Path.Combine(dir, "entry"), cfg.AllowUnfixed == true || refused, pick.DramaKey);
         if (plan == null) throw new InvalidOperationException($"describe {id}: missing input for the entry: {string.Join("; ", bad)}");
         var pr = res["problems"] as JsonObject; int pf = (int?)pr?["found"] ?? 0, prp = (int?)pr?["repaired"] ?? 0, pst = (int?)pr?["standing"] ?? 0, pop = (int?)pr?["open"] ?? 0;
         // the SAME write as `describe import` (DescribeImport.CommitAsync: cover, portraits, blobs, upload row, drama row last), each write paced by the store meter

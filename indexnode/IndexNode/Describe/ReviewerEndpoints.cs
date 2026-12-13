@@ -57,6 +57,9 @@ public static class ReviewerEndpoints
         : new() { Name = "flag", BaseUrl = baseUrl, Model = model, Protocol = AiConfig.ApiChat, Credential = hasKey ? "key" : "none" };
 
     /// <summary>Statuses that move to the next endpoint: auth, not found (deployment), rate limit, server errors. 0 = network or credential.</summary>
+    /// <summary>0.13.204: the endpoint's content filter refused the PROMPT (HTTP 400 "The response was filtered" / content management policy / content_filter). Not a cut-off reply: that is AiIncompleteException.</summary>
+    public static bool IsFilterRefusal(AiHttpException x) => x.Status == 400 && (x.Message.Contains("was filtered", StringComparison.OrdinalIgnoreCase) || x.Message.Contains("content management policy", StringComparison.OrdinalIgnoreCase) || x.Message.Contains("content_filter", StringComparison.OrdinalIgnoreCase));
+
     public static bool FallsThrough(int status) => status is 0 or 401 or 403 or 404 or 408 or 429 or >= 500;
 
     /// <summary>The client for one entry, or (null, why) when its credential is missing. key: the legacy --fixup-key (only for Credential "key").</summary>
@@ -92,17 +95,18 @@ public static class ReviewerEndpoints
     }
 
     /// <summary>One pass of the list: the first answer wins. Returns the answer, the client that answered (usage), the entry, the attempts (name: why) and the last error.</summary>
-    public static async Task<(JsonObject? Answer, AiClient? Client, ReviewerEndpoint? By, List<string> Tried, Exception? Last)> CallAsync(
+    public static async Task<(JsonObject? Answer, AiClient? Client, ReviewerEndpoint? By, List<string> Tried, Exception? Last, List<string> Filtered)> CallAsync(
         IReadOnlyList<ReviewerEndpoint> list, HttpClient http, string? effort, string? key, Func<string, string?> env, string prompt, string tool, CancellationToken ct, HttpClient? copilotHttp = null)
     {
-        var tried = new List<string>(); Exception? last = null;
+        var tried = new List<string>(); Exception? last = null; var filtered = new List<string>();   // filtered: the endpoints whose answer was the content-filter 400 (all of them = the fix-up is refused)
         for (int i = 0; i < list.Count; i++)
         {
             var e = list[i];
             var (client, missing) = Build(e, http, effort, key, env, copilotHttp);
             if (client == null) { tried.Add($"{e.Name}: {missing}"); last = new AiHttpException($"{e.Name}: {missing}", 0); continue; }
-            try { return (await client.JsonAsync(e.Model, JsonValue.Create(prompt), tool, ct, filterFailsOver: i < list.Count - 1), client, e, tried, null); }
+            try { return (await client.JsonAsync(e.Model, JsonValue.Create(prompt), tool, ct, filterFailsOver: i < list.Count - 1), client, e, tried, null, filtered); }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (AiHttpException x) when (IsFilterRefusal(x)) { tried.Add($"{e.Name}: HTTP 400 content filter"); filtered.Add($"{e.Name}: {x.Message}"); last = x; }   // 0.13.204: the next endpoint may take the prompt
             catch (AiHttpException x) when (FallsThrough(x.Status)) { tried.Add($"{e.Name}: HTTP {x.Status}"); last = x; }
             catch (AiIncompleteException x) when (x.Reason == "content_filter") { tried.Add($"{e.Name}: content_filter after {x.Partial.Length} characters"); last = x; }   // 0.13.202: next endpoint (the last one keeps JsonAsync's own retries on a filter cut, so a cut reaches here only after them)
             catch (FormatException x) when (i == list.Count - 1) { tried.Add($"{e.Name}: {x.Message}"); last = x; }   // 0.13.202: the last endpoint's own tries ran out (e.g. the filter every time): the error names every endpoint tried
@@ -112,6 +116,6 @@ public static class ReviewerEndpoints
             catch (TaskCanceledException x) when (!ct.IsCancellationRequested) { tried.Add($"{e.Name}: timeout"); last = x; }
             if (tried.Count > 0) Log.Info($"describe reviewer: {tried[^1]}; trying the next endpoint");
         }
-        return (null, null, null, tried, last);
+        return (null, null, null, tried, last, filtered);
     }
 }

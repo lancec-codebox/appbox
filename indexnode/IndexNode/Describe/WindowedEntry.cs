@@ -105,7 +105,7 @@ public static class WindowedEntry
         }
         var ps = Load(Path.Combine(dir, "result.json"))?["promptSet"]?.ToString();
         p.Upload.Row["entrySource"] = (string?)p.Upload.Row["entrySource"] + SourceSuffix(ps, fix.FixedUp, fix.Why);
-        if (!fix.FixedUp) p.Upload.Notes.Add($"NOT FIXED UP: {fix.Why} (written only because allowUnfixed is on)");
+        if (!fix.FixedUp) p.Upload.Notes.Add($"NOT FIXED UP: {fix.Why} ({(fix.Why?.StartsWith("refused:", StringComparison.Ordinal) == true ? "written anyway: every reviewer endpoint filtered the fix-up prompt; problem record fixup-refused" : "written only because allowUnfixed is on")})");
         return (p, []);
     }
 }
