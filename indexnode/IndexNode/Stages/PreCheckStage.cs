@@ -116,7 +116,7 @@ public sealed class PreCheckStage(Tools tools, IPreCheckAnalyzer analyzer, PreCh
         Directory.CreateDirectory(work);
         try
         {
-            ctx.Report("check", "fetch");
+            ctx.Report("check", "fetch"); var swFetch = System.Diagnostics.Stopwatch.StartNew();
             var segs = new List<SampleSegment>();
             foreach (var sg in (m["segments"] as JsonArray)?.OfType<JsonObject>() ?? [])
             {
@@ -130,7 +130,7 @@ public sealed class PreCheckStage(Tools tools, IPreCheckAnalyzer analyzer, PreCh
             // 0.13.84: when the analysis cannot run and a segment file is header-only (no video), the sample is unusable: the download service has it sampled again
             var small = segs.Select(x => new FileInfo(x.Path)).FirstOrDefault(fi => fi.Exists && fi.Length < BrokenSampleException.MinSegmentBytes);
             Run? run;
-            try { run = await FinishAsync(ctx, segs, (double)m["duration"]!, info, keepSample, 0, sw, "sample", strict, audio); }
+            try { run = await FinishAsync(ctx, segs, (double)m["duration"]!, info, keepSample, 0, sw, "sample", strict, audio, swFetch.Elapsed.TotalSeconds); }
             catch (InvalidOperationException e) when (small != null && e.Message.StartsWith("pre-check could not run", StringComparison.Ordinal)) { throw new BrokenSampleException(id, $"{small.Name} is {small.Length} bytes (no video); {e.Message}"); }
             if (run == null && small != null) throw new BrokenSampleException(id, $"{small.Name} is {small.Length} bytes (no video)");
             return run;
@@ -152,7 +152,7 @@ public sealed class PreCheckStage(Tools tools, IPreCheckAnalyzer analyzer, PreCh
     private static Run? SkipOf(JobContext ctx, bool strict, string why) => strict ? throw new InvalidOperationException($"pre-check could not run for {ctx.Job.JobId}: {why}") : null;
 
     /// <summary>The analysis of cut or downloaded segments (shared by the stored-video check and the sample check): frames, one SSCD batch, lookup, every member, the language ID only when needed. No write of any kind.</summary>
-    private async Task<Run?> FinishAsync(JobContext ctx, List<SampleSegment> segs, double duration, JsonObject info, string? keepSample, double cutSeconds, System.Diagnostics.Stopwatch sw, string source, bool strict, string? audio = null)
+    private async Task<Run?> FinishAsync(JobContext ctx, List<SampleSegment> segs, double duration, JsonObject info, string? keepSample, double cutSeconds, System.Diagnostics.Stopwatch sw, string source, bool strict, string? audio = null, double fetchSeconds = 0)
     {
         var s = settings; var id = ctx.Job.JobId; var ct = ctx.Token;
         var (start, end) = (segs[0].Start, segs[^1].End);
@@ -172,7 +172,7 @@ public sealed class PreCheckStage(Tools tools, IPreCheckAnalyzer analyzer, PreCh
             analysis = analysis with { Speech = speech, Seconds = sec };
             decision = PreCheck.Decide(analysis, duration, _ => null, s);
         }
-        { var sd = new Dictionary<string, double>(analysis.Seconds) { ["cut"] = cutSeconds }; if (!sd.ContainsKey("speech")) sd["speechSkipped"] = 1; analysis = analysis with { Seconds = sd }; }
+        { var sd = new Dictionary<string, double>(analysis.Seconds) { ["cut"] = cutSeconds, ["fetch"] = Math.Round(fetchSeconds, 3) }; if (!sd.ContainsKey("speech")) sd["speechSkipped"] = 1; analysis = analysis with { Seconds = sd }; }
         bool ai = AiRule.Flag(analysis, s);   // 0.13.144
         if (PreCheckSettings.AiThresholdWarning(s, analysis.Frames) is { } warn) Log.Info($"process {id}: WARNING {warn}");
         var rec = PreCheck.Record(id, decision, analysis, info, DownloadedFormats.FromInfo(info), (start, end), duration, s, ctx.NodeId, version, ai, 0, !PreCheckDecision.IsSkip(decision.Decision));

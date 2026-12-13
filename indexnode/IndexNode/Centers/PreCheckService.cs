@@ -149,6 +149,22 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
     /// <summary>The analyzer /v1/check runs (default: the server's own); tests put a fake one.</summary>
     public IPreCheckAnalyzer? CheckAnalyzer { get; init; }
     PreCheckStage? checkStage; long checks;
+
+    /// <summary>2026-12-13: the step times of the last <see cref="StepWindow"/> checks (seconds: fetch, frames = decode, sscd, lookup = scan queue + scan + the rest of the lookup, ai, aiFaces, members, speech, total); health shows their mean.</summary>
+    const int StepWindow = 50; readonly Queue<Dictionary<string, double>> recentSteps = new(); readonly object stepLock = new();
+    static readonly string[] StepKeys = ["fetch", "frames", "sscd", "scanQueue", "scan", "lookupOther", "ai", "aiFaces", "members", "speech", "other", "total"];
+    /// <summary>One check's time split in seconds. scanQueue (waiting for a scan to start) and scan (the scan's own time, ScanMs: it does not include the wait) come from the streamed scan; lookupOther is the rest of the lookup (vote, exact vectors); other is what no step accounts for.</summary>
+    public static Dictionary<string, double> StepSplit(JsonObject? secs)
+    {
+        double G(string k) => secs?[k] is JsonValue v && v.TryGetValue<double>(out var d) ? d : 0;
+        double q = G("scanQueueMs") / 1000, sc = G("lookupScan"), total = G("total");
+        var d = new Dictionary<string, double> { ["fetch"] = G("fetch"), ["frames"] = G("frames"), ["sscd"] = G("sscd"), ["scanQueue"] = q, ["scan"] = sc, ["lookupOther"] = Math.Max(0, G("lookup") - sc - q), ["ai"] = G("ai"), ["aiFaces"] = G("aiFaces"), ["members"] = G("members"), ["speech"] = G("speech"), ["total"] = total };
+        d["other"] = Math.Max(0, total - d.Where(kv => kv.Key != "total").Sum(kv => kv.Value));
+        return d;
+    }
+    void NoteSteps(Dictionary<string, double> d) { lock (stepLock) { recentSteps.Enqueue(d); while (recentSteps.Count > StepWindow) recentSteps.Dequeue(); } }
+    JsonObject? StepMeans() { lock (stepLock) { if (recentSteps.Count == 0) return null; var o = new JsonObject { ["checks"] = recentSteps.Count }; foreach (var k in StepKeys) o[k] = Math.Round(recentSteps.Average(x => x.GetValueOrDefault(k)), 2); return o; } }
+    static string StepText(Dictionary<string, double> d) => string.Join(" ", StepKeys.Where(k => d.GetValueOrDefault(k) >= 0.05 || k == "total").Select(k => k + " " + d[k].ToString("0.0")));
     /// <summary>0.13.26: the download service (serve --download-service): set, the two /v1/download endpoints answer; otherwise 404.</summary>
     public DownloadService? Downloads { get; set; }
     /// <summary>0.13.158: fleet control (the download service host sets it).</summary>
@@ -212,7 +228,8 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
             var rows = meter.StepTable();
             var ops = new JsonObject { ["total"] = meter.StepOps, ["failed"] = rows.Sum(r => r.Failed), ["notModified"] = rows.Sum(r => r.NotModified), ["top"] = new JsonArray(rows.OrderByDescending(r => r.Count).Take(5).Select(r => (JsonNode?)new JsonObject { ["site"] = r.Site, ["op"] = r.Op, ["count"] = r.Count, ["failed"] = r.Failed }).ToArray()) };
             Interlocked.Increment(ref checks);
-            Log.Info($"serve: check {id} {(string?)rec["decision"]} {sw.Elapsed.TotalSeconds:0.0}s, {meter.StepOps} store ops");
+            var split = StepSplit(rec["seconds"] as JsonObject); split["total"] = sw.Elapsed.TotalSeconds; NoteSteps(split);
+            Log.Info($"serve: check {id} {(string?)rec["decision"]} {sw.Elapsed.TotalSeconds:0.0}s, {meter.StepOps} store ops; steps (s): {StepText(split)}");
             return new JsonObject { ["decision"] = (string?)rec["decision"], ["record"] = rec, ["ops"] = ops, ["seconds"] = Math.Round(sw.Elapsed.TotalSeconds, 3), ["version"] = version };
         }
         finally { }
@@ -237,7 +254,7 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
             ["ready"] = Ready, ["readyAfterSeconds"] = ReadyAfterSeconds == null ? null : Math.Round(ReadyAfterSeconds.Value, 1),
             ["ok"] = true, ["name"] = "indexnode", ["version"] = version, ["pid"] = Environment.ProcessId, ["indexVersion"] = indexVersion < 0 ? null : indexVersion, ["models"] = new JsonArray(analyzer.Loaded.Select(m => (JsonNode?)m).ToArray()),
             ["uptimeSeconds"] = Math.Round((DateTimeOffset.UtcNow - started).TotalSeconds, 1), ["threads"] = threads, ["requests"] = Interlocked.Read(ref requests), ["searches"] = Interlocked.Read(ref searches), ["failures"] = Interlocked.Read(ref failures),
-            ["framesCache"] = FramesCache.Current?.Stats(), ["codesScan"] = StreamedCodesScan.Current?.Health(), ["clip"] = ClipText?.Counters(), ["captures"] = Capture?.Counters(), ["export"] = export?.Counters(), ["clipExport"] = ClipOut?.Counters(), ["actorExport"] = ActorOut?.Counters(),
+            ["framesCache"] = FramesCache.Current?.Stats(), ["codesScan"] = StreamedCodesScan.Current?.Health(), ["checkSteps"] = StepMeans(), ["clip"] = ClipText?.Counters(), ["captures"] = Capture?.Counters(), ["export"] = export?.Counters(), ["clipExport"] = ClipOut?.Counters(), ["actorExport"] = ActorOut?.Counters(),
             ["workingSetMB"] = Process.GetCurrentProcess().WorkingSet64 / (1024 * 1024), ["disk"] = DiskCommand.CachedJson(),
             ["blockCache"] = new JsonObject { ["entries"] = b.Entries, ["mb"] = b.Bytes / (1024 * 1024), ["maxMb"] = b.MaxBytes / (1024 * 1024), ["hits"] = b.Hits, ["misses"] = b.Misses },
         };
