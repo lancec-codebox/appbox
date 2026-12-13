@@ -1,3 +1,5 @@
+## 0.13.195
+- A lost claim race on a lapsed active marker (409 BlobAlreadyExists on the create-only put, 409 LeaseAlreadyPresent on the lease) is counted as an op but no longer as a storage-breaker failure, and lanes start at different places in the candidate list (lane 1 still takes the best candidate).
 ## 0.13.194
 - Describe stage trims a finished drama's work folder to its summary files. New config disk.work-gb (default 20) caps the work folder, oldest finished first, never a held or in-flight one.
 ## 0.13.193
