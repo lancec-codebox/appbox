@@ -20,6 +20,7 @@ public static class CodesBench
         Directory.CreateDirectory(dir);
         var (cfg, store, paths, _) = CentersCommands.OpenStore(a);
         var ct = CancellationToken.None;
+        if (a.Has("check-bench")) return await CheckBenchAsync(a, cfg, store, paths, dir);
         var idx = await SearchData.LoadAsync(store, paths, null, ct) ?? throw new InvalidOperationException("no search index");
         var segs = idx.Uploads.Select(u => FrameCodes.ParsePointer(u.Codes)).Where(p => p != null).Select(p => p!.Value.Segment).Distinct().OrderBy(s => s).ToList();
         var names = segs.Select(s => FrameCodes.Segment(paths, idx.MeanVersion, s)).ToList();
@@ -77,6 +78,52 @@ public static class CodesBench
         await File.WriteAllTextAsync(a.Get("out") ?? Path.Combine(dir, "bench.json"), report.ToJsonString(new JsonSerializerOptions { WriteIndented = true }), ct);
         Console.WriteLine($"all runs identical: {identical}");
         return identical ? 0 : 1;
+    }
+
+    /// <summary>2026-12-13: `codes-bench --check-bench --dir <codes folder> --samples <folder of synthetic0.. sample dirs> [--cores 4] [--compare 1,4] [--checks 1,4] [--gate 2] [--out f.json]`: whole sample checks (decode, SSCD, scan, face and audio steps as the check server runs them)
+    /// through one shared <see cref="StreamedCodesScan"/> over a local copy of the codes, the process held to --cores cores. Per run: the wall time of each check and of the whole run, the step split and the process CPU use.</summary>
+    static async Task<int> CheckBenchAsync(Args a, NodeConfig cfg, IStore real, Paths paths, string codesDir)
+    {
+        int cores = a.Get("cores") is { } cs ? int.Parse(cs) : 4, gate = a.Get("gate") is { } g ? int.Parse(g) : 2;
+        if (cores < Environment.ProcessorCount) Process.GetCurrentProcess().ProcessorAffinity = (IntPtr)((1L << cores) - 1);
+        var samples = Path.GetFullPath(a.Get("samples") ?? throw new ArgumentException("--samples <folder>"));
+        var compares = (a.Get("compare") ?? "1,4").Split(',').Select(int.Parse).ToList(); var counts = (a.Get("checks") ?? "1,4").Split(',').Select(int.Parse).ToList();
+        var http = Commands.NewHttp(); var tools = new Tools(http, cfg); var st = cfg.PreCheck ?? new();
+        var cache = new SearchIndexCache(Path.Combine(NodeConfig.ConfigDir(), "search-cache"), TimeSpan.FromMinutes(60));
+        var rep = new JsonArray();
+        var sampleStore = new LocalStore(samples);
+        async Task<(double Wall, List<(double Wall, Dictionary<string, double> Split, string Decision, int Batch)> Each)> RunAsync(PreCheckAnalyzer an, int n)
+        {
+            var each = new (double, Dictionary<string, double>, string, int)[n]; var sw = Stopwatch.StartNew();
+            await Task.WhenAll(Enumerable.Range(0, n).Select(async i =>
+            {
+                string id = "synthetic" + (i % 4); var job = JobDescriptor.NewDownload("https://www.youtube.com/watch?v=" + id, 360, null); job.JobId = id;
+                var ctx = new JobContext { Job = job, Stage = "check", Store = sampleStore, Paths = paths, NodeId = "bench", Token = CancellationToken.None, ThreadShare = () => cores, Report = (_, _) => { } };
+                var stage = new PreCheckStage(tools, an, st, Commands.VersionString); var w = Stopwatch.StartNew();
+                var run = await stage.AnalyzeSampleAsync(ctx, null, CancellationToken.None, strict: true);
+                var secs = run!.Record["seconds"] as JsonObject; var split = PreCheckServer.StepSplit(secs); split["total"] = w.Elapsed.TotalSeconds;
+                each[i] = (w.Elapsed.TotalSeconds, split, (string?)run.Record["decision"] ?? "?", (int)(secs?["scanBatch"]?.GetValue<double>() ?? 0));
+            }));
+            return (sw.Elapsed.TotalSeconds, each.ToList());
+        }
+        foreach (var cmp in compares)
+        {
+            StreamedCodesScan.Current = new StreamedCodesScan(new LocalStore(codesDir), paths) { Threads = cmp };
+            var an = new PreCheckAnalyzer(tools, cfg, http, real, paths, cache) { InProcess = true, CpuGate = new SemaphoreSlim(gate) };
+            await an.WarmAsync(cores, CancellationToken.None);
+            if (cmp == compares[0]) { var w0 = await RunAsync(an, 1); Console.WriteLine($"warm-up check {w0.Wall:F1}s (not counted)"); }
+            foreach (var n in counts)
+            {
+                var p = Process.GetCurrentProcess(); var cpu0 = p.TotalProcessorTime; var r = await RunAsync(an, n); p.Refresh();
+                double cpuS = (p.TotalProcessorTime - cpu0).TotalSeconds;
+                var mean = new Dictionary<string, double>(); foreach (var k in r.Each[0].Split.Keys) mean[k] = r.Each.Average(e => e.Split[k]);
+                Console.WriteLine($"compare {cmp} thread(s), {n} check(s) at once, gate {gate}, {cores} cores: total {r.Wall:F1}s, per check {string.Join("/", r.Each.Select(e => e.Wall.ToString("F1")))}s, process cpu {cpuS:F1}s = {cpuS / r.Wall:F2} cores busy; batch {string.Join("/", r.Each.Select(e => e.Batch))}; decisions {string.Join(",", r.Each.Select(e => e.Decision).Distinct())}");
+                Console.WriteLine("    mean steps (s): " + string.Join(" ", mean.Where(kv => kv.Value >= 0.05).Select(kv => kv.Key + " " + kv.Value.ToString("F1"))));
+                rep.Add(new JsonObject { ["compare"] = cmp, ["checks"] = n, ["gate"] = gate, ["cores"] = cores, ["totalSeconds"] = Math.Round(r.Wall, 2), ["perCheck"] = new JsonArray(r.Each.Select(e => (JsonNode?)Math.Round(e.Wall, 2)).ToArray()), ["cpuSeconds"] = Math.Round(cpuS, 1), ["meanSteps"] = new JsonObject(mean.Select(kv => KeyValuePair.Create(kv.Key, (JsonNode?)Math.Round(kv.Value, 2)))) });
+            }
+        }
+        if (a.Get("out") is { } o) File.WriteAllText(o, rep.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+        return 0;
     }
 
     /// <summary>The query codes: real codes of random frames from the log; the even ones with 24 bits flipped (a near copy), the odd ones with 150 (no copy).</summary>
