@@ -271,7 +271,7 @@ public sealed class QueueState
                 if (l.Stage != null && Entry(l.S, l.Stage) is { } de) de.Due = l.Due ?? de.Due;
                 break;
             case "retry":
-                if (l.Stage != null && Entry(l.S, l.Stage) is { } re) { re.State = "pending"; re.Attempts = 0; re.LastError = null; re.Permanent = null; re.Due = l.Due ?? l.At ?? re.Due; if (l.Job != null) re.Job = l.Job; if (l.Step != null && re.StepsDone != null) re.StepsDone.Remove(l.Step); }
+                if (l.Stage != null && Entry(l.S, l.Stage) is { } re) { re.State = "pending"; re.Attempts = 0; re.LastError = null; re.Permanent = null; re.Due = l.Due ?? l.At ?? re.Due; if (l.Pri != null) re.Priority = l.Pri.Value; if (l.Job != null) re.Job = l.Job; if (l.Step != null && re.StepsDone != null) re.StepsDone.Remove(l.Step); }
                 break;
             case "fixsteps":   // 0.13.2 jobs repair-steps: the entry's done list is corrected to what is on the store (Done = the whole list); state pending re-opens a finished entry
                 if (l.Stage != null && Entry(l.S, l.Stage) is { } fe)
