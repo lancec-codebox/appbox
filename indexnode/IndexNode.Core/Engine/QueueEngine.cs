@@ -104,7 +104,7 @@ public sealed partial class NodeEngine
                         if (look != null)
                         {
                             if (look.Stale.Count > 0) try { await queue.CleanStaleAsync(look.Stale, ct); } catch (Exception e) when (e is not OperationCanceledException) { }
-                            foreach (var (subject, runnable) in StartAt(look.Candidates, lane))
+                            foreach (var (subject, runnable) in StartAt(look.Candidates, lane - 1))   // lanes are numbered from 1: lane 1 takes the best candidate first
                             {
                                 bool ran = false;
                                 try { ran = await TryClaimAndRunAsync(lane, subject, runnable, ct); }
