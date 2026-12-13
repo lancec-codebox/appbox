@@ -377,7 +377,8 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
             settled = DescribeProblems.Settle(rows, rows1, listed);
         }
         // 2026-12-12: leads the step named but no cited comment holds (dropped), and cast actors no description, credit or comment supports: recorded open, never sent to the repair (nothing to repair)
-        var noted = Leads.ProblemRows(Load(Path.Combine(dir, Leads.File))?["result"] as JsonObject).Concat(Cast.ActorRows(dir)).ToList();
+        var leadsResult = Load(Path.Combine(dir, Leads.File))?["result"] as JsonObject;
+        var noted = Leads.ProblemRows(leadsResult).Concat(Leads.RecitedRows(leadsResult)).Concat(Cast.ActorRows(dir)).ToList();
         if (noted.Count > 0) { settled = settled.Concat(noted).ToList(); DescribeProblems.Number(settled); found += noted.Count; }
         var n = DescribeProblems.Count(settled, found);
         DescribeProblems.Save(dir, settled, n, call);
