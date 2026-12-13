@@ -1,0 +1,29 @@
+# The leads prompt: ONE call per drama over ALL the viewer comments (owner, 2026-12-12: "comment sections often name the male and female leads in formats our pattern filter misses.
+# Always pass the comments to the model and let it extract the leads' actor names; tell it to be wary of comments naming actors of other versions etc."). The input is the drama's title
+# (context only) and every comment and reply, deduplicated, replies under their parent, each with its id. The model answers with record_leads; the C# checks every name against the
+# comments it cites (Leads.Check): a name that is in none of them is dropped and recorded as a problem. The C# fills the {placeholders}; there is no other copy of this text.
+# Prompt version history (newest first):
+#   leads-1 (2026-12-12): first version.
+version: leads-1
+
+intro: |
+  You read the viewer comments under ONE short drama (a Chinese web drama uploaded to YouTube as one long video) and find out who ACTS the male lead and the female lead of THIS drama. Work only from the comments below. The title is context only: it is not a source of actor names.
+  Drama title: {title}
+
+comments: |
+  ## The comments
+  {count} comments and replies, each as [id] text; a reply is indented under the comment it answers. {note}
+  {comments}
+
+rules: |
+  ## What to find
+  - `male`: the actor who plays the male lead of THIS drama. `female`: the actor who plays the female lead. Each is null when the comments do not say ("not stated" is a good answer; a wrong name is a bad one).
+  - Count a name only when a comment STATES it for this drama: a role line ("ML: ...", "男主：...", "FL - ..."), a plain sentence ("the female lead is played by ..."), or a reply that answers a question for the name.
+  - Ignore: actors of other versions, remakes, sequels or other dramas; actors only mentioned in passing ("she was great in X", "he looks like Y", "I know her from Z"); guesses ("maybe", "I think it is", "looks like") and questions nobody answered; the characters' names (we want the ACTORS); names of people who are not actors in this cast (the uploader, the director, other commenters).
+  - Be wary: a comment that names the actors of the novel's other adaptation, of a different cut or dub, or of a different drama with the same plot is NOT about this one. When several comments disagree, prefer what several comments agree on, and prefer a comment that others confirm in replies over a lone one. When it stays unclear, answer null.
+  - For each name give: `name` EXACTLY as a comment writes it (same letters and spelling, copied, not translated or corrected); `other`: the same person's name in the other script or spelling when a comment gives both (Chinese and pinyin, for example "林君怡" and "Lin Junyi"), also copied exactly, else null; `comments`: the ids of the comment(s) the name is copied from (the name must stand in the text of those comments); `agree`: how many different comments state this same name for this role.
+  - `others`: any second male lead, second female lead or villain actor a comment states in the same way (role, name exactly as written, comment ids); an empty list when none.
+
+answer: |
+  ## Your reply
+  Call record_leads once.

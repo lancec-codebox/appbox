@@ -79,6 +79,30 @@ public static class Cast
         return (desc, credits, File.Exists(cf) ? File.ReadAllText(cf).Trim() : "");
     }
 
+    /// <summary>
+    /// 2026-12-12: what an actor's name may be found in: the uploader's description, the credits, the filtered comments (comments.txt) AND every stored comment (comments.all.json, written by the
+    /// export), folded and lower-cased. Before, only the filtered comments counted, so a lead named in an unusual comment was thrown away.
+    /// </summary>
+    public static string Haystack(string dir)
+    {
+        var (desc, credits, filtered) = Words(dir);
+        var all = string.Join("\n", Leads.Load(dir).Select(c => c.Text));
+        return Entry.Fold(desc + "\n" + credits + "\n" + filtered + "\n" + all).ToLowerInvariant();
+    }
+
+    /// <summary>Whether the actor's name (folded, case-insensitive) stands in <paramref name="haystack"/> (<see cref="Haystack"/>).</summary>
+    public static bool ActorSupported(string actor, string haystack) => haystack.Contains(Entry.Fold(actor.Trim()).ToLowerInvariant(), StringComparison.Ordinal);
+
+    /// <summary>Problem rows (record, never refuse) for the cast step's actors that no description, credit or comment supports; no repair applies. The windowed flow's raw answer is run/cast.json.</summary>
+    public static IEnumerable<JsonObject> ActorRows(string dir)
+    {
+        var f = Path.Combine(dir, "cast.json"); if (!File.Exists(f) || !File.Exists(Path.Combine(dir, "manifest.json"))) yield break;
+        var hay = Haystack(dir);
+        foreach (var c in ((JsonNode.Parse(File.ReadAllText(f)) as JsonObject)?["cast"] as JsonArray ?? []).OfType<JsonObject>())
+            if ((string?)c["actor"] is { Length: > 0 } a && !ActorSupported(a, hay))
+                yield return DescribeProblems.Row("check:actor-unsupported", "cast", "cast.actor", $"cast: actor \"{a}\" of {(string?)c["c"]} is in no description, credit or comment", (string?)c["c"], [], null, "low");
+    }
+
     public static string BuildPrompt(string dir)
     {
         var roster = Json(Path.Combine(dir, Roster.CheckedFile)); var pres = Presence(dir);
@@ -107,8 +131,7 @@ public static class Cast
         var errors = new List<string>(); var notes = new List<string>();
         var roster = Json(Path.Combine(dir, Roster.CheckedFile));
         var chars = ((JsonArray)roster["characters"]!).OfType<JsonObject>().ToDictionary(c => (string)c["id"]!, c => c);
-        var pres = Presence(dir); var (desc, credits, comments) = Words(dir);
-        var words = Entry.Fold(desc + "\n" + credits + "\n" + comments).ToLowerInvariant();
+        var pres = Presence(dir); var words = Haystack(dir);
         var a = Roster.ParseReply(reply);
         if (a == null) { errors.Add("no JSON object in the reply"); return new Chunks.Result(new JsonObject(), errors, notes, ""); }
         var cast = new JsonArray(); var seen = new HashSet<string>(); var sb = new StringBuilder();
@@ -120,7 +143,7 @@ public static class Cast
             var role = (string?)x["role"] ?? ""; if (!Roles.Contains(role)) { notes.Add($"{id}: role \"{role}\" is not one of {string.Join(", ", Roles)}: minor"); role = "minor"; }
             var villain = x["villain"] is JsonValue vv && vv.TryGetValue<bool>(out var vb) && vb;
             var actor = ((string?)x["actor"])?.Trim();
-            if (actor is { Length: > 0 } && !words.Contains(Entry.Fold(actor).ToLowerInvariant())) { notes.Add($"{id}: actor \"{actor}\" is not in the uploader's description, credits or comments: dropped"); actor = null; }
+            if (actor is { Length: > 0 } && !ActorSupported(actor, words)) { notes.Add($"{id}: actor \"{actor}\" is not in the uploader's description, credits or any comment: dropped"); actor = null; }
             if (actor is { Length: 0 }) actor = null;
             // cast-4: the name in Latin letters beside it; only with an actor, and only Latin letters (a Chinese name here is no romanization)
             var actorEn = actor == null ? null : ((string?)x["actorEn"])?.Trim() is { Length: > 0 } ae && ae.All(ch => ch < 0x2E80) ? ae : null;

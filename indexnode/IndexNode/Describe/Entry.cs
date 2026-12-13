@@ -93,10 +93,14 @@ public static class Entry
     }
     static readonly System.Text.RegularExpressions.Regex CreditLine = new(RoleWord + @"\s*[:\-]\s*([^\n#]{2,80})", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
 
+    /// <summary>Whether a comment says a role word at all ("ML", "男主", "second lead", "villain", "cast"): the leads step packs these threads first when the comment block must be cut.</summary>
+    public static bool NamesRole(string text) => RoleWordOnly.IsMatch(Fold(text ?? ""));
+    static readonly System.Text.RegularExpressions.Regex RoleWordOnly = new(RoleWord, System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+
     /// <summary>The same over plain texts (no replies known).</summary>
     public static List<string> CommentsNamingActors(IEnumerable<string> texts, int max = 20) => CommentsNamingActors(texts.Select((t, i) => new Comment("c" + i, "root", t)).ToList(), max);
 
-    static async Task<List<Comment>> CommentsAsync(IJobSource src, CancellationToken ct)
+    public static async Task<List<Comment>> CommentsAsync(IJobSource src, CancellationToken ct)
     {
         var all = new List<Comment>(); var ids = new HashSet<string>();
         foreach (var f in await src.ListAsync("comments/", ct))
@@ -177,6 +181,7 @@ public static class Entry
         }
         var allComments = await CommentsAsync(src, ct); var naming = CommentsNamingActors(allComments);
         if (naming.Count > 0) File.WriteAllText(Path.Combine(outDir, "comments.txt"), string.Join("\n", naming) + "\n");
+        if (allComments.Count > 0) File.WriteAllText(Path.Combine(outDir, Leads.AllComments), Leads.ToJson(allComments));   // the leads step reads ALL of them (comments.txt stays the filtered list for the prompts)
         string ytTitle = (string?)yt?["title"] ?? d.Title, channel = (string?)yt?["channel"] ?? "", ytDesc = (string?)yt?["description"] ?? d.Description;
         File.WriteAllText(Path.Combine(outDir, "text.zh.txt"), string.Join('\n', d.Cues.Select(c => $"[{Clock(c.Start)}] {c.Text.Replace('\n', ' ')}")) + "\n");
         File.WriteAllText(Path.Combine(outDir, "cues.zh.json"), new JsonArray(d.Cues.Select(c => (JsonNode)new JsonObject { ["start"] = Math.Round(c.Start, 2), ["end"] = Math.Round(c.End, 2), ["zh"] = c.Text }).ToArray()).ToJsonString(Pretty));

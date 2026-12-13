@@ -188,6 +188,7 @@ public static class SiteCommands
         if (a.Positional.FirstOrDefault() is "export" or "ingest") return await EntryAsync(a);
         if (a.Positional.FirstOrDefault() == "roster") return RosterCheck(a);
         if (a.Positional.FirstOrDefault() == "run") return await DescribeRunAsync(a);
+        if (a.Positional.FirstOrDefault() == "leads") return await LeadsCommand.RunAsync(a);
         if (a.Positional.FirstOrDefault() == "gate")
         {
             var gd = a.Get("export") ?? throw new ArgumentException("describe gate --export <folder>   (after describe export; writes gate.json; exit 2 when the drama is skipped)");

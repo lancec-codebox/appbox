@@ -147,11 +147,12 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
  => n is JsonValue v && v.TryGetValue<long>(out var x) ? x : null;
 
     /// <summary>The Responses body of one writer call, as the script builds it: shared data with a breakpoint, images (breakpoint on the last), instructions; the full tool list, tool_choice the step's tool.</summary>
-    public JsonObject WriterBody(string step, string shared, string instr, string key, IReadOnlyList<string>? images = null, IReadOnlyList<string?>? labels = null)
+    public JsonObject WriterBody(string step, string shared, string instr, string key, IReadOnlyList<string>? images = null, IReadOnlyList<string?>? labels = null, string? effort = null)
     {
         // 0.13.171 fold fix: a label (e.g. "Face f3: 4 stills") is sent as a text part before its image, so each face's stills are introduced by the face's own id
         string? Lab(int i) => labels != null && i < labels.Count ? labels[i] : null;
-        var tool = DescribeTools.NameOf(step)!;
+        var extra = DescribeTools.ExtraName(step); var tool = extra ?? DescribeTools.NameOf(step)!;   // an extra step (leads) sends its own tool alone: it shares no cached prefix with the others
+        effort ??= cfg.WriterEffort;
         if (cfg.WriterApi == "chat")
         {
             var content = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = shared });
@@ -159,8 +160,8 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
             content.Add(new JsonObject { ["type"] = "text", ["text"] = instr });
             return new JsonObject
             {
-                ["model"] = cfg.WriterModel, ["messages"] = new JsonArray(new JsonObject { ["role"] = "user", ["content"] = content }), ["reasoning_effort"] = cfg.WriterEffort,
-                ["max_completion_tokens"] = 100000, ["tools"] = DescribeTools.Chat(), ["tool_choice"] = new JsonObject { ["type"] = "function", ["function"] = new JsonObject { ["name"] = tool } },
+                ["model"] = cfg.WriterModel, ["messages"] = new JsonArray(new JsonObject { ["role"] = "user", ["content"] = content }), ["reasoning_effort"] = effort,
+                ["max_completion_tokens"] = 100000, ["tools"] = extra != null ? DescribeTools.ExtraChat(extra) : DescribeTools.Chat(), ["tool_choice"] = new JsonObject { ["type"] = "function", ["function"] = new JsonObject { ["name"] = tool } },
             };
         }
         var parts = new JsonArray(new JsonObject { ["type"] = "input_text", ["text"] = shared, ["prompt_cache_breakpoint"] = new JsonObject { ["mode"] = "explicit" } });
@@ -174,15 +175,15 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
         return new JsonObject
         {
             ["model"] = cfg.WriterModel, ["input"] = new JsonArray(new JsonObject { ["role"] = "user", ["content"] = parts }), ["prompt_cache_key"] = key,
-            ["reasoning"] = new JsonObject { ["effort"] = cfg.WriterEffort }, ["max_output_tokens"] = 100000,
-            ["tools"] = DescribeTools.Responses(), ["tool_choice"] = new JsonObject { ["type"] = "function", ["name"] = tool },
+            ["reasoning"] = new JsonObject { ["effort"] = effort }, ["max_output_tokens"] = 100000,
+            ["tools"] = extra != null ? DescribeTools.ExtraResponses(extra) : DescribeTools.Responses(), ["tool_choice"] = new JsonObject { ["type"] = "function", ["name"] = tool },
         };
     }
 
     /// <summary>call(): one writer call with the script's retries (429 and 5xx: wait 20 s x attempt up to 120 s, at most 900 s in all), then the fallback endpoint; logged to calls.jsonl. The tool arguments, or null.</summary>
-    public async Task<JsonObject?> CallAsync(string kind, string step, string shared, string instr, string key, IReadOnlyList<string>? images, CancellationToken ct, IReadOnlyList<string?>? labels = null)
+    public async Task<JsonObject?> CallAsync(string kind, string step, string shared, string instr, string key, IReadOnlyList<string>? images, CancellationToken ct, IReadOnlyList<string?>? labels = null, string? effort = null)
     {
-        var body = WriterBody(step, shared, instr, key, images, labels); var tool = DescribeTools.NameOf(step)!;
+        var body = WriterBody(step, shared, instr, key, images, labels, effort); var tool = DescribeTools.NameOf(step) ?? DescribeTools.ExtraName(step)!;
         var sw = Stopwatch.StartNew(); string? err = null, route = null; JsonObject? d = null;
         var routes = new List<(string Name, string? Url, string? Key)> { cfg.CopilotWriter ? ("copilot", IndexNode.Copilot.CopilotAi.PlaceholderBase, null) : ("writer", cfg.WriterBaseUrl, cfg.WriterKey) };
         if (!cfg.CopilotWriter && !string.IsNullOrWhiteSpace(cfg.WriterFallbackBaseUrl)) routes.Add(("fallback", cfg.WriterFallbackBaseUrl, cfg.WriterFallbackKey ?? cfg.WriterKey));
@@ -226,11 +227,46 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
         }
         Log(new JsonObject
         {
-            ["drama"] = drama, ["kind"] = kind, ["step"] = step, ["model"] = cfg.WriterModel, ["route"] = route, ["status"] = statusS, ["error"] = err,
+            ["drama"] = drama, ["kind"] = kind, ["step"] = step, ["model"] = cfg.WriterModel, ["effort"] = effort ?? cfg.WriterEffort, ["route"] = route, ["status"] = statusS, ["error"] = err,
             ["in"] = inT, ["cached"] = cached, ["out"] = outT, ["reasoning"] = reasoning, ["seconds"] = Math.Round(sw.Elapsed.TotalSeconds, 1), ["sharedChars"] = shared.Length,
             ["at"] = DateTime.Now.ToString("yyyy-MM-ddTHH:mm:ss"),
         });
         return args;
+    }
+
+    /// <summary>The leads step alone (describe leads, the sample): no other step runs; leads.json, result.json and calls.jsonl land in <paramref name="dir"/> (which holds comments.all.json and manifest.json).</summary>
+    internal async Task<JsonObject> LeadsOnlyAsync(string id, string dir, CancellationToken ct)
+    {
+        Directory.CreateDirectory(dir); drama = id; callsFile = Path.Combine(dir, "calls.jsonl");
+        var res = new JsonObject { ["id"] = id, ["writer"] = cfg.WriterModel };
+        await LeadsAsync(id, dir, res, false, ct);
+        Save(Path.Combine(dir, "result.json"), res); return res;
+    }
+
+    /// <summary>The leads call's reasoning effort (owner brief 2026-12-12: low); the writer model and route are the other steps'.</summary>
+    public const string LeadsEffort = "low";
+
+    /// <summary>
+    /// 2026-12-12 the leads step: ONE call over ALL the drama's comments (comments.all.json, written by the export; the title is context only). The answer is checked in code (<see cref="Leads.Check"/>:
+    /// a name must stand in a comment it cites, else it is dropped and becomes a problem row), saved as leads.json (checked result, the raw answer and the call's numbers) and returned for the cast
+    /// step's hint. No comments: no call. A call with no answer is an error line and no leads, never a refusal. <paramref name="reuse"/> reads a saved leads.json.
+    /// </summary>
+    internal async Task<JsonObject?> LeadsAsync(string id, string dir, JsonObject res, bool reuse, CancellationToken ct)
+    {
+        var file = Path.Combine(dir, Leads.File);
+        if (reuse && Load(file) is { } saved) { res["leads"] = saved["result"]?.DeepClone(); return saved["result"] as JsonObject; }
+        var comments = Leads.Load(dir);
+        if (comments.Count == 0) { res["leads"] = "no comments"; File.Delete(file); return null; }
+        var title = (string?)Load(Path.Combine(dir, "manifest.json"))?["youtube"]?["title"] ?? "";
+        var packed = Leads.Pack(comments);
+        var prompt = Leads.BuildPrompt(title, packed);
+        var ans = await CallAsync("leads", "leads", prompt, "\nCall record_leads.\n", $"dh-{id}-L", null, ct, null, LeadsEffort);
+        if (ans == null) { errorLine($"{id}: leads step has no answer ({comments.Count} comments); the cast step goes without leads"); res["leads"] = "no answer"; return null; }
+        var result = Leads.Check(ans, comments, packed.Shown);
+        result["stats"] = new JsonObject { ["promptSet"] = PromptFile.Load("leads").Version, ["stored"] = packed.Stored, ["unique"] = packed.Unique, ["shown"] = packed.Shown.Count, ["characters"] = packed.Characters, ["truncated"] = packed.Truncated };
+        Save(file, new JsonObject { ["result"] = result.DeepClone(), ["answer"] = ans.DeepClone() });
+        res["leads"] = result.DeepClone();
+        return result;
     }
 
     /// <summary>0.13.170: how long fix-ups wait after a 429 that carries no Retry-After.</summary>
@@ -340,6 +376,9 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
             WindowedEntry.Plan(dir, id, "", work, allowUnfixed: true, problems: rows1, repairs: listed);
             settled = DescribeProblems.Settle(rows, rows1, listed);
         }
+        // 2026-12-12: leads the step named but no cited comment holds (dropped), and cast actors no description, credit or comment supports: recorded open, never sent to the repair (nothing to repair)
+        var noted = Leads.ProblemRows(Load(Path.Combine(dir, Leads.File))?["result"] as JsonObject).Concat(Cast.ActorRows(dir)).ToList();
+        if (noted.Count > 0) { settled = settled.Concat(noted).ToList(); DescribeProblems.Number(settled); found += noted.Count; }
         var n = DescribeProblems.Count(settled, found);
         DescribeProblems.Save(dir, settled, n, call);
         res["sameRepair"] = listed.OfType<JsonObject>().Count(x => Windowed.PyStr(x["field"]) == "cast.same" && (bool?)x["applied"] == true);
@@ -406,7 +445,7 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
         foreach (var f in Directory.GetFiles(src))
         {
             var n = Path.GetFileName(f);
-            if (n.EndsWith(".txt") && !n.StartsWith("roster.") || n is "manifest.json" or "roster.prompt.md" || n.StartsWith("cues.")) File.Copy(f, Path.Combine(dir, n), true);
+            if (n.EndsWith(".txt") && !n.StartsWith("roster.") || n is "manifest.json" or "roster.prompt.md" || n.StartsWith("cues.") || n == Leads.AllComments) File.Copy(f, Path.Combine(dir, n), true);
         }
         if (fromK <= 0 || !File.Exists(Path.Combine(dir, Gate.File))) { var gr = Gate.Check(dir); Save(Path.Combine(dir, Gate.File), Gate.ToJson(gr)); }
         var gate = Load(Path.Combine(dir, Gate.File))!;
@@ -507,6 +546,8 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
         if (!ReferenceEquals(used, claims) || res["rosterFixesApplied"] is JsonValue rv && rv.GetValue<int>() > 0) prev = Prev(wins, used);   // the W blocks carry the corrected roster entries too
         // D group: [H, W[all], K], D.0 warms it, then plot, description, cast, tags together
         var DD = h + prev + Windowed.K(src); var dkey = $"dh-{id}-D";
+        var leads = await LeadsAsync(id, dir, res, fromK > 3, ct);   // before the D group: the cast step reads it as a hint
+        var castHint = Leads.Hint(leads);
             var tagIds = Windowed.TagIds(DD);
             async Task<JsonObject> Tags(JsonObject v, string call)
             {   // T4/T5: the checklist answer -> tropes; ids in neither yes nor no get ONE follow-up asking only them (same prefix), merged;
@@ -529,7 +570,7 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
         else
         {
             await CallAsync("D.0", "plot", DD, Windowed.IData("record_plot"), dkey, null, ct);
-            var got = await Task.WhenAll(dsteps.Select(async k => (k, v: await CallAsync("D." + k, k, DD, Windowed.ID(src, k, DD, DescribeTools.NameOf(k)!), dkey, null, ct))));
+            var got = await Task.WhenAll(dsteps.Select(async k => (k, v: await CallAsync("D." + k, k, DD, Windowed.ID(src, k, DD, DescribeTools.NameOf(k)!) + (k == "cast" ? castHint : ""), dkey, null, ct))));
             foreach (var (k, v) in got) { if (v == null) return Done("failed", $"{k} has no answer"); outs[k] = k == "tags" ? await Tags(v, "D.tags") : v; Save(Path.Combine(dir, k + ".json"), outs[k]); }
             // 0.13.175 T1 no-tags: a tags answer with no list tag is asked once more (as an invalid answer is); still none -> a problem row (Entry.FromStepsV3)
             if (!Windowed.HasListTags(outs["tags"]))
