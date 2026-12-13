@@ -64,7 +64,7 @@ public static class CodesBench
         var rows = new JsonArray(); List<(int, int, int)>[]? first = null; bool identical = true;
         foreach (var t in threadList)
         {
-            var scan = new StreamedCodesScan(local, paths) { Threads = t };
+            var scan = new StreamedCodesScan(local, paths) { Threads = t, InFlight = a.Get("in-flight") is { } inf ? int.Parse(inf) : StreamedCodesScan.DefaultInFlight };
             for (int r = 0; r < runs; r++)
             {
                 var (hits, info) = await scan.NearestAsync(idx, qs, k, ct);
@@ -78,6 +78,7 @@ public static class CodesBench
         }
         var report = new JsonObject { ["indexVersion"] = idx.Version, ["uploads"] = idx.Uploads.Count, ["frames"] = qs.Count, ["k"] = k, ["logicalCores"] = Environment.ProcessorCount, ["identical"] = identical, ["runs"] = rows };
         await File.WriteAllTextAsync(a.Get("out") ?? Path.Combine(dir, "bench.json"), report.ToJsonString(new JsonSerializerOptions { WriteIndented = true }), ct);
+        Console.WriteLine($"peak working set {Process.GetCurrentProcess().PeakWorkingSet64 / 1048576} MB (in flight {(a.Get("in-flight") ?? StreamedCodesScan.DefaultInFlight.ToString())}, chunk 64 MB)");
         Console.WriteLine($"all runs identical: {identical}");
         return identical ? 0 : 1;
     }
