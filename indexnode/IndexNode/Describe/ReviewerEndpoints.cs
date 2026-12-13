@@ -96,15 +96,17 @@ public static class ReviewerEndpoints
         IReadOnlyList<ReviewerEndpoint> list, HttpClient http, string? effort, string? key, Func<string, string?> env, string prompt, string tool, CancellationToken ct, HttpClient? copilotHttp = null)
     {
         var tried = new List<string>(); Exception? last = null;
-        foreach (var e in list)
+        for (int i = 0; i < list.Count; i++)
         {
+            var e = list[i];
             var (client, missing) = Build(e, http, effort, key, env, copilotHttp);
             if (client == null) { tried.Add($"{e.Name}: {missing}"); last = new AiHttpException($"{e.Name}: {missing}", 0); continue; }
-            try { return (await client.JsonAsync(e.Model, JsonValue.Create(prompt), tool, ct, filterFailsOver: true), client, e, tried, null); }
+            try { return (await client.JsonAsync(e.Model, JsonValue.Create(prompt), tool, ct, filterFailsOver: i < list.Count - 1), client, e, tried, null); }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch (AiHttpException x) when (FallsThrough(x.Status)) { tried.Add($"{e.Name}: HTTP {x.Status}"); last = x; }
-            catch (AiIncompleteException x) when (x.Reason == "content_filter") { tried.Add($"{e.Name}: content_filter after {x.Partial.Length} characters"); last = x; }   // 0.13.202: next endpoint
-              catch (CopilotDeniedException x) { tried.Add($"{e.Name}: copilot denied ({x.Status})"); last = x; }
+            catch (AiIncompleteException x) when (x.Reason == "content_filter") { tried.Add($"{e.Name}: content_filter after {x.Partial.Length} characters"); last = x; }   // 0.13.202: next endpoint (the last one keeps JsonAsync's own retries on a filter cut, so a cut reaches here only after them)
+            catch (FormatException x) when (i == list.Count - 1) { tried.Add($"{e.Name}: {x.Message}"); last = x; }   // 0.13.202: the last endpoint's own tries ran out (e.g. the filter every time): the error names every endpoint tried
+            catch (CopilotDeniedException x) { tried.Add($"{e.Name}: copilot denied ({x.Status})"); last = x; }
             catch (Azure.Identity.AuthenticationFailedException x) { tried.Add($"{e.Name}: no Entra token"); last = x; }
             catch (HttpRequestException x) { tried.Add($"{e.Name}: network"); last = x; }
             catch (TaskCanceledException x) when (!ct.IsCancellationRequested) { tried.Add($"{e.Name}: timeout"); last = x; }

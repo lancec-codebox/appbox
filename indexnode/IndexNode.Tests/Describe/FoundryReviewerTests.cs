@@ -113,7 +113,7 @@ public class FoundryReviewerTests
             var run = new WindowedRun(new HttpClient(wup), Cfg()) { Env = _ => "k", CopilotHttp = new HttpClient(cop) };
             var (fixes, skipped, _) = await run.FixupCallAsync("prompt", CancellationToken.None);
             Assert.Null(fixes); Assert.Contains("content_filter", skipped); Assert.Contains("wupeter3", skipped); Assert.Contains("copilot", skipped);
-            Assert.Single(wup.Seen); Assert.Single(cop.Seen);
+            Assert.Single(wup.Seen); Assert.Equal(3, cop.Seen.Count);   // the last endpoint keeps its three tries
         }
         finally { FoundryAuth.Reset(); ReviewerEndpoints.ReadKeyFile = null; }
     }
@@ -146,6 +146,27 @@ public class FoundryReviewerTests
             var row = JsonNode.Parse(File.ReadAllLines(Path.Combine(dir, "calls.jsonl")).Single(l => l.Contains("\"fixup\"")))!;
             Assert.Equal("copilot", (string?)row["endpoint"]); Assert.Equal("completed", (string?)row["status"]);
             Assert.Contains("content_filter", (string?)row["tried"]![0]); Assert.StartsWith("wupeter3", (string?)row["tried"]![0]);
+        }
+        finally { FoundryAuth.Reset(); ReviewerEndpoints.ReadKeyFile = null; Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public async Task The_last_endpoint_keeps_its_retries_on_a_filter_cut()   // 0.13.202: wupeter3 filter cut, Copilot filter cut then answer -> fixed up via Copilot
+    {
+        FoundryAuth.Reset(); ReviewerEndpoints.ReadKeyFile = _ => "k";
+        var dir = Path.Combine(Path.GetTempPath(), "fx-last-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(dir);
+        try
+        {
+            int n = 0;
+            var wup = new Fake((_, _) => (200, Cut("content_filter")));
+            var cop = new Fake((_, _) => n++ == 0 ? (200, Cut("content_filter")) : (200, FixesAnswer(OneFix)));
+            var run = new WindowedRun(new HttpClient(wup), Cfg()) { Env = _ => "k", CopilotHttp = new HttpClient(cop) };
+            typeof(WindowedRun).GetField("callsFile", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.SetValue(run, Path.Combine(dir, "calls.jsonl"));
+            var (fixes, skipped, _) = await run.FixupCallAsync("prompt", CancellationToken.None);
+            Assert.Null(skipped); Assert.Single(fixes!);
+            Assert.Single(wup.Seen); Assert.Equal(2, cop.Seen.Count);
+            var row = JsonNode.Parse(File.ReadAllLines(Path.Combine(dir, "calls.jsonl")).Single(l => l.Contains("\"fixup\"")))!;
+            Assert.Equal("copilot", (string?)row["endpoint"]);
         }
         finally { FoundryAuth.Reset(); ReviewerEndpoints.ReadKeyFile = null; Directory.Delete(dir, true); }
     }

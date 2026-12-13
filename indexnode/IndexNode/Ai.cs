@@ -271,8 +271,8 @@ public sealed class AiClient(HttpClient http, AiConfig cfg) : IChat
     /// <summary>A JSON-object answer as a forced tool call, retried with the parse error passed back; a model or endpoint that refuses tools falls back to text replies (also retried).</summary>
     public Task<JsonObject> JsonAsync(string model, JsonNode content, string tool, CancellationToken ct) => JsonAsync(model, content, tool, ct, false);
 
-      /// <summary>filterFailsOver (0.13.202): a content-filter cut is thrown at once (the reviewer list moves on to the next endpoint) instead of asked again here.</summary>
-      public async Task<JsonObject> JsonAsync(string model, JsonNode content, string tool, CancellationToken ct, bool filterFailsOver)
+    /// <summary>filterFailsOver (0.13.202): a content-filter cut is thrown at once (the reviewer list moves on to the next endpoint) instead of asked again here.</summary>
+    public async Task<JsonObject> JsonAsync(string model, JsonNode content, string tool, CancellationToken ct, bool filterFailsOver)
     {
         if (!noTools.ContainsKey(model))
         {
