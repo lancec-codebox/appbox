@@ -1,3 +1,5 @@
+## 0.13.197
+- Describe leads step: extracts lead actor names from all comments (new leads prompt and LeadsCommand), folding simplified and traditional Chinese in the cited-name check.
 ## 0.13.196
 - Lane rotation dropped (it bent claim and download priority): the claim code is back to 0.13.194's. The expected-claim-race exemption stays.
 ## 0.13.195
