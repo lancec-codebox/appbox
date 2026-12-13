@@ -29,7 +29,7 @@ public static class DescribeTools
     static JsonObject Looks => O(("gender", Enum("woman", "man", "unclear")), ("age", Enum("child", "teen", "20s", "30s", "40s", "50s", "60+")), ("phrase", S));
     static JsonObject FaceLooks => O(("face", T("integer")), ("c", S), ("times", Times), ("sure", Enum("high", "low")), ("looks", Looks), ("mixed", T("boolean")),
         ("portrait", Null("integer")), ("portraitWhy", S), ("unfit", A(T("integer"))));   // 0.13.174 portrait pick: the head shot that shows this person best (null: none qualifies); the numbers that are partly hidden or someone else
-    static JsonObject LeadActor => O(("name", S), ("other", Null("string")), ("comments", A(S)), ("agree", T("integer")));
+    static JsonObject LeadActor => O(("name", S), ("other", Null("string")), ("character", Null("string")), ("comments", A(S)), ("agree", T("integer")));
     static JsonObject Claim => O(("claim", S), ("times", Times));
     static JsonObject Premise => O(("en", S), ("times", Times), ("facts", A(S)));
 
@@ -72,7 +72,7 @@ public static class DescribeTools
         // 2026-12-12 the leads call (Leads.cs, Prompts/leads.yaml): one call per drama over ALL its comments; the male and female lead's actor (each null when not stated, a name with the comment ids it is copied from)
         ("leads", "record_leads", "The actors of the male and female lead named in the comments, each with the ids of the comments it is copied from; null when not stated.", () => O(
             ("male", OrNull(LeadActor)), ("female", OrNull(LeadActor)),
-            ("others", A(O(("role", Enum("second male lead", "second female lead", "villain")), ("name", S), ("other", Null("string")), ("comments", A(S))))))),
+            ("others", A(O(("role", Enum("second male lead", "second female lead", "villain")), ("name", S), ("other", Null("string")), ("character", Null("string")), ("comments", A(S))))))),
         // 0.13.171 the repair call (briefs/describe-stage-problems-repair.md): one answer per numbered problem, repaired field or why it stands
         ("repair", "record_repairs", "One answer per numbered problem: repair (field, c, to) or stands (why).", () => O(("repairs", A(O(("n", T("integer")), ("action", Enum("repair", "stands")), ("field", Null("string")), ("c", Null("string")), ("to", Null("string")), ("why", S)))))),
     ];

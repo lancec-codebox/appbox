@@ -262,7 +262,7 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
         var prompt = Leads.BuildPrompt(title, packed);
         var ans = await CallAsync("leads", "leads", prompt, "\nCall record_leads.\n", $"dh-{id}-L", null, ct, null, LeadsEffort);
         if (ans == null) { errorLine($"{id}: leads step has no answer ({comments.Count} comments); the cast step goes without leads"); res["leads"] = "no answer"; return null; }
-        var result = Leads.Check(ans, comments, packed.Shown);
+        var result = Leads.Check(ans, comments, packed.Shown, Leads.CharacterNames(dir));   // the title is not passed: audit 2026-12-12 found 3 of 3 title hits were real actors ("张力壬×王槿", "金璐莹 |"), see Leads.CharacterOf
         result["stats"] = new JsonObject { ["promptSet"] = PromptFile.Load("leads").Version, ["stored"] = packed.Stored, ["unique"] = packed.Unique, ["shown"] = packed.Shown.Count, ["characters"] = packed.Characters, ["truncated"] = packed.Truncated };
         Save(file, new JsonObject { ["result"] = result.DeepClone(), ["answer"] = ans.DeepClone() });
         res["leads"] = result.DeepClone();

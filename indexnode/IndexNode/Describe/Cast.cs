@@ -97,9 +97,11 @@ public static class Cast
     public static IEnumerable<JsonObject> ActorRows(string dir)
     {
         var f = Path.Combine(dir, "cast.json"); if (!File.Exists(f) || !File.Exists(Path.Combine(dir, "manifest.json"))) yield break;
-        var hay = Haystack(dir);
+        var hay = Haystack(dir); var names = Leads.CharacterNames(dir);
         foreach (var c in ((JsonNode.Parse(File.ReadAllText(f)) as JsonObject)?["cast"] as JsonArray ?? []).OfType<JsonObject>())
-            if ((string?)c["actor"] is { Length: > 0 } a && !ActorSupported(a, hay))
+            if ((string?)c["actor"] is { Length: > 0 } ac && Leads.CharacterOf(ac, names) is { } hit)
+                yield return DescribeProblems.Row("check:actor-is-character", "cast", "cast.actor", $"cast: actor \"{ac}\" of {(string?)c["c"]} is the character name {hit}", (string?)c["c"], [], null, "low");
+            else if ((string?)c["actor"] is { Length: > 0 } a && !ActorSupported(a, hay))
                 yield return DescribeProblems.Row("check:actor-unsupported", "cast", "cast.actor", $"cast: actor \"{a}\" of {(string?)c["c"]} is in no description, credit or comment", (string?)c["c"], [], null, "low");
     }
 
@@ -131,7 +133,7 @@ public static class Cast
         var errors = new List<string>(); var notes = new List<string>();
         var roster = Json(Path.Combine(dir, Roster.CheckedFile));
         var chars = ((JsonArray)roster["characters"]!).OfType<JsonObject>().ToDictionary(c => (string)c["id"]!, c => c);
-        var pres = Presence(dir); var words = Haystack(dir);
+        var pres = Presence(dir); var words = Haystack(dir); var charNames = Leads.CharacterNames(dir);
         var a = Roster.ParseReply(reply);
         if (a == null) { errors.Add("no JSON object in the reply"); return new Chunks.Result(new JsonObject(), errors, notes, ""); }
         var cast = new JsonArray(); var seen = new HashSet<string>(); var sb = new StringBuilder();
@@ -143,6 +145,7 @@ public static class Cast
             var role = (string?)x["role"] ?? ""; if (!Roles.Contains(role)) { notes.Add($"{id}: role \"{role}\" is not one of {string.Join(", ", Roles)}: minor"); role = "minor"; }
             var villain = x["villain"] is JsonValue vv && vv.TryGetValue<bool>(out var vb) && vb;
             var actor = ((string?)x["actor"])?.Trim();
+            if (actor is { Length: > 0 } && Leads.CharacterOf(actor, charNames) is { } isChar) { notes.Add($"{id}: actor \"{actor}\" is the character name {isChar}: dropped"); actor = null; }
             if (actor is { Length: > 0 } && !ActorSupported(actor, words)) { notes.Add($"{id}: actor \"{actor}\" is not in the uploader's description, credits or any comment: dropped"); actor = null; }
             if (actor is { Length: 0 }) actor = null;
             // cast-4: the name in Latin letters beside it; only with an actor, and only Latin letters (a Chinese name here is no romanization)
