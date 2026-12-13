@@ -79,7 +79,11 @@ public sealed class DescribeProgress(string nodeId, string version, int lanes)
         var now = DateTimeOffset.UtcNow; if (!force && !Due(now)) return;
         try
         {
-            if (!Loaded) Load(await store.GetAsync(File(paths, NodeId), ct) is { } b ? JsonNode.Parse(b.Data) as JsonObject : null);   // ONE read of this node's own record, at its first write
+            if (!Loaded)
+              {   // ONE read of this node's own record, at its first write: on a node's first run it does not exist yet (404 is the expected answer: "get?404", not a failed op)
+                  BlobContent? b; using (StoreMeter.ExpectAbsent()) b = await store.GetAsync(File(paths, NodeId), ct);
+                  Load(b is { } ? JsonNode.Parse(b.Data) as JsonObject : null);
+              }
             Flushed(now);
             await store.PutAsync(File(paths, NodeId), System.Text.Encoding.UTF8.GetBytes(ToJson(now, left).ToJsonString()), null, null, false, ct, "application/json");
         }
