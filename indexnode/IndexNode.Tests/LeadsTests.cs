@@ -79,6 +79,48 @@ public class LeadsTests
     }
 
     [Fact]
+    public void CharacterOf_matches_pinyin_and_chinese_character_names()
+    {
+        string[] chars = ["Gu Chen", "顾辰", "Lin Feng"];
+        Assert.Equal("Gu Chen", Leads.CharacterOf("Gu Chen", chars));
+        Assert.Equal("Gu Chen", Leads.CharacterOf("guchen", chars));
+        Assert.Equal("Lin Feng", Leads.CharacterOf("Lin-Feng", chars));
+        Assert.Equal("顾辰", Leads.CharacterOf("顧辰", chars));            // traditional form of a simplified character name
+        Assert.Equal("顾辰", Leads.CharacterOf("顾辰哥", chars));           // the character name stands inside
+        Assert.Null(Leads.CharacterOf("Gu Chenxi", chars));              // a different person: not whole words
+        Assert.Null(Leads.CharacterOf("Liu Yuhang", chars));
+        Assert.Null(Leads.CharacterOf("刘宇航", chars));
+        Assert.StartsWith("the title", Leads.CharacterOf("Xu Mingyue", [], "Xu Mingyue Returns"));
+        Assert.Null(Leads.CharacterOf("黄天崎", [], "新剧全集| 摄政王冷血无情 #黄天崎 #刘蓝鸽 #短剧"));   // hashtags in a title are actors
+        Assert.NotNull(Leads.CharacterOf("摄政王", [], "新剧全集| 摄政王冷血无情 #黄天崎"));
+    }
+
+    [Fact]
+    public void Check_drops_an_actor_that_is_a_character_and_keeps_the_pair_field()
+    {
+        var cs = new List<Entry.Comment> { C("1", "ML: Liu Yuhang as Gu Chen"), C("2", "Lin Feng is so cold"), C("3", "女主：苏念 饰 林晚") };
+        var ans = JsonNode.Parse("""{"male":{"name":"Liu Yuhang","character":"Gu Chen","comments":["1"]},"female":{"name":"Lin Feng","comments":["2"]},"others":[{"role":"villain","name":"林晚","comments":["3"]}]}""") as JsonObject;
+        var r = Leads.Check(ans, cs, null, ["林晚", "Lin Feng"]);
+        Assert.Equal("Liu Yuhang", (string?)r["male"]!["name"]);
+        Assert.Equal("Gu Chen", (string?)r["male"]!["character"]);
+        Assert.Null(r["female"]);                                         // Lin Feng is a roster character
+        Assert.Empty((JsonArray)r["others"]!);
+        Assert.Equal(2, ((JsonArray)r["dropped"]!).Count);
+        Assert.All(Leads.ProblemRows(r), p => Assert.Contains("lead-is-character", p.ToJsonString()));
+    }
+
+    [Fact]
+    public void Check_drops_a_lead_actor_that_is_in_the_title_or_the_roster()
+    {
+        var cs = new List<Entry.Comment> { C("1", "FL is Lin Feng, ML is Zhou Yue") };
+        var ans = JsonNode.Parse("""{"male":{"name":"Zhou Yue","comments":["1"]},"female":{"name":"Lin Feng","comments":["1"]}}""") as JsonObject;
+        var r = Leads.Check(ans, cs, null, ["Lin Feng"], "Zhou Yue's Revenge");
+        Assert.Null(r["male"]);   // the title names Zhou Yue
+        Assert.Null(r["female"]); // the roster has Lin Feng as a character
+        Assert.Equal(2, ((JsonArray)r["dropped"]!).Count);
+    }
+
+    [Fact]
     public void Check_never_throws_on_no_answer()
     {
         var r = Leads.Check(null, []);

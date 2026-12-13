@@ -69,14 +69,61 @@ public static class Leads
     static string? S(JsonNode? n) => n is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
     /// <summary>Norm with spaces, hyphens and apostrophes removed, so a romanised "Song Yifan" equals "Song Yi Fan".</summary>
     static string Compact(string s) => System.Text.RegularExpressions.Regex.Replace(Norm(s), @"[\s\-\u2010-\u2015'\u2018\u2019\u02bc]+", "");
+    static bool HasCjk(string s) => s.Any(c => c >= 0x2E80);
+    static List<string> Tokens(string s) => System.Text.RegularExpressions.Regex.Split(Norm(s), @"[\s\-'\u2018\u2019\u02bc]+").Where(x => x.Length > 0).ToList();
+
+    /// <summary>
+    /// 2026-12-12 (owner: never take a name from the roster or the drama and make it an actor name): the character name an actor name is, or null. An actor is a character when it equals a
+    /// character name (folded, t2s, case, spaces/hyphens/apostrophes ignored), when a Chinese character name (2+ characters) stands inside it, when a Latin character name (4+ letters) stands in it
+    /// as whole words ("Gu Chen" is in "Gu Chen Yi" but not in "Gu Chenxi"), or when the actor stands in the drama's title (a name the title gives is the drama's, not an actor's).
+    /// </summary>
+    public static string? CharacterOf(string actor, IEnumerable<string> characters, string? title = null)
+    {
+        var a = Compact(actor); if (a.Length == 0) return null;
+        List<string>? at = null;
+        foreach (var ch in characters)
+        {
+            var c = Compact(ch); if (c.Length == 0) continue;
+            if (a == c) return ch;
+            if (HasCjk(c)) { if (c.Length >= 2 && a.Contains(c, StringComparison.Ordinal)) return ch; }
+            else if (c.Length >= 4)
+            {
+                at ??= Tokens(actor); var ct = Tokens(ch);
+                for (int i = 0; i + ct.Count <= at.Count; i++) if (at.Skip(i).Take(ct.Count).SequenceEqual(ct)) return ch;
+            }
+        }
+        // the title's own words only: its #hashtags are where uploaders put the ACTORS ("#黄天崎 #刘蓝鸽"), so they never count
+        var words = System.Text.RegularExpressions.Regex.Replace(title ?? "", @"[#＃]\S+", " ");
+        if (!string.IsNullOrWhiteSpace(words) && (HasCjk(a) ? a.Length >= 2 : a.Length >= 4) && Compact(words).Contains(a, StringComparison.Ordinal)) return "the title: " + words.Trim();
+        return null;
+    }
+
+    /// <summary>The character names known for the drama in the export folder: roster.checked.json (zh, en, alt, aliases) and cast.json (zh, en); none for a file that is missing. (roster.prompt.md is a prompt, not a list.)</summary>
+    public static List<string> CharacterNames(string dir)
+    {
+        var names = new List<string>();
+        void Add(JsonNode? n) { if (S(n)?.Trim() is { Length: > 0 } s) names.Add(s); }
+        JsonNode? Read(string f) { try { var p = Path.Combine(dir, f); return System.IO.File.Exists(p) ? JsonNode.Parse(System.IO.File.ReadAllText(p)) : null; } catch (System.Text.Json.JsonException) { return null; } }
+        foreach (var c in (Read(Roster.CheckedFile)?["characters"] as JsonArray ?? []).OfType<JsonObject>())
+        {
+            Add(c["zh"]); Add(c["en"]);
+            foreach (var x in c["alt"] as JsonArray ?? []) Add(x);
+            foreach (var x in c["aliases"] as JsonArray ?? []) Add(x is JsonObject o ? o["zh"] : x);
+        }
+        foreach (var c in (Read("cast.json")?["cast"] as JsonArray ?? []).OfType<JsonObject>()) { Add(c["zh"]); Add(c["en"]); }
+        return names.Distinct().ToList();
+    }
+
     static bool In(string name, string text) { var n = Compact(name); return n.Length > 0 && Compact(text).Contains(n, StringComparison.Ordinal); }
 
     /// <summary>
     /// Checks a record_leads answer against the comments it cites: a name is kept only when it stands (folded, case-insensitive) in the text of at least one cited comment that was shown; its
     /// <c>other</c> name likewise or it is cleared. A dropped name (or a name with no cited comment) goes to <c>dropped</c> with the reason. Result: {male, female, others, dropped, prompt}; never throws on a bad answer.
     /// </summary>
-    public static JsonObject Check(JsonObject? answer, IReadOnlyList<Entry.Comment> comments, IReadOnlyCollection<string>? shown = null)
+    public static JsonObject Check(JsonObject? answer, IReadOnlyList<Entry.Comment> comments, IReadOnlyCollection<string>? shown = null, IEnumerable<string>? characters = null, string? title = null)
     {
+        // the character names the answer itself gives (the `character` fields) count as known too
+        var chars = (characters ?? []).Concat(new[] { answer?["male"], answer?["female"] }.Concat(answer?["others"] as JsonArray ?? []).OfType<JsonObject>().Select(o => S(o["character"])).OfType<string>()).Where(x => x.Trim().Length > 0).ToList();
         var byId = comments.GroupBy(c => c.Id).ToDictionary(g => g.Key, g => g.First().Text);
         var visible = shown == null ? null : shown.ToHashSet();
         var dropped = new JsonArray(); var recited = new JsonArray();
@@ -86,7 +133,7 @@ public static class Leads
             var name = S(o["name"])?.Trim() ?? ""; if (name.Length == 0) return null;
             var cited = (o["comments"] as JsonArray ?? []).Select(S).OfType<string>().Select(x => x.Trim().Trim('[', ']')).Where(x => x.Length > 0).Distinct().ToList();
             var real = cited.Where(x => byId.ContainsKey(x) && (visible == null || visible.Contains(x))).ToList();
-            void Drop(string why) => dropped.Add(new JsonObject { ["role"] = role, ["name"] = name, ["comments"] = new JsonArray(cited.Select(x => (JsonNode?)x).ToArray()), ["why"] = why });
+            void Drop(string why, string kind = "uncited") => dropped.Add(new JsonObject { ["kind"] = kind, ["role"] = role, ["name"] = name, ["comments"] = new JsonArray(cited.Select(x => (JsonNode?)x).ToArray()), ["why"] = why });
             if (real.Count == 0 && cited.Count > 0)
             {
                 // The model mangled or invented the cited id: look for the name in every shown comment before dropping it.
@@ -100,9 +147,12 @@ public static class Leads
             if (real.Count == 0) { Drop(cited.Count == 0 ? "cites no comment" : "cites no comment that was shown"); return null; }
             var holders = real.Where(x => In(name, byId[x])).ToList();
             if (holders.Count == 0) { Drop("the name is in none of the cited comments"); return null; }
+            if (CharacterOf(name, chars, title) is { } hit) { Drop($"the name is a character (or the title) of the drama: {hit}", "is-character"); return null; }
             var other = S(o["other"])?.Trim(); if (other is { Length: 0 }) other = null;
+            if (other != null && CharacterOf(other, chars, title) is { } hit2) { dropped.Add(new JsonObject { ["kind"] = "is-character", ["role"] = role, ["name"] = other, ["comments"] = new JsonArray(cited.Select(x => (JsonNode?)x).ToArray()), ["why"] = $"the other spelling of {name} is a character (or the title) of the drama: {hit2}" }); other = null; }
+            var character = S(o["character"])?.Trim(); if (character is { Length: 0 }) character = null;
             if (other != null && !real.Any(x => In(other, byId[x]))) { dropped.Add(new JsonObject { ["role"] = role, ["name"] = other, ["comments"] = new JsonArray(cited.Select(x => (JsonNode?)x).ToArray()), ["why"] = $"the other spelling of {name} is in none of the cited comments" }); other = null; }
-            return new JsonObject { ["name"] = name, ["other"] = other, ["comments"] = new JsonArray(holders.Select(x => (JsonNode?)x).ToArray()), ["agree"] = o["agree"] is JsonValue av && av.TryGetValue<int>(out var ag) ? ag : holders.Count };
+            return new JsonObject { ["name"] = name, ["other"] = other, ["character"] = character, ["comments"] = new JsonArray(holders.Select(x => (JsonNode?)x).ToArray()), ["agree"] = o["agree"] is JsonValue av && av.TryGetValue<int>(out var ag) ? ag : holders.Count };
         }
         var others = new JsonArray();
         foreach (var x in (answer?["others"] as JsonArray ?? []).OfType<JsonObject>()) if (One(x, S(x["role"]) ?? "other") is { } kept) { kept["role"] = S(x["role"]) ?? "other"; others.Add(kept); }
@@ -113,7 +163,7 @@ public static class Leads
     public static IEnumerable<JsonObject> ProblemRows(JsonObject? leads)
     {
         foreach (var d in (leads?["dropped"] as JsonArray ?? []).OfType<JsonObject>())
-            yield return DescribeProblems.Row("check:lead-uncited", "leads", "leads." + (S(d["role"]) ?? "lead"), $"the leads step named \"{S(d["name"])}\" as the {S(d["role"])} but {S(d["why"])} (comments {string.Join(", ", (d["comments"] as JsonArray ?? []).Select(S))}): dropped", null, [], null, "low");
+            yield return DescribeProblems.Row(S(d["kind"]) == "is-character" ? "check:lead-is-character" : "check:lead-uncited", "leads", "leads." + (S(d["role"]) ?? "lead"), $"the leads step named \"{S(d["name"])}\" as the {S(d["role"])} but {S(d["why"])} (comments {string.Join(", ", (d["comments"] as JsonArray ?? []).Select(S))}): dropped", null, [], null, "low");
     }
 
     /// <summary>Problem rows for names kept after the model cited a comment id that was not shown: the name stands in other shown comments, so it is kept and re-cited (minor).</summary>
