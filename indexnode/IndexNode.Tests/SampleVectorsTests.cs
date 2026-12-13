@@ -146,6 +146,18 @@ public class SampleVectorsTests
     }
 
     [Fact]
+    public async Task A_missing_vectors_file_is_an_expected_miss_and_not_a_failed_store_op()
+    {
+        var fs = new FakeStore(); var meter = new StoreMeter(); var ms = new MeteredStore(fs, meter);
+        var (v, why) = await SampleVectorsIo.TryLoadAsync(ms, P, "nofile00001", new JsonObject(), Id(), default);
+        Assert.Null(v); Assert.Contains("older node", why);
+        Assert.Equal(0, meter.TotalFailed);                     // listed as "get?404", never as a failure
+        Assert.Contains("get?404", meter.TableText());
+        await ms.GetAsync(P.Video("nofile00001", "sample/other.json"), default);
+        Assert.Equal(1, meter.TotalFailed);                     // the same 404 outside the scope stays a failure (the test can fail)
+    }
+
+    [Fact]
     public async Task The_server_falls_back_when_the_file_is_missing_or_does_not_match()
     {
         var (_, none) = await Check(null); Assert.Equal((0, 1), (none.FromVectors, none.FromSegments)); Assert.True(none.SegmentsOnDisk);   // an old node: the segments are fetched and analysed as before

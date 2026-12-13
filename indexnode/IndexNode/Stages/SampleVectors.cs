@@ -69,7 +69,8 @@ public static class SampleVectorsIo
     /// <summary>Reads videos/&lt;id&gt;/sample/vectors.json + vectors.bin and checks them against this server (identity, segments of sample.json, sizes, sha256). Vectors null: the reason says why the server analyses the segments itself.</summary>
     public static async Task<(SegmentVectors? Vectors, string Why)> TryLoadAsync(IStore store, Paths paths, string id, JsonObject marker, VectorsIdentity expect, CancellationToken ct)
     {
-        var jb = await store.GetAsync(paths.Video(id, SampleStage.Dir + SampleVectorsFile.JsonName), ct);
+        BlobContent? jb;
+        using (StoreMeter.ExpectAbsent()) jb = await store.GetAsync(paths.Video(id, SampleStage.Dir + SampleVectorsFile.JsonName), ct);   // an older node wrote none: "get?404", not a failed op
         if (jb == null) return (null, "no vectors file (an older node)");
         JsonObject m;
         try { m = JsonNode.Parse(jb.Data) as JsonObject ?? throw new JsonException("not an object"); }
