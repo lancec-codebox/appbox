@@ -21,8 +21,8 @@ public sealed class StreamedCodesScan(IStore store, Paths paths)
 
     public int ChunkBytes { get; init; } = 64 << 20;
     public int InFlight { get; init; } = DefaultInFlight;
-    /// <summary>0.13.204: reads in flight per scan. 8 before; the first server scan on 0.13.203 was read-bound at 325 MB/s with 8 in flight, and this machine's reads rise from 659 to 986 MB/s going 8 -> 16 (64 MB chunks).</summary>
-    public const int DefaultInFlight = 16;
+    /// <summary>0.13.204: reads in flight per scan, 8 unless env INDEXNODE_CODES_IN_FLIGHT says otherwise (16 reads faster alone, 659 -> 986 MB/s here, but each in-flight chunk is 64 MB of memory and under load the server's cores and memory are shared, so the server is tuned by env, not by a new default).</summary>
+    public const int DefaultInFlight = 8;
     /// <summary>The in-flight count to use: the command-line value (--codes-in-flight), else env INDEXNODE_CODES_IN_FLIGHT, else <see cref="DefaultInFlight"/>; a value that is not a whole number from 1 to 64 is ignored.</summary>
     public static int InFlightFrom(string? arg)
     {
