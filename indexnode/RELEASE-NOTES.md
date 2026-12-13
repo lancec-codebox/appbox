@@ -1,6 +1,6 @@
 ## 0.13.204
 
-- Codes scan reads 16 chunks in flight (was 8), chunk still 64 MB. The first server scan on 0.13.203 was read-bound: 4.2 GB in 12.3 s, 325 MB/s with 8 in flight, compare 0.74 s. Settable on the serve without a rebuild: env `INDEXNODE_CODES_IN_FLIGHT` (1 to 64; the `--codes-in-flight` option wins over it; anything else is ignored). Memory: the scan holds in-flight + 2 chunk buffers (64 MB each), so 16 holds 1.15 GB against 0.64 GB.
+- The codes scan's in-flight reads can be set on the serve without a rebuild: env `INDEXNODE_CODES_IN_FLIGHT` (1 to 64; the `--codes-in-flight` option wins over it; anything else is ignored). The default stays 8 (64 MB chunks): the scan holds in-flight + 2 chunk buffers, so 8 holds 640 MB and 16 holds 1.15 GB.
 - `search codes-bench --in-flight N` for the compare runs; the bench prints its peak working set.
 
 ## 0.13.203

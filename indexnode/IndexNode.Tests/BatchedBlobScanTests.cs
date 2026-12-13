@@ -119,20 +119,20 @@ public class BatchedBlobScanTests
     }
 
     [Fact]
-    public void The_codes_scan_reads_16_in_flight_unless_told_otherwise()
+    public void The_codes_scan_reads_8_in_flight_unless_told_otherwise()
     {
         var old = Environment.GetEnvironmentVariable("INDEXNODE_CODES_IN_FLIGHT");
         try
         {
             Environment.SetEnvironmentVariable("INDEXNODE_CODES_IN_FLIGHT", null);
-            Assert.Equal(16, StreamedCodesScan.DefaultInFlight);
-            Assert.Equal(16, StreamedCodesScan.InFlightFrom(null));
-            Assert.Equal(16, new StreamedCodesScan(new FakeStore(), new Paths("")).InFlight);
+            Assert.Equal(8, StreamedCodesScan.DefaultInFlight);
+            Assert.Equal(8, StreamedCodesScan.InFlightFrom(null));
+            Assert.Equal(8, new StreamedCodesScan(new FakeStore(), new Paths("")).InFlight);
             Assert.Equal(4, StreamedCodesScan.InFlightFrom("4"));                 // the command line wins
             Environment.SetEnvironmentVariable("INDEXNODE_CODES_IN_FLIGHT", "24");
             Assert.Equal(24, StreamedCodesScan.InFlightFrom(null));               // then the environment
             Assert.Equal(4, StreamedCodesScan.InFlightFrom("4"));
-            foreach (var bad in new[] { "0", "-3", "65", "many", "" }) { Environment.SetEnvironmentVariable("INDEXNODE_CODES_IN_FLIGHT", bad); Assert.Equal(16, StreamedCodesScan.InFlightFrom(null)); }   // not a whole number 1..64: ignored
+            foreach (var bad in new[] { "0", "-3", "65", "many", "" }) { Environment.SetEnvironmentVariable("INDEXNODE_CODES_IN_FLIGHT", bad); Assert.Equal(8, StreamedCodesScan.InFlightFrom(null)); }   // not a whole number 1..64: ignored
         }
         finally { Environment.SetEnvironmentVariable("INDEXNODE_CODES_IN_FLIGHT", old); }
     }
