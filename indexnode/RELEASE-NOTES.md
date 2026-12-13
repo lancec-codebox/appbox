@@ -1,3 +1,6 @@
+## 0.13.206
+- A missing `vectors.json` (a sample from an older node) is an expected miss (`StoreMeter.ExpectAbsent`), not a failed store op, so `serve check` no longer counts it as a failure.
+
 ## 0.13.205
 
   - The download node computes the sample's vectors (owner 2026-12-13): after the two segments are downloaded, the sample stage runs the check's frame extraction (the server's cadence and size), the SSCD int8 embedding (in-process preprocessing, CPU) and the AI-frames face probe on them, at the same time as the segments upload, and uploads `videos/<id>/sample/vectors.bin` (float16 rows, frame order across the segments) and `vectors.json` (model names and sha256 of the SSCD file, face models, frame setting, JPEG quality, preprocessing, per-segment frame counts, frame times, the face probe's result, the bin's size and sha256, node version) before `sample.json`. Models are fetched once into the node's tools folder (the SSCD int8 25 MB; buffalo_s 127 MB zip, extracted to 16 MB and deleted; the extraction is now safe for several nodes on one tools folder). `--no-sample-vectors` (or `INDEXNODE_NO_SAMPLE_VECTORS=1`) turns it off. A node that cannot compute them uploads the sample as before.
