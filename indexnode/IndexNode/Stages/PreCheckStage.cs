@@ -158,7 +158,7 @@ public sealed class PreCheckStage(Tools tools, IPreCheckAnalyzer analyzer, PreCh
         var (start, end) = (segs[0].Start, segs[^1].End);
         if (keepSample != null) { Directory.CreateDirectory(keepSample); for (int k = 0; k < segs.Count; k++) File.Copy(segs[k].Path, Path.Combine(keepSample, segs.Count == 1 ? "sample.mp4" : $"sample{k}.mp4"), true); }
         PreCheckAnalysis analysis;
-        try { analysis = await analyzer.AnalyzeSegmentsAsync(segs, s, Math.Max(1, ctx.ThreadShare()), p => ctx.Report("precheck", p), ct); }
+        try { analysis = await analyzer.AnalyzeSegmentsAsync(segs, s, Math.Max(1, ctx.ThreadShare()), p => ctx.Report("precheck", p), ctx.ExcludeId, ct); }
         catch (Exception e) when (e is not OperationCanceledException) { Log.Info($"process {id}: pre-check skipped (analysis failed: {e.Message})"); return SkipOf(ctx, strict, "analysis failed: " + e.Message); }
         if (analysis.SkippedReason != null) { Log.Info($"process {id}: pre-check skipped ({analysis.SkippedReason})"); return SkipOf(ctx, strict, analysis.SkippedReason); }
         analysis = analysis with { Group = ProposeGroup(analysis, segs, s) };

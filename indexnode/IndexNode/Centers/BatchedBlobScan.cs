@@ -14,7 +14,7 @@ public readonly record struct RecordAt(int Off, int Len, int Tag);
 public sealed class ScanStaleException(string message, string? blob = null) : IOException(message) { /// <summary>The blob whose ETag no longer matched (null: unknown).</summary>
     public string? Blob { get; } = blob; }
 /// <summary>0.13.181: what one request saw of its scan: the scan's number, its wait from arrival to the scan's start, the scan's time, batch size, store reads (length lookups included), bytes and the length read up to.</summary>
-public sealed record ScanInfo(long Scan, double QueueMs, double ScanMs, int Batch, int Reads, long Bytes, long Length, double ReadWaitMs = 0, double CompareMs = 0, double CopyMs = 0);
+public sealed record ScanInfo(long Scan, double QueueMs, double ScanMs, int Batch, int Reads, long Bytes, long Length, double ReadWaitMs = 0, double CompareMs = 0, double CopyMs = 0, double ReadMs = 0);
 
 /// <summary>
 /// 0.13.181: one scan of one batch, as a flavor makes it (frame codes now; actor vectors, text-to-image vectors later): which blobs and records to read, how long a record is from its first bytes,
@@ -46,6 +46,8 @@ public sealed class BatchedBlobScan<TReq, TRes>(IStore store, string flavor, Fun
     public int Retries { get; init; } = 2;
     /// <summary>Tests: called with the scan number when a scan starts (after its batch is taken), before any read.</summary>
     public Func<long, Task>? OnScanStart { get; init; }
+    /// <summary>2026-12-13 (owner): reads only, the flavor's compare is never called (results empty): the read rate of the store alone. Tests and the bench.</summary>
+    public bool CompareOff { get; init; }
 
     sealed class Request(TReq value)
     {
@@ -57,7 +59,7 @@ public sealed class BatchedBlobScan<TReq, TRes>(IStore store, string flavor, Fun
     readonly object gate = new();
     List<Request> pending = [];
     bool running;
-    long started, completed, failed, scanned, reads, bytes, peakWs; double lastScanSeconds = double.NaN, lastWaitMs, lastCompareMs, lastCopyMs; int peakBatch;
+    long started, completed, failed, scanned, reads, bytes, peakWs; double lastScanSeconds = double.NaN, lastWaitMs, lastCompareMs, lastCopyMs, lastReadMs, lastReadMBps; int peakBatch;
 
     public int Waiting { get { lock (gate) return pending.Count; } }
 
@@ -67,7 +69,7 @@ public sealed class BatchedBlobScan<TReq, TRes>(IStore store, string flavor, Fun
         return new JsonObject
         {
             ["flavor"] = flavor, ["scansRun"] = s, ["scansFailed"] = Interlocked.Read(ref failed), ["meanBatch"] = s == 0 ? null : Math.Round((double)Interlocked.Read(ref scanned) / s, 2), ["peakBatch"] = peakBatch,
-            ["lastScanSeconds"] = double.IsNaN(lastScanSeconds) ? null : Math.Round(lastScanSeconds, 2), ["readWaitMs"] = Math.Round(lastWaitMs, 1), ["compareMs"] = Math.Round(lastCompareMs, 1), ["copyMs"] = Math.Round(lastCopyMs, 1), ["reads"] = Interlocked.Read(ref reads), ["bytes"] = Interlocked.Read(ref bytes),
+            ["lastScanSeconds"] = double.IsNaN(lastScanSeconds) ? null : Math.Round(lastScanSeconds, 2), ["readWaitMs"] = Math.Round(lastWaitMs, 1), ["compareMs"] = Math.Round(lastCompareMs, 1), ["copyMs"] = Math.Round(lastCopyMs, 1), ["readMs"] = Math.Round(lastReadMs, 1), ["readMBps"] = Math.Round(lastReadMBps, 1), ["reads"] = Interlocked.Read(ref reads), ["bytes"] = Interlocked.Read(ref bytes),
             ["chunkMB"] = ChunkBytes >> 20, ["inFlight"] = InFlight, ["waiting"] = Waiting, ["peakWorkingSetMB"] = Interlocked.Read(ref peakWs) >> 20,
         };
     }
@@ -195,15 +197,20 @@ public sealed class BatchedBlobScan<TReq, TRes>(IStore store, string flavor, Fun
                     var chunk = new Chunk(bi, r, Rent(bufSize)); var name = blobs[bi].Name;
                     _ = Task.Run(async () =>
                     {
+                        ReadStart();
                         try { await ReadAsync(name, r.Off, chunk.Buf, r.Len, ct, blobs[bi].ETag); }
                         catch (Exception e) { chunk.Error = e; }
-                        finally { readGate.Release(); ch.Writer.TryWrite(chunk); }
+                        finally { ReadEnd(); readGate.Release(); ch.Writer.TryWrite(chunk); }
                     });
                 }
             }
             catch (OperationCanceledException) { }
         }
 
+        // read-only time: the wall time with at least one read in flight (reads overlap each other and the compare)
+        int active = 0; long activeSince = 0, readTicks = 0; var readLock = new object();
+        void ReadStart() { lock (readLock) { if (active++ == 0) activeSince = Stopwatch.GetTimestamp(); } }
+        void ReadEnd() { lock (readLock) { if (--active == 0) readTicks += Stopwatch.GetTimestamp() - activeSince; } }
         var producer = Task.Run(ProduceAsync);
         try
         {
@@ -229,7 +236,7 @@ public sealed class BatchedBlobScan<TReq, TRes>(IStore store, string flavor, Fun
                     }
                     if (rl > 0) here.Add(new RecordAt((int)(off - rg.Off), rl, list[k].Tag));
                 }
-                if (here.Count > 0) pass.Scan(c.Buf, here);
+                if (here.Count > 0 && !CompareOff) pass.Scan(c.Buf, here);
                 cmpT += Stopwatch.GetTimestamp() - tl;
                 Peak();
                 Release(c);
@@ -243,11 +250,11 @@ public sealed class BatchedBlobScan<TReq, TRes>(IStore store, string flavor, Fun
 
         double scanMs = sw.Elapsed.TotalMilliseconds, readWaitMs = Ms(waitT), compareMs = Ms(cmpT), copyMs = Ms(cpyT);
         Interlocked.Increment(ref completed); Interlocked.Add(ref scanned, batch.Count); Interlocked.Add(ref reads, scanReads); Interlocked.Add(ref bytes, scanBytes);
-        lastScanSeconds = scanMs / 1000; lastWaitMs = readWaitMs; lastCompareMs = compareMs; lastCopyMs = copyMs; if (batch.Count > peakBatch) peakBatch = batch.Count;
-        Log.Info($"{flavor} scan {no}: {batch.Count} request(s), {scanReads} reads, {scanBytes / 1048576.0:0} MB in {scanMs / 1000:0.00} s (read wait {readWaitMs:0} ms, compare {compareMs:0} ms, copy {copyMs:0} ms)");
+        lastScanSeconds = scanMs / 1000; lastWaitMs = readWaitMs; lastCompareMs = compareMs; lastCopyMs = copyMs; double readMs; lock (readLock) readMs = Ms(readTicks); double readMBps = readMs > 0 ? scanBytes / 1048576.0 / (readMs / 1000) : 0; lastReadMs = readMs; lastReadMBps = readMBps; if (batch.Count > peakBatch) peakBatch = batch.Count;
+        Log.Info($"{flavor} scan {no}: {batch.Count} request(s), {scanReads} reads, {scanBytes / 1048576.0:0} MB in {scanMs / 1000:0.00} s (read wait {readWaitMs:0} ms, compare {compareMs:0} ms, copy {copyMs:0} ms; reads alone {readMs:0} ms = {readMBps:0} MB/s)");
         for (int i = 0; i < batch.Count; i++)
         {
-            var info = new ScanInfo(no, waitMs[i], scanMs, batch.Count, scanReads, scanBytes, length, readWaitMs, compareMs, copyMs);
+            var info = new ScanInfo(no, waitMs[i], scanMs, batch.Count, scanReads, scanBytes, length, readWaitMs, compareMs, copyMs, readMs);
             try { batch[i].Done.TrySetResult((pass.Result(i, info), info)); } catch (Exception e) { batch[i].Done.TrySetException(e); }
         }
     }
@@ -260,7 +267,8 @@ public sealed class BatchedBlobScan<TReq, TRes>(IStore store, string flavor, Fun
 
     async Task<(long Length, int Ops)> LengthAsync(string name)
     {
-        if (await store.GetAppendInfoAsync(name, default) is { } a) return (a.Length, 1);
+        try { if (await store.GetAppendInfoAsync(name, default) is { } a) return (a.Length, 1); }
+          catch (NotSupportedException) { }   // 2026-12-13: a store with no append blobs (a local folder): length by Head, as for a block blob
         var p = await store.HeadAsync(name, default) ?? throw new FileNotFoundException(name);   // a block blob (a later flavor)
         return (p.Size, 2);
     }

@@ -118,6 +118,39 @@ public class DownloadServiceTests
     }
 
     [Fact]
+    public async Task A_pass_starts_the_checks_of_all_its_finished_samples_together_and_settles_each_as_one_by_one_would()
+    {
+        // owner 2026-12-13: the pass awaited each check before starting the next, so every streamed codes scan had batch 1. Eight waiting samples: all eight checks must be in flight at once (the check below only answers when all eight are).
+        string[] ids = Enumerable.Range(0, 8).Select(i => "smp" + i).ToArray();
+        QLine[] lines = ids.Select(Sampled).ToArray();
+        var gateRig = await Rig.Make(10, lines);
+        int inFlight = 0, peak = 0; var all = new TaskCompletionSource();
+        JsonObject Verdict(string id) => id is "smp1" or "smp5" ? new JsonObject { ["decision"] = "duplicate", ["matchUpload"] = "orig" } : new JsonObject { ["decision"] = "new" };
+        var svc = new DownloadService(gateRig.Full, gateRig.Work, gateRig.Proc, async (id, ct) =>
+        {
+            int now = Interlocked.Increment(ref inFlight); int p; while (now > (p = Volatile.Read(ref peak)) && Interlocked.CompareExchange(ref peak, now, p) != p) { }
+            if (now == ids.Length) all.TrySetResult();
+            if (await Task.WhenAny(all.Task, Task.Delay(TimeSpan.FromSeconds(10), ct)) != all.Task) throw new TimeoutException("the checks were not all in flight together");
+            Interlocked.Decrement(ref inFlight); return Verdict(id);
+        }, 10);
+        Assert.Equal(ids.Length, await svc.CheckSamplesAsync(default)); Assert.Equal(ids.Length, peak);
+
+        var one = await Rig.Make(10, lines); foreach (var id in ids) one.Decisions[id] = Verdict(id);   // the same samples, one by one (the old way)
+        Assert.Equal(ids.Length, await one.Svc.CheckSamplesAsync(default));
+        foreach (var id in ids)
+        {
+            Assert.Equal(one.Full.Read(f => f.Entry(id, "check"))!.State, gateRig.Full.Read(f => f.Entry(id, "check"))!.State);
+            Assert.Equal(one.Full.Read(f => f.Entry(id, "download") != null), gateRig.Full.Read(f => f.Entry(id, "download") != null));
+        }
+        Assert.Equal("duplicate", gateRig.Full.Read(f => f.Entry("smp1", "check"))!.State); Assert.Equal("done", gateRig.Full.Read(f => f.Entry("smp0", "check"))!.State);
+
+        // the bound: with CheckParallelism 3 never more than three at once
+        var b = await Rig.Make(10, lines); int cur = 0, top = 0;
+        var bounded = new DownloadService(b.Full, b.Work, b.Proc, async (id, ct) => { int n = Interlocked.Increment(ref cur); int p; while (n > (p = Volatile.Read(ref top)) && Interlocked.CompareExchange(ref top, n, p) != p) { } await Task.Delay(30, ct); Interlocked.Decrement(ref cur); return new JsonObject { ["decision"] = "new" }; }, 10) { CheckParallelism = 3 };
+        Assert.Equal(ids.Length, await bounded.CheckSamplesAsync(default)); Assert.Equal(3, top);
+    }
+
+    [Fact]
     public async Task A_call_does_not_wait_behind_another_callers_check_and_stops_checking_after_one_that_cannot_run_or_after_its_time()
     {
         // found by the shadow dry run of 2026-11-25: a check takes about 12 s, and every node asked for the same first download

@@ -19,6 +19,9 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
 {
     public const int MaxFrames = 200;
     readonly SemaphoreSlim slots = new(Math.Max(1, concurrency));
+    /// <summary>2026-12-13: the CPU-heavy parts (frame decode, SSCD embedding) of every check are bounded by this (the same count as the slots); a sample check holds no slot while it waits on the streamed codes scan, so the checks of one pass join one scan's batch.</summary>
+    readonly SemaphoreSlim cpu = Share(analyzer, concurrency);
+    static SemaphoreSlim Share(PreCheckAnalyzer a, int n) { var g = new SemaphoreSlim(Math.Max(1, n)); a.CpuGate ??= g; return a.CpuGate; }
     readonly DateTimeOffset started = DateTimeOffset.UtcNow;
     int indexVersion = -1; long requests, failures, searches;
     /// <summary>0.13.55: when the published search index this serve looks things up in was built (its own cache: head.yaml is looked at every few minutes).</summary>
@@ -195,14 +198,14 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
         var sw = Stopwatch.StartNew();
         var meter = StoreMeter.Current;
         if (meter.Tripped) throw new StorageBudgetExceeded(meter.TripMessage ?? "the storage breaker is open");
-        await slots.WaitAsync(ct);
+        // 2026-12-13: no slot here: a check mostly waits on the streamed codes scan, and two slots kept at most two checks in a scan's batch; the CPU-heavy parts (decode, embedding) are bounded by the analyzer's CpuGate
         try
         {
             using var scope = meter.BeginStep(0, "serve check " + id);
             var stage = checkStage ??= new PreCheckStage(Tools ?? throw new InvalidOperationException("no tools"), CheckAnalyzer ?? analyzer, settings, version);
-            analyzer.ExcludeId = excludeSelf ? id : null;
+            // the exclusion is per call (ctx.ExcludeId below), never set on the shared analyzer
             var job = JobDescriptor.NewDownload("https://www.youtube.com/watch?v=" + id, 360, null); job.JobId = id;
-            var ctx = new JobContext { Job = job, Stage = "check", Store = store, Paths = paths, NodeId = "serve", Token = ct, ThreadShare = () => threads, Report = (_, _) => { } };
+            var ctx = new JobContext { Job = job, Stage = "check", Store = store, Paths = paths, NodeId = "serve", Token = ct, ThreadShare = () => threads, Report = (_, _) => { }, ExcludeId = excludeSelf ? id : null };
             var run = await stage.AnalyzeSampleAsync(ctx, null, ct, strict: true);
             var rec = run!.Record;
             await RecordRowAsync(store, id, rec, ct, paths);   // 0.13.113; 0.13.141 with the youtube section
@@ -212,7 +215,7 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
             Log.Info($"serve: check {id} {(string?)rec["decision"]} {sw.Elapsed.TotalSeconds:0.0}s, {meter.StepOps} store ops");
             return new JsonObject { ["decision"] = (string?)rec["decision"], ["record"] = rec, ["ops"] = ops, ["seconds"] = Math.Round(sw.Elapsed.TotalSeconds, 3), ["version"] = version };
         }
-        finally { slots.Release(); }
+        finally { }
     }
 
     /// <summary>0.13.59: false while `serve` is still loading its models and the index. /v1/health then says ready false at once, and every other route answers 503 with Retry-After,

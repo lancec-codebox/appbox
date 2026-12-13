@@ -1,0 +1,123 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace IndexNode;
+
+/// <summary>
+/// 0.13.203 (owner 2026-12-13): `indexnode search codes-bench --dir &lt;local folder&gt; [--sync] [--cap-gb 6] [--threads 1,4,N] [--frames 60] [--k 10] [--runs 3] [--out file.json]`:
+/// the streamed codes scan timed on a local copy of the codes log. `--sync` reads the codes segments the loaded search index points at from the store ONCE (a single pass, refused over `--cap-gb`)
+/// into &lt;dir&gt; under their store names; nothing is written to the store. Then one scan per run is made over that copy (a <see cref="LocalStore"/>, the same <see cref="StreamedCodesScan"/> code as the check server)
+/// with a query sample shaped like the check's (`--frames` real codes taken from the log, half with a few bits flipped = near copies, half with many flipped = no copy), for each thread count; the hits of every run
+/// must be identical to the first run's. Reports the scan's compare, read wait and total seconds.
+/// </summary>
+public static class CodesBench
+{
+    public static async Task<int> RunAsync(Args a)
+    {
+        var dir = Path.GetFullPath(a.Get("dir") ?? throw new ArgumentException("codes-bench --dir <local folder>"));
+        Directory.CreateDirectory(dir);
+        var (cfg, store, paths, _) = CentersCommands.OpenStore(a);
+        var ct = CancellationToken.None;
+        var idx = await SearchData.LoadAsync(store, paths, null, ct) ?? throw new InvalidOperationException("no search index");
+        var segs = idx.Uploads.Select(u => FrameCodes.ParsePointer(u.Codes)).Where(p => p != null).Select(p => p!.Value.Segment).Distinct().OrderBy(s => s).ToList();
+        var names = segs.Select(s => FrameCodes.Segment(paths, idx.MeanVersion, s)).ToList();
+        Console.WriteLine($"index v{idx.Version}: {idx.Uploads.Count} uploads, mean v{idx.MeanVersion}, codes in {names.Count} segment(s): {string.Join(", ", names)}");
+        if (a.Has("sync"))
+        {
+            long cap = (long)((a.Get("cap-gb") is { } cg ? double.Parse(cg, System.Globalization.CultureInfo.InvariantCulture) : 6.0) * (1L << 30));
+            var lens = new List<long>();
+            foreach (var n in names) lens.Add((await store.GetAppendInfoAsync(n, ct))?.Length ?? throw new FileNotFoundException(n));
+            long need = 0; for (int i = 0; i < names.Count; i++) { var f = Path.Combine(dir, names[i]); long have = File.Exists(f) ? new FileInfo(f).Length : 0; need += Math.Max(0, lens[i] - Math.Min(have, lens[i])); }
+            if (lens.Sum() > cap) throw new InvalidOperationException($"the codes are {lens.Sum() / 1048576.0:N0} MB, over --cap-gb ({cap / 1048576.0:N0} MB): nothing read");
+            Console.WriteLine($"sync: {lens.Sum() / 1048576.0:N0} MB in the store, {need / 1048576.0:N0} MB to read (one pass)");
+            var sw0 = Stopwatch.StartNew();
+            for (int i = 0; i < names.Count; i++) await DownloadAsync(store, names[i], Path.Combine(dir, names[i]), lens[i], ct);
+            Console.WriteLine($"sync done in {sw0.Elapsed.TotalSeconds:F1}s");
+        }
+        if (a.Get("read-sweep") is { } sweep)   // 2026-12-13: the store's read rate alone: the real store, compare off, one pass per "inFlight:chunkMB"
+        {
+            var qs0 = new List<ulong[]> { new ulong[FrameCodes.Words] }; var rs = new JsonArray();
+            foreach (var spec in sweep.Split(',', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var pr = spec.Split(':'); int fl = int.Parse(pr[0]), mb = int.Parse(pr[1]);
+                var scan = new StreamedCodesScan(store, paths) { InFlight = fl, ChunkBytes = mb << 20, CompareOff = true };
+                var (_, info) = await scan.NearestAsync(idx, qs0, 10, ct);
+                double mbps = info.ReadMs > 0 ? info.Bytes / 1048576.0 / (info.ReadMs / 1000) : 0;
+                Console.WriteLine($"read only, inFlight {fl,2}, chunk {mb,3} MB: {info.Bytes / 1048576.0:N0} MB in {info.ScanMs / 1000:F2}s scan, reads alone {info.ReadMs / 1000:F2}s = {mbps:N0} MB/s ({info.Reads} reads)");
+                rs.Add(new JsonObject { ["inFlight"] = fl, ["chunkMB"] = mb, ["mb"] = Math.Round(info.Bytes / 1048576.0), ["scanSeconds"] = Math.Round(info.ScanMs / 1000, 2), ["readSeconds"] = Math.Round(info.ReadMs / 1000, 2), ["mbPerSecond"] = Math.Round(mbps) });
+            }
+            await File.WriteAllTextAsync(a.Get("out") ?? Path.Combine(dir, "read-sweep.json"), new JsonObject { ["indexVersion"] = idx.Version, ["sweeps"] = rs }.ToJsonString(new JsonSerializerOptions { WriteIndented = true }), ct);
+            return 0;
+        }
+        var local = new LocalStore(dir);
+        foreach (var n in names) if (!File.Exists(Path.Combine(dir, n))) throw new FileNotFoundException($"{n} is not under {dir}: run with --sync once");
+
+        int frames = a.Get("frames") is { } fr ? int.Parse(fr) : 60, k = a.Get("k") is { } kk ? int.Parse(kk) : 10, runs = a.Get("runs") is { } rr ? int.Parse(rr) : 3;
+        var threadList = (a.Get("threads") ?? $"1,4,{Environment.ProcessorCount}").Split(',', StringSplitOptions.RemoveEmptyEntries).Select(int.Parse).ToList();
+        var qs = Sample(idx, dir, paths, frames, 20261213);
+        Console.WriteLine($"{qs.Count} query codes (half near copies, half far), k={k}; threads {string.Join(",", threadList)}; {runs} run(s) each; {Environment.ProcessorCount} logical cores; popcnt {System.Runtime.Intrinsics.X86.Popcnt.X64.IsSupported}, avx2 {System.Runtime.Intrinsics.X86.Avx2.IsSupported}, avx512 {System.Runtime.Intrinsics.X86.Avx512F.IsSupported}");
+        var rows = new JsonArray(); List<(int, int, int)>[]? first = null; bool identical = true;
+        foreach (var t in threadList)
+        {
+            var scan = new StreamedCodesScan(local, paths) { Threads = t };
+            for (int r = 0; r < runs; r++)
+            {
+                var (hits, info) = await scan.NearestAsync(idx, qs, k, ct);
+                var sig = hits.Select(l => l.Select(h => (h.Upload, h.Row, h.Dist)).ToList()).ToArray();
+                bool same = true;
+                if (first == null) first = sig; else for (int i = 0; i < sig.Length; i++) same &= sig[i].SequenceEqual(first[i]);
+                identical &= same;
+                Console.WriteLine($"threads {t,3} run {r + 1}: scan {info.ScanMs / 1000:F2}s  compare {info.CompareMs / 1000:F2}s  read wait {info.ReadWaitMs / 1000:F2}s  {info.Bytes / 1048576.0:N0} MB, {info.Parts} parts  same-as-first {same}");
+                rows.Add(new JsonObject { ["threads"] = t, ["run"] = r + 1, ["scanSeconds"] = Math.Round(info.ScanMs / 1000, 3), ["compareSeconds"] = Math.Round(info.CompareMs / 1000, 3), ["readWaitSeconds"] = Math.Round(info.ReadWaitMs / 1000, 3), ["mb"] = Math.Round(info.Bytes / 1048576.0), ["parts"] = info.Parts, ["sameAsFirst"] = same });
+            }
+        }
+        var report = new JsonObject { ["indexVersion"] = idx.Version, ["uploads"] = idx.Uploads.Count, ["frames"] = qs.Count, ["k"] = k, ["logicalCores"] = Environment.ProcessorCount, ["identical"] = identical, ["runs"] = rows };
+        await File.WriteAllTextAsync(a.Get("out") ?? Path.Combine(dir, "bench.json"), report.ToJsonString(new JsonSerializerOptions { WriteIndented = true }), ct);
+        Console.WriteLine($"all runs identical: {identical}");
+        return identical ? 0 : 1;
+    }
+
+    /// <summary>The query codes: real codes of random frames from the log; the even ones with 24 bits flipped (a near copy), the odd ones with 150 (no copy).</summary>
+    static List<ulong[]> Sample(SearchData idx, string dir, Paths paths, int n, int seed)
+    {
+        var rnd = new Random(seed); var res = new List<ulong[]>(); var ups = idx.Uploads.Where(u => FrameCodes.ParsePointer(u.Codes) != null).ToList();
+        while (res.Count < n)
+        {
+            var up = ups[rnd.Next(ups.Count)]; var p = FrameCodes.ParsePointer(up.Codes)!.Value;
+            using var h = File.OpenHandle(Path.Combine(dir, FrameCodes.Segment(paths, idx.MeanVersion, p.Segment)));
+            var rec = new byte[StreamedCodesScan.MaxPartBytes]; int got = RandomAccess.Read(h, rec, p.Offsets[0]);
+            var head = FrameCodes.Head(rec.AsSpan(0, got)); int row = rnd.Next(head.Count);
+            var code = MemoryMarshal.Cast<byte, ulong>(rec.AsSpan(head.DataOff + row * FrameCodes.CodeBytes, FrameCodes.CodeBytes)).ToArray();
+            int flips = res.Count % 2 == 0 ? 24 : 150;
+            for (int f = 0; f < flips; f++) { int bit = rnd.Next(512); code[bit >> 6] ^= 1UL << (bit & 63); }
+            res.Add(code);
+        }
+        return res;
+    }
+
+    /// <summary>One pass over the blob: 64 MB ranges, four at a time, into the local file (resumes after what is already there; a blob only grows).</summary>
+    static async Task DownloadAsync(IStore store, string name, string path, long length, CancellationToken ct)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        long have = File.Exists(path) ? new FileInfo(path).Length : 0;
+        if (have >= length) { Console.WriteLine($"  {name}: already local ({have / 1048576.0:N0} MB)"); return; }
+        const int chunk = 64 << 20;
+        using var h = File.OpenHandle(path, FileMode.OpenOrCreate, FileAccess.Write, FileShare.Read, FileOptions.Asynchronous);
+        var offs = new List<long>(); for (long o = have; o < length; o += chunk) offs.Add(o);
+        long done = 0; var sw = Stopwatch.StartNew();
+        await Parallel.ForEachAsync(offs, new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = ct }, async (o, t) =>
+        {
+            int len = (int)Math.Min(chunk, length - o); var b = new byte[len];
+            for (int attempt = 0; ; attempt++)
+            {
+                try { var r = await store.GetRangeIntoAsync(name, o, b, null, t); if (r.Count != len) throw new InvalidDataException($"{name}: asked for {len} at {o}, got {r.Count}"); break; }
+                catch (Exception e) when (attempt < 3 && e is IOException or HttpRequestException or InvalidDataException) { await Task.Delay(500 * (attempt + 1), t); }
+            }
+            await RandomAccess.WriteAsync(h, b, o, t);
+            Console.WriteLine($"  {name}: {Interlocked.Add(ref done, len) / 1048576.0:N0} / {(length - have) / 1048576.0:N0} MB");
+        });
+        Console.WriteLine($"  {name}: {(length - have) / 1048576.0:N0} MB in {sw.Elapsed.TotalSeconds:F1}s");
+    }
+}

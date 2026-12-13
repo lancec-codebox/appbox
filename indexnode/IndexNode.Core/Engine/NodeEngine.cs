@@ -28,6 +28,8 @@ public sealed class JobContext
     /// <summary>Cancelled on stop, on Ctrl+C and when the lease is lost.</summary>
     public required CancellationToken Token { get; init; }
     public required Func<int> ThreadShare { get; init; }
+    /// <summary>2026-12-13: the upload whose own centers a sample check leaves out of its lookup, for THIS check only (null: none; the analyzer's own ExcludeId then applies).</summary>
+    public string? ExcludeId { get; init; }
     public required Action<string?, string?> Report { get; init; }
     /// <summary>Set by a handler that wants the job back as pending, due at this time (comments refresh); null: the job is done.</summary>
     public string? NextDue { get; set; }

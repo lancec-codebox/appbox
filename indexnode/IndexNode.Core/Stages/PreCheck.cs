@@ -186,6 +186,8 @@ public interface IPreCheckAnalyzer
     Task<PreCheckAnalysis> AnalyzeAsync(string samplePath, PreCheckSettings s, int threads, Action<string> progress, CancellationToken ct);
     /// <summary>0.13.15: the two-segment analysis (frames of every segment in one SSCD batch, one lookup, per-segment shares, every member of the candidate groups measured); the language ID is NOT run (see <see cref="PreCheck.SpeechNeeded"/>).</summary>
     Task<PreCheckAnalysis> AnalyzeSegmentsAsync(IReadOnlyList<SampleSegment> segments, PreCheckSettings s, int threads, Action<string> progress, CancellationToken ct);
+    /// <summary>2026-12-13: the same with the upload to leave out of the lookup given PER CALL (null: none). A check that runs together with others must not set it on the shared analyzer. An analyzer without the notion ignores it.</summary>
+    Task<PreCheckAnalysis> AnalyzeSegmentsAsync(IReadOnlyList<SampleSegment> segments, PreCheckSettings s, int threads, Action<string> progress, string? excludeId, CancellationToken ct) => AnalyzeSegmentsAsync(segments, s, threads, progress, ct);
     /// <summary>The language ID of one clip (the first segment's audio).</summary>
     Task<SpeechResult> SpeechAsync(string samplePath, PreCheckSettings s, int threads, CancellationToken ct);
 }

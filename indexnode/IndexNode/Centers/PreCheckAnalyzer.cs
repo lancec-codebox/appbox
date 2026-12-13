@@ -84,6 +84,9 @@ public sealed class PreCheckAnalyzer(Tools tools, NodeConfig cfg, HttpClient htt
     /// <summary>Shared LRU of member blocks across requests (the service); null = a cache per call (the node).</summary>
     public BlockCache? Blocks { get; init; }
 
+    /// <summary>2026-12-13: bounds the CPU-heavy parts of checks that run at the same time (frame decode, SSCD embedding); the lookup, which only waits on the streamed codes scan, is not held by it. Null: no bound.</summary>
+    public SemaphoreSlim? CpuGate { get; set; }
+
     /// <summary>The node's own frames step on the clip (<see cref="PreCheckFrames"/>), then SSCD: (f16 rows, frame times). Fills secs["frames"] and secs["sscd"].</summary>
     public async Task<(byte[] F16, List<double> Times)> VectorsAsync(string samplePath, string work, int threads, Action<string> progress, Dictionary<string, double> secs, CancellationToken ct, int maxFrames = 0)
     {
@@ -96,6 +99,12 @@ public sealed class PreCheckAnalyzer(Tools tools, NodeConfig cfg, HttpClient htt
     }
 
     async Task<byte[]> EmbedAsync(string fdir, int count, BarCrop box, int threads, Action<string> progress, CancellationToken ct)
+    {
+        var gate = CpuGate; if (gate != null) await gate.WaitAsync(ct);
+        try { return await EmbedCoreAsync(fdir, count, box, threads, progress, ct); } finally { gate?.Release(); }
+    }
+
+    async Task<byte[]> EmbedCoreAsync(string fdir, int count, BarCrop box, int threads, Action<string> progress, CancellationToken ct)
     {
         progress("sscd");
         if (EmbedOverride != null) return await EmbedOverride(fdir, count, box, threads, p => progress("sscd " + p), ct);
@@ -273,7 +282,10 @@ public sealed class PreCheckAnalyzer(Tools tools, NodeConfig cfg, HttpClient htt
     Task<SpeechResult> IPreCheckAnalyzer.SpeechAsync(string samplePath, PreCheckSettings s, int threads, CancellationToken ct) => SpeechAsync(samplePath, threads, s.LanguageSeconds, s.LanguageMinSeconds, ct);
 
     /// <summary>0.13.15: the segments' frames (each decoded and subsampled to its share of precheck.frames), ONE SSCD batch over all of them, one lookup, per-segment shares and member checks. No language ID (the stage asks for it only when it can change the decision).</summary>
-    public async Task<PreCheckAnalysis> AnalyzeSegmentsAsync(IReadOnlyList<SampleSegment> segments, PreCheckSettings s, int threads, Action<string> progress, CancellationToken ct)
+    public Task<PreCheckAnalysis> AnalyzeSegmentsAsync(IReadOnlyList<SampleSegment> segments, PreCheckSettings s, int threads, Action<string> progress, CancellationToken ct) => AnalyzeSegmentsAsync(segments, s, threads, progress, null, ct);
+
+    /// <summary>2026-12-13: with the excluded upload per call (null: the analyzer's <see cref="ExcludeId"/>, the CLI's). Writes no shared state for the exclusion, so checks may run at the same time.</summary>
+    public async Task<PreCheckAnalysis> AnalyzeSegmentsAsync(IReadOnlyList<SampleSegment> segments, PreCheckSettings s, int threads, Action<string> progress, string? excludeId, CancellationToken ct)
     {
         if (await cache.GetAsync(store, paths, ct) == null) return PreCheckAnalysis.Skipped("no search index");
         var secs = new Dictionary<string, double>();
@@ -286,15 +298,17 @@ public sealed class PreCheckAnalyzer(Tools tools, NodeConfig cfg, HttpClient htt
             for (int k = 0; k < segments.Count; k++)
             {
                 var ss = new Dictionary<string, double>();
-                var f = await PreCheckFrames.ExtractSampleAsync(tools, cfg, segments[k].Path, Path.Combine(work, "s" + k), 0, 0, per <= 0 ? 0 : per, threads, progress, ss, ct);
+                if (CpuGate != null) await CpuGate.WaitAsync(ct);
+                PreCheckFrames.Extracted f;
+                try { f = await PreCheckFrames.ExtractSampleAsync(tools, cfg, segments[k].Path, Path.Combine(work, "s" + k), 0, 0, per <= 0 ? 0 : per, threads, progress, ss, ct); } finally { CpuGate?.Release(); }
                 frameSecs += ss.GetValueOrDefault("frames");
                 if (box == null && f.Count > 0) box = f.Box;
                 for (int i = 0; i < f.Count; i++) File.Move(Path.Combine(f.Dir, $"{i:D6}.jpg"), Path.Combine(all, $"{n + i:D6}.jpg"), true);
                 info.Add(new SegInfo(segments[k].Position, segments[k].Start, segments[k].End, f.Count)); n += f.Count;
             }
             secs["frames"] = frameSecs;
-            var a = await AnalyzeFramesAsync(all, n, box, null, s, threads, progress, secs, ExcludeId, ct, info);
-            Excluded = a.Excluded;
+            var a = await AnalyzeFramesAsync(all, n, box, null, s, threads, progress, secs, excludeId ?? ExcludeId, ct, info);
+            if (excludeId == null) Excluded = a.Excluded;
             return a;
         }
         finally { try { Directory.Delete(work, true); } catch { } }

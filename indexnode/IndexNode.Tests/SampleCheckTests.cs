@@ -320,6 +320,45 @@ public class SampleCheckTests
         finally { Environment.SetEnvironmentVariable("INDEXNODE_CONFIG_DIR", old); try { Directory.Delete(root, true); } catch { } }
     }
 
+    /// <summary>Records the exclusion each call was given, and holds every call until both are in flight (so a shared field would be overwritten by the second).</summary>
+    sealed class ExcludeAnalyzer : IPreCheckAnalyzer
+    {
+        public readonly System.Collections.Concurrent.ConcurrentDictionary<string, string?> Seen = new(); readonly TaskCompletionSource both = new(TaskCreationOptions.RunContinuationsAsynchronously); int n;
+        public Task<string?> UnavailableAsync(PreCheckSettings s, CancellationToken ct) => Task.FromResult<string?>(null);
+        public Task<PreCheckAnalysis> AnalyzeAsync(string samplePath, PreCheckSettings s, int threads, Action<string> progress, CancellationToken ct) => throw new NotSupportedException();
+        public Task<PreCheckAnalysis> AnalyzeSegmentsAsync(IReadOnlyList<SampleSegment> segments, PreCheckSettings s, int threads, Action<string> progress, CancellationToken ct) => throw new NotSupportedException("the per-call overload is the one the stage uses");
+        public async Task<PreCheckAnalysis> AnalyzeSegmentsAsync(IReadOnlyList<SampleSegment> segments, PreCheckSettings s, int threads, Action<string> progress, string? excludeId, CancellationToken ct)
+        {
+            if (Interlocked.Increment(ref n) == 2) both.SetResult();
+            await both.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+            Seen[Path.GetFileName(Path.GetDirectoryName(segments[0].Path)!)] = excludeId; return New();
+        }
+        public Task<SpeechResult> SpeechAsync(string samplePath, PreCheckSettings s, int threads, CancellationToken ct) => Task.FromResult(new SpeechResult(null, false, 0, 0, 0, null));
+    }
+
+    [Fact]
+    public async Task Checks_running_together_each_leave_out_their_own_upload_and_a_call_without_one_leaves_out_none()
+    {
+        var s = new FakeStore(); await PutSample(s, "exA"); await PutSample(s, "exB");
+        var an = new ExcludeAnalyzer(); var pre = new PreCheckStage(new Tools(new HttpClient()), an, S, "t");
+        JobContext Ctx(string id, string? ex) => new() { Job = new JobDescriptor { JobId = id, Stage = "check" }, Stage = "check", Store = s, Paths = P, NodeId = "n", Token = default, ThreadShare = () => 2, Report = (_, _) => { }, ExcludeId = ex };
+        // the work folder is named ck-<id>-<random>: the analyzer sees which upload it was asked about through the folder name
+        var a = pre.AnalyzeSampleAsync(Ctx("exA", "exA"), null, default, strict: true); var b = pre.AnalyzeSampleAsync(Ctx("exB", null), null, default, strict: true);
+        await Task.WhenAll(a, b);
+        Assert.Equal(2, an.Seen.Count);
+        var byId = an.Seen.ToDictionary(kv => kv.Key.Split('-')[1], kv => kv.Value);
+        Assert.Equal("exA", byId["exA"]); Assert.Null(byId["exB"]);   // concurrent calls did not see each other's exclusion
+    }
+
+    [Fact]
+    public async Task The_analyzers_exclusion_per_call_wins_over_nothing_and_leaves_its_own_field_alone()
+    {
+        var an = new PreCheckAnalyzer(new Tools(new HttpClient(), new NodeConfig()), new NodeConfig(), new HttpClient(), new FakeStore(), P, new SearchIndexCache(Path.Combine(Path.GetTempPath(), "ex-" + Guid.NewGuid().ToString("N")[..6]), TimeSpan.FromMinutes(1)));
+        an.ExcludeId = "cli"; Assert.Equal("cli", an.ExcludeId);   // the CLI's own setting stays what it was: a per-call id never writes it
+        var ctx2 = Task.Run(() => { an.ExcludeId = "other-flow"; return an.ExcludeId; });
+        Assert.Equal("other-flow", await ctx2); Assert.Equal("cli", an.ExcludeId);   // and the field is per async flow
+    }
+
     [Fact]
     public async Task The_check_on_local_files_and_on_the_stored_sample_writes_nothing_to_the_store()
     {
