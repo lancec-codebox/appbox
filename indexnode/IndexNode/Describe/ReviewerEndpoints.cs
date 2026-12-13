@@ -100,10 +100,11 @@ public static class ReviewerEndpoints
         {
             var (client, missing) = Build(e, http, effort, key, env, copilotHttp);
             if (client == null) { tried.Add($"{e.Name}: {missing}"); last = new AiHttpException($"{e.Name}: {missing}", 0); continue; }
-            try { return (await client.JsonAsync(e.Model, JsonValue.Create(prompt), tool, ct), client, e, tried, null); }
+            try { return (await client.JsonAsync(e.Model, JsonValue.Create(prompt), tool, ct, filterFailsOver: true), client, e, tried, null); }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch (AiHttpException x) when (FallsThrough(x.Status)) { tried.Add($"{e.Name}: HTTP {x.Status}"); last = x; }
-            catch (CopilotDeniedException x) { tried.Add($"{e.Name}: copilot denied ({x.Status})"); last = x; }
+            catch (AiIncompleteException x) when (x.Reason == "content_filter") { tried.Add($"{e.Name}: content_filter after {x.Partial.Length} characters"); last = x; }   // 0.13.202: next endpoint
+              catch (CopilotDeniedException x) { tried.Add($"{e.Name}: copilot denied ({x.Status})"); last = x; }
             catch (Azure.Identity.AuthenticationFailedException x) { tried.Add($"{e.Name}: no Entra token"); last = x; }
             catch (HttpRequestException x) { tried.Add($"{e.Name}: network"); last = x; }
             catch (TaskCanceledException x) when (!ct.IsCancellationRequested) { tried.Add($"{e.Name}: timeout"); last = x; }

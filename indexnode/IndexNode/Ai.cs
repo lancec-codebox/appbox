@@ -269,7 +269,10 @@ public sealed class AiClient(HttpClient http, AiConfig cfg) : IChat
     }
 
     /// <summary>A JSON-object answer as a forced tool call, retried with the parse error passed back; a model or endpoint that refuses tools falls back to text replies (also retried).</summary>
-    public async Task<JsonObject> JsonAsync(string model, JsonNode content, string tool, CancellationToken ct)
+    public Task<JsonObject> JsonAsync(string model, JsonNode content, string tool, CancellationToken ct) => JsonAsync(model, content, tool, ct, false);
+
+      /// <summary>filterFailsOver (0.13.202): a content-filter cut is thrown at once (the reviewer list moves on to the next endpoint) instead of asked again here.</summary>
+      public async Task<JsonObject> JsonAsync(string model, JsonNode content, string tool, CancellationToken ct, bool filterFailsOver)
     {
         if (!noTools.ContainsKey(model))
         {
@@ -278,6 +281,7 @@ public sealed class AiClient(HttpClient http, AiConfig cfg) : IChat
             {
                 try { last = await ToolCallAsync(model, k == 0 ? content : AiJson.WithError(content, last!, err!.Message), tool, ct, cap); }
                 catch (ToolsUnsupportedException e) { noTools[model] = true; Log.Info($"ai {model}: tool calls refused ({e.Message}); using text replies"); break; }
+                catch (AiIncompleteException e) when (filterFailsOver && e.Reason == "content_filter") { throw; }   // 0.13.202: a reviewer list takes a filter cut to the next endpoint, not another try here
                 catch (AiIncompleteException e)
                 {   // 0.13.201: a reply the endpoint cut off is named (not "Expected end of string"); a token cut asks again with twice the budget, a content-filter cut asks again as before
                     err = new FormatException(e.Message); last = e.Partial; if (e.Reason == "max_output_tokens") cap = Math.Min(cap * 2, MaxOutputCeiling);

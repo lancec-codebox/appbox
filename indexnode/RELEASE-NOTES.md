@@ -1,3 +1,7 @@
+## 0.13.202
+
+- Describe fix-up, a reply cut off by the endpoint's content filter now goes straight to the next endpoint of the list (wupeter3 to Copilot) instead of being asked again on the same one (the live run's 3 tries all hit the filter on 23baXmnzIYM). Other cut-offs keep their retries, a token cut still doubles its budget. The endpoint that answered, and each one skipped with its reason (`content_filter after N characters`), is in the fix-up row's `endpoint` and `tried`.
+
 ## 0.13.201
 
 - Describe progress, failed store ops (2026-12-13): the first read of a node's own progress record (absent on a first run) is an expected absence, listed as `get?404`, no longer a failed op. The record's due check and its mark are one step, so lanes reaching the flush together make one write, and a forced flush never overlaps a due one.

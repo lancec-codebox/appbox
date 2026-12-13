@@ -83,6 +83,73 @@ public class FoundryReviewerTests
         finally { FoundryAuth.Source = null; FoundryAuth.Reset(); ReviewerEndpoints.ReadKeyFile = null; }
     }
 
+    static string Cut(string reason) => new JsonObject { ["status"] = "incomplete", ["incomplete_details"] = new JsonObject { ["reason"] = reason }, ["output"] = new JsonArray(new JsonObject { ["type"] = "function_call", ["name"] = "record_fixes", ["arguments"] = "{\"fixes\":[{\"n\":1" }) }.ToJsonString();
+
+    [Fact]
+    public async Task A_content_filter_cut_on_the_first_endpoint_goes_straight_to_the_second_which_answers()   // 0.13.202
+    {
+        FoundryAuth.Reset(); ReviewerEndpoints.ReadKeyFile = _ => "k";
+        try
+        {
+            var wup = new Fake((_, _) => (200, Cut("content_filter")));
+            var cop = new Fake((_, _) => (200, FixesAnswer(OneFix)));
+            var run = new WindowedRun(new HttpClient(wup), Cfg()) { Env = _ => "k", CopilotHttp = new HttpClient(cop) };
+            var (fixes, skipped, _) = await run.FixupCallAsync("prompt", CancellationToken.None);
+            Assert.Null(skipped); Assert.Single(fixes!);
+            Assert.Single(wup.Seen);   // not asked again on the same endpoint
+            Assert.Single(cop.Seen);
+        }
+        finally { FoundryAuth.Reset(); ReviewerEndpoints.ReadKeyFile = null; }
+    }
+
+    [Fact]
+    public async Task A_content_filter_cut_on_every_endpoint_is_a_named_error_and_the_run_stays_unfixed()
+    {
+        FoundryAuth.Reset(); ReviewerEndpoints.ReadKeyFile = _ => "k";
+        try
+        {
+            var wup = new Fake((_, _) => (200, Cut("content_filter")));
+            var cop = new Fake((_, _) => (200, Cut("content_filter")));
+            var run = new WindowedRun(new HttpClient(wup), Cfg()) { Env = _ => "k", CopilotHttp = new HttpClient(cop) };
+            var (fixes, skipped, _) = await run.FixupCallAsync("prompt", CancellationToken.None);
+            Assert.Null(fixes); Assert.Contains("content_filter", skipped); Assert.Contains("wupeter3", skipped); Assert.Contains("copilot", skipped);
+            Assert.Single(wup.Seen); Assert.Single(cop.Seen);
+        }
+        finally { FoundryAuth.Reset(); ReviewerEndpoints.ReadKeyFile = null; }
+    }
+
+    [Fact]
+    public async Task A_token_cut_on_the_first_endpoint_is_still_asked_again_there_with_twice_the_budget()
+    {
+        FoundryAuth.Reset(); ReviewerEndpoints.ReadKeyFile = _ => "k";
+        try
+        {
+            int n = 0; var caps = new List<int>();
+            var wup = new Fake((_, b) => { caps.Add((int)JsonNode.Parse(b)!["max_output_tokens"]!); return n++ == 0 ? (200, Cut("max_output_tokens")) : (200, FixesAnswer(OneFix)); });
+            var run = new WindowedRun(new HttpClient(wup), Cfg()) { Env = _ => "k", CopilotHttp = new HttpClient(new Fake((_, _) => throw new InvalidOperationException("no copilot"))) };
+            var (fixes, skipped, _) = await run.FixupCallAsync("prompt", CancellationToken.None);
+            Assert.Null(skipped); Assert.Single(fixes!); Assert.Equal([32768, 65536], caps);
+        }
+        finally { FoundryAuth.Reset(); ReviewerEndpoints.ReadKeyFile = null; }
+    }
+
+    [Fact]
+    public async Task The_fixup_row_names_the_endpoint_that_answered_and_the_one_skipped_for_its_filter_cut()
+    {
+        FoundryAuth.Reset(); ReviewerEndpoints.ReadKeyFile = _ => "k";
+        var dir = Path.Combine(Path.GetTempPath(), "fx-row-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(dir);
+        try
+        {
+            var run = new WindowedRun(new HttpClient(new Fake((_, _) => (200, Cut("content_filter")))), Cfg()) { Env = _ => "k", CopilotHttp = new HttpClient(new Fake((_, _) => (200, FixesAnswer(OneFix)))) };
+            typeof(WindowedRun).GetField("callsFile", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.SetValue(run, Path.Combine(dir, "calls.jsonl"));
+            await run.FixupCallAsync("prompt", CancellationToken.None);
+            var row = JsonNode.Parse(File.ReadAllLines(Path.Combine(dir, "calls.jsonl")).Single(l => l.Contains("\"fixup\"")))!;
+            Assert.Equal("copilot", (string?)row["endpoint"]); Assert.Equal("completed", (string?)row["status"]);
+            Assert.Contains("content_filter", (string?)row["tried"]![0]); Assert.StartsWith("wupeter3", (string?)row["tried"]![0]);
+        }
+        finally { FoundryAuth.Reset(); ReviewerEndpoints.ReadKeyFile = null; Directory.Delete(dir, true); }
+    }
+
     [Fact]
     public async Task Wupeter3_key_comes_from_env_then_file_as_api_key_else_entra()
     {
