@@ -77,6 +77,7 @@ public static class StatusSnapshot
             ["nodes"] = nodeRows, ["queue"] = queue, ["leased"] = leased,
             ["finished"] = new JsonArray(finished.Take(50).Select(f => (JsonNode)f.Row).ToArray()), ["failures"] = new JsonArray(failures.Take(50).Select(f => (JsonNode)f.Row).ToArray()),
             ["throughput"] = throughput,
+            ["describe"] = DescribeProgress.ToJson(await DescribeProgress.BuildAsync(store, paths, nodes, jobQueue, now, ct), now),
         };
     }
 

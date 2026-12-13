@@ -403,6 +403,7 @@ public static class Commands
             var dstage = new DescribeStage(http, drc, drules, Path.Combine(a.Get("work") ?? Path.GetTempPath(), "indexnode-describe"));
             try { var (dp, _) = await Models.EnsureBuffaloSAsync(http, default); dstage.Detector = new Scrfd(dp, 2); }   // 0.13.174: the cover crop's face detector (none: the stored box)
             catch (Exception e) when (e is not OperationCanceledException) { Log.Info("describe stage: no face detector for covers (" + e.Message + "): the candidates' stored boxes are used"); }
+            dstage.Progress = new DescribeProgress(nodeId, typeof(Program).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "0.1.0", workers);   // 0.13.200: this node's describe progress record (see DescribeProgress)
             handlers["describe"] = dstage; DescribeStage.Current = dstage;
             StepVersions.SetCode("describe", StepVersions.DescribeWindowed);
             Log.Info($"describe stage: windowed flow; {drc.Describe()}; rules {drules.Hash} ({(drc.RulesFile != null ? "local file" : "store")})");
@@ -1303,6 +1304,8 @@ public static class Commands
         }
         var (cDay, cDone, cRejected) = ClassifyCommand.Today(queue, now);
         Console.WriteLine($"  classify  unclassified={subjects.Count(x => x.Entry.Stage == "download" && x.Entry.State == Tags.Unclassified)}  classified today={cDone}  rejected today={cRejected}  (UTC {cDay}; review: indexnode classify list --rejected)");
+        Console.WriteLine();   // 0.13.200: the Describe block (the nodes' progress records, else the queue's describe entries)
+        foreach (var dl in DescribeProgress.Lines(await DescribeProgress.BuildAsync(store, paths, nodes, queue, now, default), now)) Console.WriteLine(dl);
         var claimed = queue.Read(st => st.Subjects.Values.Where(s => s.ClaimBy != null).ToList());
         if (claimed.Count > 0)
         {

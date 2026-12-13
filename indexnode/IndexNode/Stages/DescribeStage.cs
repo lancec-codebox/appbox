@@ -34,7 +34,25 @@ public sealed class DescribeStage(HttpClient http, DescribeRunConfig cfg, Descri
     /// <summary>Test hook: replaces the windowed model run (id, src, run, from) so the stage's handling of a failed run can be tested without a model.</summary>
     internal Func<string, string, string, string, CancellationToken, Task<JsonObject>>? ModelRun { get; set; }
 
+    /// <summary>0.13.200: this node's progress record (null: none is kept, as in tests); set where the stage is made.</summary>
+    public DescribeProgress? Progress { get; set; }
+
     public async Task RunAsync(JobContext ctx)
+    {
+        string? outcome = DescribeProgress.Failed;
+        try { outcome = await RunCoreAsync(ctx); }
+        catch (OperationCanceledException) { outcome = null; throw; }   // a stop is no failure
+        finally
+        {   // one event per job: written, held, skipped (gated / not the canonical), or failed (an exception, or the writer / model gave no answer); the record is written at most once a minute and never fails the job
+            if (Progress is { } pg && outcome != null)
+            {
+                pg.Record(outcome, DateTimeOffset.UtcNow);
+                await pg.FlushAsync(ctx.Store, ctx.Paths, ctx.Queue?.Read(st => st.Subjects.Values.Count(x => x.Entries.TryGetValue("describe", out var e) && !e.Final)), false, CancellationToken.None);
+            }
+        }
+    }
+
+    async Task<string> RunCoreAsync(JobContext ctx)
     {
         var id = ctx.BlobName; var ct = ctx.Token; var dir = WorkDir(id); var src = Path.Combine(dir, "src"); var run = Path.Combine(dir, "run");
         if (held.TryRemove(id, out _)) Interlocked.Decrement(ref backlog);
@@ -42,13 +60,13 @@ public sealed class DescribeStage(HttpClient http, DescribeRunConfig cfg, Descri
         string from = "gate";
         // 0.13.174 (owner): the entry belongs to the drama group; when none of the group is described yet, the canonical is the one to describe
         var groups = await EntryDrama.LoadAsync(ctx.Store, ctx.Paths, ct);
-        if (!EntryDrama.ShouldDescribe(groups, id, out var notMe)) { Log.Info($"describe {id}: not described: {notMe}"); ctx.StepVersion = StepVersions.DescribeWindowed; DescribeWork.Slim(dir); return; }
+        if (!EntryDrama.ShouldDescribe(groups, id, out var notMe)) { Log.Info($"describe {id}: not described: {notMe}"); ctx.StepVersion = StepVersions.DescribeWindowed; DescribeWork.Slim(dir); return DescribeProgress.Skipped; }
         // 0.13.190 (owner, write mode): the version check BEFORE any model call (and before the gather): one read of the group's drama row; skip when it already has this entryVersion and entrySource (the imported entries are not redone)
         var table = MediaTables.For(ctx.Store) ?? throw new InvalidOperationException("describe: no media table attached");
         var pickKey = EntryDrama.For(groups, id).DramaKey;
         await StoreMeter.Current.PaceAsync("describe version check", ct);
         if (DescribeImport.Current(await table.GetAsync(Entry.DramaPartition, pickKey, Entry.VersionFields, ct), Entry.EntryVersion, Entry.ExpectedDramaSource()))
-        { Log.Info($"describe {id}: skip: drama {pickKey} already has entryVersion {Entry.EntryVersion} from this source (no model call)"); ctx.StepVersion = StepVersions.DescribeWindowed; DescribeWork.Slim(dir); return; }
+        { Log.Info($"describe {id}: skip: drama {pickKey} already has entryVersion {Entry.EntryVersion} from this source (no model call)"); ctx.StepVersion = StepVersions.DescribeWindowed; DescribeWork.Slim(dir); return DescribeProgress.Skipped; }
         var prev = Directory.Exists(src) && File.Exists(Path.Combine(run, "claims.windowed.json")) && File.Exists(Path.Combine(run, "result.json")) ? JsonNode.Parse(File.ReadAllText(Path.Combine(run, "result.json"))) as JsonObject : null;
         if ((string?)prev?["state"] == "held") from = (string?)prev["repair"] == "held" ? "critic" : "fixup";   // an earlier held run: the fix-up again from the writer's files, or (0.13.171) only the repair
         else
@@ -65,7 +83,7 @@ public sealed class DescribeStage(HttpClient http, DescribeRunConfig cfg, Descri
         {   // 0.13.190 (owner): the model calls failed (Copilot denied, 5xx after the retries): nothing is written, the drama stays due (not a failed attempt) and is tried again later
             var at = DateTime.UtcNow.AddMinutes(15);
             Log.Info($"describe {id}: model calls failed ({e.GetType().Name}: {e.Message}); nothing written; due again {at:yyyy-MM-ddTHH:mm:ssZ}");
-            ctx.NextDue = at.ToString("yyyy-MM-ddTHH:mm:ssZ"); return;
+            ctx.NextDue = at.ToString("yyyy-MM-ddTHH:mm:ssZ"); return DescribeProgress.Failed;
         }
         var state = Windowed.PyStr(res["state"]);
         if (state == "held")
@@ -73,15 +91,15 @@ public sealed class DescribeStage(HttpClient http, DescribeRunConfig cfg, Descri
             int secs = (int?)res["holdSeconds"] ?? (int)WindowedRun.DefaultHold.TotalSeconds; var at = DateTime.UtcNow.AddSeconds(secs);
             if (held.TryAdd(id, at)) Interlocked.Increment(ref backlog);
             Log.Info($"describe {id}: usage limit on the {((string?)res["repair"] == "held" ? "repair" : "fix-up")}: held until {at:yyyy-MM-ddTHH:mm:ssZ} ({Backlog} upload(s) waiting for a fix-up; the writer's result is kept)");
-            ctx.NextDue = at.ToString("yyyy-MM-ddTHH:mm:ssZ"); return;
+            ctx.NextDue = at.ToString("yyyy-MM-ddTHH:mm:ssZ"); return DescribeProgress.Held;
         }
         if (state == "failed")
         {   // 0.13.190 (owner): the writer gave no answer (5xx / usage limit after the retries, ...): nothing is written and the drama stays due
             var at = DateTime.UtcNow.AddMinutes(15);
             Log.Info($"describe {id}: the run failed ({res["why"]}); nothing written; due again {at:yyyy-MM-ddTHH:mm:ssZ}");
-            ctx.NextDue = at.ToString("yyyy-MM-ddTHH:mm:ssZ"); return;
+            ctx.NextDue = at.ToString("yyyy-MM-ddTHH:mm:ssZ"); return DescribeProgress.Failed;
         }
-        if (state == "gated") { Log.Info($"describe {id}: gated: {res["why"]}"); ctx.StepVersion = StepVersions.DescribeWindowed; DescribeWork.Slim(dir); return; }
+        if (state == "gated") { Log.Info($"describe {id}: gated: {res["why"]}"); ctx.StepVersion = StepVersions.DescribeWindowed; DescribeWork.Slim(dir); return DescribeProgress.Skipped; }
         if (state != "written") throw new InvalidOperationException($"describe {id}: the run ended {state}: {res["why"]}");
         bool fixedUp = (bool?)res["fixedUp"] == true;
         if (!fixedUp) Interlocked.Increment(ref notFixedUp);
@@ -102,6 +120,7 @@ public sealed class DescribeStage(HttpClient http, DescribeRunConfig cfg, Descri
         ctx.StepVersion = StepVersions.DescribeWindowed;
         var freedNow = DescribeWork.Slim(dir);   // the entry is written: only the summary files stay (calls, result, problems, repairs, gate, manifest)
         Log.Info($"describe {id}: entry written ({ops}; drama row {plan.DramaKey}; {plan.Portraits.Count} portrait(s) referenced in place); fix-up {res["fixup"]}; problems {pf} found, {prp} repaired, {pst} standing, {pop} open{(pr?["repairSeconds"] is { } rs ? $" (repair {rs} s, {pr["repairIn"]} in / {pr["repairOut"]} out tokens)" : "")}; rules {rules.Hash}; work folder trimmed to its summary files, {freedNow >> 10} KB freed");
+        return DescribeProgress.Written;
     }
 
     static DateTime lastTrim;

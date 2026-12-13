@@ -220,11 +220,16 @@ object IndexNodeUi {
         card.addView(Ui.header(a, "Index"), Ui.lp(-1, -2, 0f, 0, 12, 0, 0, a))
         val indexStats = Ui.muted(a, "", 13f).apply { tag = "node-index-stats" }
         card.addView(indexStats)
+        card.addView(Ui.header(a, "Describe"), Ui.lp(-1, -2, 0f, 0, 12, 0, 0, a))
+        val describeStats = Ui.muted(a, "", 13f).apply { tag = "node-describe-stats" }
+        card.addView(describeStats)
         var statsAt = 0L
         fun loadStats() {   // 0.13.177: index/stats.json, one blob read, at most every 10 minutes
             val now = System.currentTimeMillis(); if (now - statsAt < 600_000L) return; statsAt = now
-            val sas = s.vault.load() ?: run { indexStats.text = "Save a SAS to see the index"; return }
-            Thread {
+            val sas = s.vault.load() ?: run { indexStats.text = "Save a SAS to see the index"; describeStats.text = "Save a SAS to see the describe progress"; return }
+            Thread {   // 0.13.200: the describe nodes' progress records: one small folder listing and one read each, never the drama store
+                val dt = try { val c = BlobClient(sas); DescribeStatusText.text(c.listNames(DescribeStatusText.DIR).filter { it.endsWith(".json") }.mapNotNull { nm -> c.get(nm).let { r -> if (r.status == 200) r.text else null } }, System.currentTimeMillis() / 1000) } catch (e: Exception) { "Could not read the describe progress: " + (e.message ?: e.javaClass.simpleName) }
+                a.runOnUiThread { describeStats.text = dt }
                 val t = try { val r = BlobClient(sas).get(IndexStatsText.PATH); if (r.status == 200) IndexStatsText.text(r.text) else "No index stats yet (the next index publish writes them)" } catch (e: Exception) { "Could not read the index stats: " + (e.message ?: e.javaClass.simpleName) }
                 a.runOnUiThread { indexStats.text = t }
             }.start()

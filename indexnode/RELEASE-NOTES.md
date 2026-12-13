@@ -1,3 +1,5 @@
+## 0.13.200
+- **Describe progress in the status** (owner 2026-12-12: "in our status in the mobile app, the metrics on describe finishing"). The describe stage writes its node's progress record, `index/describe/progress/<node>.json`: one writer per file, at most once a minute (one read of its own record at the first write), counts per 10-minute bucket of what it wrote / failed / held / skipped, the totals, and the candidates left from its queue memory. Nothing lists or reads the drama store. `indexnode status` prints a Describe block (written total, last hour, last 24 h, candidates left, failed and held 24 h, the running nodes with version and lanes, ETA at the last-hour rate) and `status --json` / the snapshot carry it as `describe`; the phone's status page shows the same block from those records. Before a node on this version has written a record the block is derived from the queue's describe entries (finished = written + skipped, held now) and says so; with neither: "no data yet".
 ## 0.13.199
 - Describe leads: CharacterOf matches by containment only for a full name (CJK 3+ characters, Latin 3+ words); shorter names must be equal.
 ## 0.13.198
