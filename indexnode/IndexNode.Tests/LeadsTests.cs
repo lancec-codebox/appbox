@@ -86,8 +86,16 @@ public class LeadsTests
         Assert.Equal("Gu Chen", Leads.CharacterOf("guchen", chars));
         Assert.Equal("Lin Feng", Leads.CharacterOf("Lin-Feng", chars));
         Assert.Equal("顾辰", Leads.CharacterOf("顧辰", chars));            // traditional form of a simplified character name
-        Assert.Equal("顾辰", Leads.CharacterOf("顾辰哥", chars));           // the character name stands inside
+        Assert.Null(Leads.CharacterOf("顾辰哥", chars));                    // 0.13.199: a two-character name is equality only
         Assert.Null(Leads.CharacterOf("Gu Chenxi", chars));              // a different person: not whole words
+        Assert.Null(Leads.CharacterOf("Liang Wen Jing", ["Wen Jing"]));  // shared given name: kept as an actor
+        Assert.Null(Leads.CharacterOf("梁文静", ["文静"]));
+        Assert.Equal("Gu Chen Yi", Leads.CharacterOf("Gu Chen Yi", ["Gu Chen Yi"]));
+        Assert.Equal("顾晨逸", Leads.CharacterOf("顾晨逸", ["顾晨逸"]));
+        Assert.Equal("顾晨逸", Leads.CharacterOf("顧晨逸", ["顾晨逸"]));     // t2s equality
+        Assert.Equal("Gu Chen Yi", Leads.CharacterOf("Gu Chen Yi Hao", ["Gu Chen Yi"]));   // a full 3-word name stands inside
+        Assert.Equal("顾晨逸", Leads.CharacterOf("顾晨逸哥", ["顾晨逸"]));    // a full 3-character name stands inside
+        Assert.Null(Leads.CharacterOf("Gu Chen Yin", ["Gu Chen Yi"]));
         Assert.Null(Leads.CharacterOf("Liu Yuhang", chars));
         Assert.Null(Leads.CharacterOf("刘宇航", chars));
         Assert.StartsWith("the title", Leads.CharacterOf("Xu Mingyue", [], "Xu Mingyue Returns"));

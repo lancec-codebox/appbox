@@ -74,8 +74,8 @@ public static class Leads
 
     /// <summary>
     /// 2026-12-12 (owner: never take a name from the roster or the drama and make it an actor name): the character name an actor name is, or null. An actor is a character when it equals a
-    /// character name (folded, t2s, case, spaces/hyphens/apostrophes ignored), when a Chinese character name (2+ characters) stands inside it, when a Latin character name (4+ letters) stands in it
-    /// as whole words ("Gu Chen" is in "Gu Chen Yi" but not in "Gu Chenxi"), or when the actor stands in the drama's title (a name the title gives is the drama's, not an actor's).
+    /// character name (folded, t2s, case, spaces/hyphens/apostrophes ignored), when a FULL Chinese character name (3+ characters) stands inside it, when a full Latin character name (3+ words) stands in it
+    /// as whole words (0.13.199: a one- or two-part name only by equality, as actors and characters share given names) ("Gu Chen" is in "Gu Chen Yi" but not in "Gu Chenxi"), or when the actor stands in the drama's title (a name the title gives is the drama's, not an actor's).
     /// </summary>
     public static string? CharacterOf(string actor, IEnumerable<string> characters, string? title = null)
     {
@@ -85,10 +85,11 @@ public static class Leads
         {
             var c = Compact(ch); if (c.Length == 0) continue;
             if (a == c) return ch;
-            if (HasCjk(c)) { if (c.Length >= 2 && a.Contains(c, StringComparison.Ordinal)) return ch; }
-            else if (c.Length >= 4)
+            if (HasCjk(c)) { if (c.Length >= 3 && a.Contains(c, StringComparison.Ordinal)) return ch; }   // 0.13.199: only a full name (3+ characters) is contained; 文静 in 梁文静 is a shared given name
+            else
             {
-                at ??= Tokens(actor); var ct = Tokens(ch);
+                var ct = Tokens(ch); if (ct.Count < 3) continue;   // 0.13.199: only a full name (3+ words) is contained; "Wen Jing" in "Liang Wen Jing" is a shared given name
+                at ??= Tokens(actor);
                 for (int i = 0; i + ct.Count <= at.Count; i++) if (at.Skip(i).Take(ct.Count).SequenceEqual(ct)) return ch;
             }
         }
