@@ -1,3 +1,5 @@
+## 0.13.196
+- Lane rotation dropped (it bent claim and download priority): the claim code is back to 0.13.194's. The expected-claim-race exemption stays.
 ## 0.13.195
 - A lost claim race on a lapsed active marker (409 BlobAlreadyExists on the create-only put, 409 LeaseAlreadyPresent on the lease) is counted as an op but no longer as a storage-breaker failure, and lanes start at different places in the candidate list (lane 1 still takes the best candidate).
 ## 0.13.194
