@@ -20,7 +20,8 @@ public static class Leads
     /// <summary>What the pack kept: the text, the ids shown, the counts (stored, after dedupe, shown), characters, and whether the cap cut something.</summary>
     public sealed record Packed(string Text, IReadOnlyList<string> Shown, int Stored, int Unique, int Characters, bool Truncated);
 
-    static string Norm(string s) => System.Text.RegularExpressions.Regex.Replace(Entry.Fold(s).ToLowerInvariant(), @"\s+", " ").Trim();
+    /// <summary>Folded for comparing: width/dash fold, traditional to simplified Chinese (OpenCC t2s, so 張紫琳 equals 张紫琳), lower case, one space.</summary>
+    static string Norm(string s) => System.Text.RegularExpressions.Regex.Replace(OpenCc.T2S.Convert(Entry.Fold(s)).ToLowerInvariant(), @"\s+", " ").Trim();
     static string One(string t) { t = System.Text.RegularExpressions.Regex.Replace(t.Replace('\r', ' ').Replace('\n', ' '), @"\s+", " ").Trim(); return t.Length > PerComment ? t[..PerComment] + "..." : t; }
 
     /// <summary>
