@@ -22,6 +22,7 @@ public static class CodesBench
         var ct = CancellationToken.None;
         StoreMeter.Current.Limits = new StorageLimits { MaxPerMinPerLane = 5000, MaxPerStep = 100000, MaxFailuresPerMin = 1000 };   // a bench reads on purpose: the breaker is for the nodes
         if (a.Has("check-bench")) return await CheckBenchAsync(a, cfg, store, paths, dir);
+        if (a.Has("starve-bench")) return await StarveBenchAsync(a, cfg, store, paths, dir);
         if (a.Get("fetch-samples") is { } outDir) return await FetchSamplesAsync(a, store, paths, outDir, ct);
         var idx = await SearchData.LoadAsync(store, paths, null, ct) ?? throw new InvalidOperationException("no search index");
         var segs = idx.Uploads.Select(u => FrameCodes.ParsePointer(u.Codes)).Where(p => p != null).Select(p => p!.Value.Segment).Distinct().OrderBy(s => s).ToList();
@@ -157,6 +158,59 @@ public static class CodesBench
             }
         }
         if (a.Get("out") is { } o) File.WriteAllText(o, rep.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+        return 0;
+    }
+
+    /// <summary>2026-12-13: `codes-bench --starve-bench --dir <codes> --samples <folder> [--cores 4] [--runs 3] [--lang-threads 2,1]`: the compare time of one scan alone and while background model work runs (SSCD loops, language-ID loops),
+    /// and the process CPU of sherpa's language ID after a call returns (idle vs post-call). Tests whether idle model threads starve the compare.</summary>
+    static async Task<int> StarveBenchAsync(Args a, NodeConfig cfg, IStore real, Paths paths, string codesDir)
+    {
+        int cores = a.Get("cores") is { } cs ? int.Parse(cs) : 4, runs = a.Get("runs") is { } rr ? int.Parse(rr) : 3; var ct = CancellationToken.None;
+        if (cores < Environment.ProcessorCount) Process.GetCurrentProcess().ProcessorAffinity = (IntPtr)((1L << cores) - 1);
+        var samples = Path.GetFullPath(a.Get("samples") ?? throw new ArgumentException("--samples <folder>"));
+        var sdir = Directory.GetDirectories(Path.Combine(samples, "index", "videos")).Select(d => Path.Combine(d, "sample")).First(d => Directory.GetFiles(d, "*.mp4").Length > 0);
+        var mp4 = Directory.GetFiles(sdir, "*.mp4").OrderBy(x => x, StringComparer.Ordinal).First(); var mka = Directory.GetFiles(sdir, "audio.*").FirstOrDefault() ?? mp4;
+        var http = Commands.NewHttp(); var tools = new Tools(http, cfg);
+        var idx = await SearchData.LoadAsync(real, paths, null, ct) ?? throw new InvalidOperationException("no search index");
+        var qs = Sample(idx, codesDir, paths, 60, 20261213);
+        var scan = new StreamedCodesScan(new LocalStore(codesDir), paths) { Threads = cores };
+        int per = Math.Max(1, cores / 2);   // the server's check threads: threads / concurrency
+        var work = Path.Combine(Path.GetTempPath(), "starve-" + Guid.NewGuid().ToString("N")[..6]); Directory.CreateDirectory(work);
+        var f = await PreCheckFrames.ExtractAsync(tools, cfg, mp4, work, cores, 0, _ => { }, new Dictionary<string, double>(), ct);
+        var sscd = await Sscd.EnsureModelAsync(cfg, http, ct); OrtOptions.Shared(sscd, per);
+        var asr = await Models.EnsureAsync(Models.AsrModel, http, ct); var tok = await Models.EnsureAsync(Models.AsrTokens, http, ct);
+        var audio = await Transcribe.ReadAudioAsync(tools, mka, 0, 0, ct);
+        Console.WriteLine($"sample {Path.GetFileName(Path.GetDirectoryName(sdir))}: {f.Count} frames, audio {audio.Length / 16000.0:F0} s; {cores} cores, sscd/speech threads {per}");
+        foreach (var t in new[] { 1, per }.Distinct()) Transcribe.SharedRecognizer(asr, tok, t);   // loaded before anything is timed
+        await Sscd.DescribeInProcessAsync(sscd, f.Dir, Math.Min(f.Count, 32), per, _ => { }, ct, f.Box); await scan.NearestAsync(idx, qs, 10, ct);   // warm
+        var proc = Process.GetCurrentProcess();
+        double Cpu() { proc.Refresh(); return proc.TotalProcessorTime.TotalSeconds; }
+        async Task<double> CoresBusy(Func<Task> act, double seconds) { var c0 = Cpu(); var sw = Stopwatch.StartNew(); await act(); var el = Math.Max(seconds, 0.001); return (Cpu() - c0) / sw.Elapsed.TotalSeconds; }
+        // sherpa after a call: idle, a call, then 5 s of quiet
+        double idle = await CoresBusy(() => Task.Delay(5000), 5);
+        var sw0 = Stopwatch.StartNew(); await Task.Run(() => Transcribe.LanguageId(asr, tok, audio, per, 60, ct)); Console.WriteLine($"one language-ID call ({per} thread(s)): {sw0.Elapsed.TotalSeconds:F1}s");
+        double post = await CoresBusy(() => Task.Delay(5000), 5);
+        Console.WriteLine($"process cores busy over 5 s: idle {idle:F2}, after a language-ID call {post:F2}");
+        var rows = new JsonArray();
+        async Task Condition(string name, params (string Kind, int Threads, int N)[] loads)
+        {
+            using var cts = new CancellationTokenSource(); var tasks = new List<Task>();
+            foreach (var (kind, th, n) in loads) for (int i = 0; i < n; i++)
+                tasks.Add(Task.Run(async () => { try { while (!cts.IsCancellationRequested) { if (kind == "sscd") await Sscd.DescribeInProcessAsync(sscd, f.Dir, f.Count, th, _ => { }, cts.Token, f.Box); else Transcribe.LanguageId(asr, tok, audio, th, 60, cts.Token); } } catch (OperationCanceledException) { } }));
+            await Task.Delay(1500); var c0 = Cpu(); var w = Stopwatch.StartNew(); var cmp = new List<double>(); var scn = new List<double>();
+            for (int r = 0; r < runs; r++) { var (_, info) = await scan.NearestAsync(idx, qs, 10, ct); cmp.Add(info.CompareMs); scn.Add(info.ScanMs); }
+            double busy = (Cpu() - c0) / w.Elapsed.TotalSeconds; cts.Cancel(); await Task.WhenAll(tasks);
+            Console.WriteLine($"{name,-34} compare {string.Join("/", cmp.Select(x => (x / 1000).ToString("F2")))} s (mean {cmp.Average() / 1000:F2}), scan {scn.Average() / 1000:F2} s, process {busy:F2} cores busy");
+            rows.Add(new JsonObject { ["condition"] = name, ["compareSeconds"] = Math.Round(cmp.Average() / 1000, 3), ["scanSeconds"] = Math.Round(scn.Average() / 1000, 3), ["coresBusy"] = Math.Round(busy, 2) });
+        }
+        await Condition("scan alone");
+        await Condition($"2 SSCD ({per} threads each)", ("sscd", per, 2));
+        await Condition($"2 SSCD + speech ({per} threads)", ("sscd", per, 2), ("speech", per, 1));
+        await Condition("2 SSCD + speech (1 thread)", ("sscd", per, 2), ("speech", 1, 1));
+        await Condition("speech alone (" + per + " threads)", ("speech", per, 1));
+        await Condition("speech alone (1 thread)", ("speech", 1, 1));
+        if (a.Get("out") is { } o) File.WriteAllText(o, new JsonObject { ["cores"] = cores, ["idleCores"] = Math.Round(idle, 2), ["afterLangIdCores"] = Math.Round(post, 2), ["rows"] = rows }.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+        try { Directory.Delete(work, true); } catch { }
         return 0;
     }
 
