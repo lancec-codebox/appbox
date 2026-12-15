@@ -100,6 +100,25 @@ public class InlineCheckTests
         Assert.Equal(HttpStatusCode.BadRequest, (await Post(t, "{\"id\":\"../x\"}", Token)).StatusCode);
     }
 
+    [Fact]
+    public async Task Every_failures_increment_on_the_400_and_404_catches_writes_one_log_line_with_the_route_and_the_error_class_and_the_answers_are_unchanged()
+    {
+        var sw = new StringWriter(); var old = Log.Out; Log.Out = TextWriter.Synchronized(sw);
+        try
+        {
+            await using var t = await StartAsync(Dup);
+            Assert.Equal(HttpStatusCode.BadRequest, (await Post(t, "{\"id\":\"../x\"}", Token)).StatusCode);    // 400, as before
+            Assert.Equal(HttpStatusCode.BadRequest, (await Post(t, "not json", Token)).StatusCode);
+            Assert.Equal(HttpStatusCode.NotFound, (await Post(t, "{\"id\":\"nosample1\"}", Token)).StatusCode);   // 404, as before
+            var log = sw.ToString();
+            Assert.Contains("serve: /v1/check answered 400: ArgumentException", log);
+            Assert.Equal(2, log.Split('\n').Count(l => l.Contains("serve: /v1/check answered 400: ")));   // one line per increment
+            Assert.Contains("serve: /v1/check answered 404/422: InvalidOperationException", log);
+            Assert.DoesNotContain("../x", log);   // the error class only, never the message
+        }
+        finally { Log.Out = old; }
+    }
+
     // ----------------------------------------------------------------------------------------- the downloader's inline path
     static EngineOptions Opts(params string[] stages) => new()
     {
