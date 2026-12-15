@@ -3,7 +3,7 @@
 # NordVPN (gluetun) container and HTTP proxy port, recipe of hexchange yt/setup-two-nodes.sh (2026-11-24).
 # Repo secrets: NORDVPN_ACCESS_TOKEN, INDEXNODE_SAS (the store SAS URL the runner download nodes use: hexad media_wus2_sas_url), INDEXNODE_CHECK_TOKEN.
 # 2026-12-15: a bot block rotates the node's VPN exit instead of parking for an hour: each node gets ~/bin/rotate-vpn-<k> (it moves the gluetun container to the next
-# city of the node's list that no other node uses) and `indexnode config set network.rotate-command` (IndexNode 0.13.209+). rotate_test=true only starts the VPN containers,
+# city of the node's list that no other node uses) and `indexnode config set network.rotate-command` and `network.rotate-timeout 450` (IndexNode 0.13.209+; a rotate tries up to 4 cities, so the 120 s engine default is too short). rotate_test=true only starts the VPN containers,
 # runs each rotate script, prints the exits and stops (no node, no store, no YouTube).
 # No table key on a runner (2026-12-10): the nodes write their upload records through the check server (POST /v1/records), which holds the media table SAS.
 name: fleet-downloaders
@@ -117,7 +117,7 @@ jobs:
           # rotate-vpn-common <k> [--first]: moves node k's VPN exit (gluetun container vpn-<k>, HTTP proxy on 127.0.0.1:8887+k) to the next city of
           # ~/vpn-cities-<k> that no other node uses (state: ~/vpn-city-<n>, picked under one flock), recreates the container, waits for healthy (90 s),
           # confirms the exit through the proxy and prints a last line "exit: <org> <city> <country>"; exit 0. A city that does not work is skipped
-          # (up to the list length); exit 1 when none works. --first: pick the first free city and start the container (the workflow's initial start).
+          # (at most 4 attempts per rotate, ~100 s each worst case); exit 1 when none works. --first: pick the first free city and start the container (the workflow's initial start).
           # Never prints the key (read from ~/secrets/wg.key).
           set -uo pipefail
           k=${1:?node number}; first=${2:-}
@@ -169,7 +169,7 @@ jobs:
           tried="|"
           c=$(pick "$tried") || { say "no city is free"; exit 1; }
           if [ "$first" = --first ]; then IFS=: read -r country city <<< "$c"; start "$country" "$city" && say "started in $c"; exit $?; fi
-          for attempt in $(seq $n); do
+          for attempt in $(seq $(( n < 4 ? n : 4 ))); do   # at most 4 cities per rotate (a rotate must fit the 450 s rotate-timeout)
             say "trying $c"
             IFS=: read -r country city <<< "$c"
             if start "$country" "$city" && healthy && l=$(probe); then echo "$l"; exit 0; fi
@@ -193,6 +193,7 @@ jobs:
             indexnode config set check.token "$(cat ~/secrets/check.token)" >/dev/null
             # a bot block runs this and retries in 60 s (IndexNode 0.13.209+; an older release has no such key and keeps its one-hour park)
             indexnode config set network.rotate-command "$HOME/bin/rotate-vpn-$k" >/dev/null || echo "::warning::this IndexNode has no network.rotate-command (0.13.209+): dl-$RUN-$k parks an hour on a bot block"
+            indexnode config set network.rotate-timeout 450 >/dev/null || true   # a rotate tries up to 4 cities (~100 s each); the engine default is 120 s
           done
           for k in $(seq 1 $NODES); do
             for i in $(seq 90); do [ "$(docker inspect -f '{{.State.Health.Status}}' vpn-$k)" = healthy ] && break; sleep 2; done
@@ -237,7 +238,7 @@ jobs:
             echo "node $k: rotate rc=$r in $((t1 - t0)) s | before: $before [$city0] | after: $(exit_of $k) [$(cat ~/vpn-city-$k)]"
             [ $r -eq 0 ] || rc=1
           done
-          echo "cities in use: $(cat ~/vpn-city-* | sort | uniq -c | tr '\n' ';') (a count above 1 is a bug)"
+          echo "cities in use: $(for f in ~/vpn-city-*; do cat "$f"; echo; done | sort | uniq -c | sed 's/^ *//' | tr '\n' ';' | sed 's/;/; /g') (a count above 1 is a bug)"
           exit $rc
 
       - name: Run the nodes
