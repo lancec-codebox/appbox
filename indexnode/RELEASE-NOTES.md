@@ -1,3 +1,8 @@
+## 0.13.208
+- `indexnode jobs retry --stage S (--ids <file> | --job ID...) [--dry-run] [--why text]`: retries only the named failed entries of one stage; the bare form needs `--all`; a dry run opens the queue read-only and writes nothing.
+- A claim line for a subject with no `download` entry no longer throws in the queue replay (`StageDeps.Materialize` returns null and logs once), so the check server's source-account route no longer answers 500 for it; every `serve` failure-count increment is now logged.
+- Describe: a 300-character truncation no longer cuts an emoji (surrogate pair) in half, which failed the entry write (`TextCut`, `TextFile`); console and stdin are UTF-8.
+
 ## 0.13.207
 - `indexnode jobs redo --stage S --job ID [--job ID...] [--priority N] [--why text] [--dry-run]`: a DONE entry of one stage goes pending again by one appended `retry` line per id (the line `jobs retry` writes for a failed one); the queue log is only appended to. `--dry-run` prints what it would append and writes nothing.
 ## 0.13.206
