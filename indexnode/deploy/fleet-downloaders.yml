@@ -3,7 +3,7 @@
 # NordVPN (gluetun) container and HTTP proxy port, recipe of hexchange yt/setup-two-nodes.sh (2026-11-24).
 # Repo secrets: NORDVPN_ACCESS_TOKEN, INDEXNODE_SAS (the store SAS URL the runner download nodes use: hexad media_wus2_sas_url), INDEXNODE_CHECK_TOKEN.
 # 2026-12-15: a bot block rotates the node's VPN exit instead of parking for an hour: each node gets ~/bin/rotate-vpn-<k> (it moves the gluetun container to the next
-# city of the node's list that no other node uses) and `indexnode config set network.rotate-command` and `network.rotate-timeout 450` (IndexNode 0.13.209+; a rotate tries up to 4 cities, so the 120 s engine default is too short). rotate_test=true only starts the VPN containers,
+# city of the node's list that no other node uses) and `indexnode config set network.rotate-command` and `network.rotate-timeout 600` (IndexNode 0.13.209+; a rotate tries up to 4 cities, so the 120 s engine default is too short). rotate_test=true only starts the VPN containers,
 # runs each rotate script, prints the exits and stops (no node, no store, no YouTube).
 # No table key on a runner (2026-12-10): the nodes write their upload records through the check server (POST /v1/records), which holds the media table SAS.
 name: fleet-downloaders
@@ -98,7 +98,7 @@ jobs:
           export PATH=$HOME/bin:$PATH
           command -v flock >/dev/null || { echo "flock is missing on this runner"; exit 1; }
           mkdir -p ~/bin ~/secrets
-          rm -f ~/vpn-ok-* ~/vpn-city-* ~/vpn-cities-* ~/vpn-rotate.lock
+          rm -f ~/vpn-ok-* ~/vpn-city-* ~/vpn-pick-* ~/vpn-cities-* ~/vpn-rotate.lock
           KEY=$(curl -sf -K ~/secrets/nord.curl https://api.nordvpn.com/v1/users/services/credentials | python3 -c 'import sys,json;print(json.load(sys.stdin)["nordlynx_private_key"])')
           echo "::add-mask::$KEY"
           # the rotate scripts run later, from the nodes, so they read the key from a user-only file (removed in Clean up; never printed)
@@ -117,31 +117,33 @@ jobs:
           # rotate-vpn-common <k> [--first]: moves node k's VPN exit (gluetun container vpn-<k>, HTTP proxy on 127.0.0.1:8887+k) to the next city of
           # ~/vpn-cities-<k> that no other node uses (state: ~/vpn-city-<n>, picked under one flock), recreates the container, waits for healthy (90 s),
           # confirms the exit through the proxy and prints a last line "exit: <org> <city> <country>"; exit 0. A city that does not work is skipped
-          # (at most 4 attempts per rotate, ~100 s each worst case); exit 1 when none works. --first: pick the first free city and start the container (the workflow's initial start).
+          # (at most 4 attempts per rotate, ~95 s each worst case; each failure prints the container's last log lines); then the previous city is started again and it exits 1. ~/vpn-city-<k> always names the running container's city (written after a successful probe). --first: pick the first free city and start the container (the workflow's initial start).
           # Never prints the key (read from ~/secrets/wg.key).
           set -uo pipefail
           k=${1:?node number}; first=${2:-}
-          H=${VPN_HOME:-$HOME}; port=$((8887 + k)); cities=$H/vpn-cities-$k; mine=$H/vpn-city-$k; lockf=$H/vpn-rotate.lock
+          H=${VPN_HOME:-$HOME}; port=$((8887 + k)); cities=$H/vpn-cities-$k; mine=$H/vpn-city-$k; claim=$H/vpn-pick-$k; lockf=$H/vpn-rotate.lock
           say() { echo "rotate-vpn-$k: $*"; }
           [ -s "$cities" ] || { say "no city list $cities"; exit 1; }
           mapfile -t list < "$cities"; n=${#list[@]}
-          pick() {   # $1 = "|a|b|": cities already tried in this run. Prints the next city nobody uses and records it as this node's.
+          prev=$(cat "$mine" 2>/dev/null || true)   # the city of the container that is running now
+          pick() {   # $1 = "|a|b|": cities already tried in this run. Prints the next city nobody uses or has claimed and claims it (~/vpn-pick-<k>; ~/vpn-city-<k> is written only after a probe).
             (
               exec 9> "$lockf"; flock 9
-              cur=$(cat "$mine" 2>/dev/null || true); idx=-1
-              for i in "${!list[@]}"; do [ "${list[$i]}" = "$cur" ] && idx=$i; done
+              idx=-1
+              for i in "${!list[@]}"; do [ "${list[$i]}" = "$prev" ] && idx=$i; done
               for off in $(seq 1 $n); do
                 c=${list[$(( (idx + off) % n ))]}
-                [ "$c" = "$cur" ] && continue
+                [ "$c" = "$prev" ] && continue
                 case "$1" in *"|$c|"*) continue;; esac
                 used=
-                for f in "$H"/vpn-city-*; do [ -f "$f" ] && [ "$f" != "$mine" ] && [ "$(cat "$f")" = "$c" ] && used=1; done
+                for f in "$H"/vpn-city-* "$H"/vpn-pick-*; do [ -f "$f" ] && [ "$f" != "$mine" ] && [ "$f" != "$claim" ] && [ "$(cat "$f")" = "$c" ] && used=1; done
                 [ -n "$used" ] && continue
-                printf '%s' "$c" > "$mine"; printf '%s' "$c"; exit 0
+                printf '%s' "$c" > "$claim"; printf '%s' "$c"; exit 0
               done
               exit 1
             )
           }
+          dlog() { docker logs --tail 15 vpn-$k 2>&1 | grep -viE 'private|key' | sed 's/^/  gluetun: /'; }   # a failed attempt's last gluetun lines (key lines dropped)
           start() {   # $1 country, $2 city
             docker rm -f vpn-$k > /dev/null 2>&1 || true
             docker run -d --name vpn-$k --cap-add NET_ADMIN --device /dev/net/tun \
@@ -168,14 +170,24 @@ jobs:
           }
           tried="|"
           c=$(pick "$tried") || { say "no city is free"; exit 1; }
-          if [ "$first" = --first ]; then IFS=: read -r country city <<< "$c"; start "$country" "$city" && say "started in $c"; exit $?; fi
-          for attempt in $(seq $(( n < 4 ? n : 4 ))); do   # at most 4 cities per rotate (a rotate must fit the 450 s rotate-timeout)
+          if [ "$first" = --first ]; then
+            IFS=: read -r country city <<< "$c"
+            if start "$country" "$city"; then printf '%s' "$c" > "$mine"; rm -f "$claim"; say "started in $c"; exit 0; fi
+            rm -f "$claim"; exit 1
+          fi
+          for attempt in $(seq $(( n < 4 ? n : 4 ))); do   # at most 4 cities per rotate (a rotate must fit the 600 s rotate-timeout)
             say "trying $c"
             IFS=: read -r country city <<< "$c"
-            if start "$country" "$city" && healthy && l=$(probe); then echo "$l"; exit 0; fi
-            say "$c did not work"; tried="$tried$c|"
+            if start "$country" "$city" && healthy && l=$(probe); then printf '%s' "$c" > "$mine"; rm -f "$claim"; echo "$l"; exit 0; fi
+            say "$c did not work"; dlog; tried="$tried$c|"
             c=$(pick "$tried") || break
           done
+          rm -f "$claim"
+          # all failed: bring the previous city (reachable, only bot-blocked) back so the proxy is not dead; the state file still names it
+          if [ -n "$prev" ]; then
+            say "restoring $prev"; IFS=: read -r country city <<< "$prev"
+            if start "$country" "$city" && healthy; then say "restored $prev"; else say "restore of $prev failed"; dlog; fi
+          fi
           say "no city worked"; exit 1
           ROTATE
           chmod +x ~/bin/rotate-vpn-common
@@ -193,7 +205,7 @@ jobs:
             indexnode config set check.token "$(cat ~/secrets/check.token)" >/dev/null
             # a bot block runs this and retries in 60 s (IndexNode 0.13.209+; an older release has no such key and keeps its one-hour park)
             indexnode config set network.rotate-command "$HOME/bin/rotate-vpn-$k" >/dev/null || echo "::warning::this IndexNode has no network.rotate-command (0.13.209+): dl-$RUN-$k parks an hour on a bot block"
-            indexnode config set network.rotate-timeout 450 >/dev/null || true   # a rotate tries up to 4 cities (~100 s each); the engine default is 120 s
+            indexnode config set network.rotate-timeout 600 >/dev/null || true   # a rotate tries up to 4 cities (~95 s each) plus the restore; the engine default is 120 s
           done
           for k in $(seq 1 $NODES); do
             for i in $(seq 90); do [ "$(docker inspect -f '{{.State.Health.Status}}' vpn-$k)" = healthy ] && break; sleep 2; done
@@ -207,6 +219,24 @@ jobs:
         run: |
           set +e; set -uo pipefail   # the runner shell is bash -e: a failing rotate must be reported below, not end the step
           export PATH=$HOME/bin:$PATH
+          # informational: the NordVPN account's session/device counts, if the API says (field names and numbers only)
+          for ep in users/current users/services; do curl -s -m 20 -K ~/secrets/nord.curl "https://api.nordvpn.com/v1/$ep" > ~/nord-acct-${ep##*/}.json 2>/dev/null; done
+          python3 - <<'PY'
+          import json, os, re
+          home = os.path.expanduser("~"); found = []
+          def walk(x, p=""):
+              if isinstance(x, dict):
+                  for k, v in x.items():
+                      if isinstance(v, (int, float)) and not isinstance(v, bool) and re.search(r"session|device|connection|simultaneous|limit", k, re.I): found.append("%s%s=%s" % (p, k, v))
+                      walk(v, p + k + ".")
+              elif isinstance(x, list):
+                  for v in x: walk(v, p)
+          for n in ("current", "services"):
+              try: walk(json.load(open(home + "/nord-acct-" + n + ".json")), n + ":")
+              except Exception: pass
+          print("nord account: " + ("; ".join(found) if found else "(no session count in the API)"))
+          PY
+          rm -f ~/nord-acct-*.json
           # informational: how many servers gluetun's own NordVPN list has for each city of the lists
           docker run --rm qmcgaw/gluetun format-servers -nordvpn > ~/nord-servers.json 2>/dev/null || echo "(gluetun format-servers gave nothing)"
           python3 - <<'PY'
@@ -304,5 +334,5 @@ jobs:
       - name: Clean up
         if: always()
         run: |
-          rm -rf ~/secrets ~/vpn-city-* ~/vpn-cities-* ~/vpn-ok-* ~/vpn-rotate.lock
+          rm -rf ~/secrets ~/vpn-city-* ~/vpn-pick-* ~/vpn-cities-* ~/vpn-ok-* ~/vpn-rotate.lock
           for k in $(seq 1 8); do docker rm -f vpn-$k >/dev/null 2>&1 || true; done
