@@ -119,7 +119,7 @@ public sealed partial class NodeEngine
             botBlocks++;
             Log.Info($"[{stage}] bot block / rate limit ({Redact.Sas(note ?? "").Replace('\n', ' ')})");
             if (now < parkUntil) { SetBackoff(stage, parkUntil, false); return; }   // a block of a job that was running when the node parked: the park stands
-            if (rotating != null) join = rotating;
+            if (rotating != null) { botWindow.RemoveAll(t => now - t > o.ParkWindow); botWindow.Add(now); join = rotating; }   // a block that joins a running rotate still counts toward the park window
             else if (claimStarted < lastRotated && now - lastRotated < (o.BotRetry * 2 > TimeSpan.FromMinutes(2) ? o.BotRetry * 2 : TimeSpan.FromMinutes(2)))
             { SetBackoff(stage, lastRotated + o.BotRetry > now ? lastRotated + o.BotRetry : now + o.BotRetry, true); Log.Info($"[{stage}] bot block of a job that started before the last rotate: retry in {o.BotRetry.TotalSeconds:F0} s"); return; }
             else if (string.IsNullOrWhiteSpace(o.RotateCommand))

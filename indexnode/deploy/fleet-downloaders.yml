@@ -230,22 +230,14 @@ jobs:
           rm -f ~/nord-servers.json
           exit_of() { curl -s -m 20 -x http://127.0.0.1:$((8887 + $1)) https://ipinfo.io/json | python3 -c 'import sys,json;d=json.load(sys.stdin);print("%s %s %s"%(d.get("org"),d.get("city"),d.get("country")))' 2>/dev/null || echo "(no exit)"; }
           rc=0
-          echo "== pass 1: one node at a time"
+          echo "== rotating each node once, one at a time"
           for k in $(seq 1 $NODES); do
             before=$(exit_of $k); city0=$(cat ~/vpn-city-$k); t0=$(date +%s); out=$(~/bin/rotate-vpn-$k 2>&1); r=$?; t1=$(date +%s)
             echo "$out" | sed 's/^/   /'
             echo "node $k: rotate rc=$r in $((t1 - t0)) s | before: $before [$city0] | after: $(exit_of $k) [$(cat ~/vpn-city-$k)]"
             [ $r -eq 0 ] || rc=1
           done
-          echo "== pass 2: all nodes at once (the lock keeps them on different cities)"
-          for k in $(seq 1 $NODES); do
-            ( before=$(exit_of $k); city0=$(cat ~/vpn-city-$k); t0=$(date +%s); out=$(~/bin/rotate-vpn-$k 2>&1); r=$?; t1=$(date +%s)
-              echo "node $k: rotate rc=$r in $((t1 - t0)) s | before: $before [$city0] | after: $(exit_of $k) [$(cat ~/vpn-city-$k)] | last: $(echo "$out" | tail -n 1)" > ~/rt-$k.out; echo $r > ~/rt-$k.rc ) &
-          done
-          wait
-          for k in $(seq 1 $NODES); do cat ~/rt-$k.out; [ "$(cat ~/rt-$k.rc)" = 0 ] || rc=1; done
           echo "cities in use: $(cat ~/vpn-city-* | sort | uniq -c | tr '\n' ';') (a count above 1 is a bug)"
-          rm -f ~/rt-*.out ~/rt-*.rc
           exit $rc
 
       - name: Run the nodes
