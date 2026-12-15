@@ -2,6 +2,9 @@
 # (POST /v1/fleet/downloaders, `indexnode fleet run --kind downloader --count N`). One runner = N download nodes dl-<run>-<k>, each behind its own
 # NordVPN (gluetun) container and HTTP proxy port, recipe of hexchange yt/setup-two-nodes.sh (2026-11-24).
 # Repo secrets: NORDVPN_ACCESS_TOKEN, INDEXNODE_SAS (the store SAS URL the runner download nodes use: hexad media_wus2_sas_url), INDEXNODE_CHECK_TOKEN.
+# 2026-12-15: a bot block rotates the node's VPN exit instead of parking for an hour: each node gets ~/bin/rotate-vpn-<k> (it moves the gluetun container to the next
+# city of the node's list that no other node uses) and `indexnode config set network.rotate-command` (IndexNode 0.13.209+). rotate_test=true only starts the VPN containers,
+# runs each rotate script, prints the exits and stops (no node, no store, no YouTube).
 # No table key on a runner (2026-12-10): the nodes write their upload records through the check server (POST /v1/records), which holds the media table SAS.
 name: fleet-downloaders
 run-name: fleet ${{ inputs.run }} (${{ inputs.nodes }} nodes, ${{ inputs.version }})
@@ -15,6 +18,8 @@ on:
       hours: { description: "hours to run (capped at 5 h 25 min: 25 minutes before the runner limit)", required: true, default: "5.4", type: string }
       version: { description: "IndexNode release: latest or x.y.z", required: true, default: "latest", type: string }
       test_args: { description: "extra node arguments for a test run, e.g. --stages sample --max-jobs 3", required: false, default: "", type: string }
+      regions: { description: "VPN exit regions: na (North America) or na,eu (Europe added after the North American cities)", required: false, default: "na", type: string }
+      rotate_test: { description: "true: start the VPN containers, run each node's rotate script once, print the exits and stop (no node starts)", required: false, default: "false", type: string }
       check_url: { description: "check server", required: false, default: "https://ddindex-check-westus2.greenriver-79c5437e.westus2.azurecontainerapps.io", type: string }
 permissions: {}
 jobs:
@@ -30,6 +35,8 @@ jobs:
       VERSION: ${{ inputs.version }}
       TEST_ARGS: ${{ inputs.test_args }}
       CHECK_URL: ${{ inputs.check_url }}
+      REGIONS: ${{ inputs.regions }}
+      ROTATE_TEST: ${{ inputs.rotate_test }}
     steps:
       - name: Check inputs
         run: |
@@ -41,6 +48,8 @@ jobs:
           [[ "$HOURS" =~ ^[0-9]+(\.[0-9]+)?$ ]] || { echo "bad hours"; exit 1; }
           [[ "$VERSION" =~ ^(latest|[0-9]+\.[0-9]+\.[0-9]+)$ ]] || { echo "bad version"; exit 1; }
           [[ "$TEST_ARGS" =~ ^[a-z0-9\ ,=-]*$ ]] || { echo "bad test_args"; exit 1; }
+          [[ "$REGIONS" =~ ^(na|na,eu)$ ]] || { echo "regions: na or na,eu"; exit 1; }
+          [[ "$ROTATE_TEST" =~ ^(true|false)$ ]] || { echo "rotate_test: true or false"; exit 1; }
           echo "STARTED=$(date +%s)" >> "$GITHUB_ENV"
       - name: Secrets to files (never echoed)
         env:
@@ -54,6 +63,7 @@ jobs:
           printf '%s' "$SAS" > ~/secrets/sas.txt; printf '%s' "$CHK" > ~/secrets/check.token
           printf 'user = "token:%s"\n' "$NORD" > ~/secrets/nord.curl
       - name: IndexNode release (sha256 checked)
+        if: env.ROTATE_TEST != 'true'
         run: |
           set -euo pipefail
           mkdir -p ~/bin ~/dl; cd ~/dl
@@ -76,6 +86,7 @@ jobs:
           fi
           install -m755 $N ~/bin/indexnode; ~/bin/indexnode --version
       - name: yt-dlp + deno
+        if: env.ROTATE_TEST != 'true'
         run: |
           set -euo pipefail
           python3 -m venv ~/ytvenv; ~/ytvenv/bin/pip install -q -U "yt-dlp[default]"
@@ -85,16 +96,94 @@ jobs:
         run: |
           set -euo pipefail
           export PATH=$HOME/bin:$PATH
+          command -v flock >/dev/null || { echo "flock is missing on this runner"; exit 1; }
+          mkdir -p ~/bin ~/secrets
+          rm -f ~/vpn-ok-* ~/vpn-city-* ~/vpn-cities-* ~/vpn-rotate.lock
           KEY=$(curl -sf -K ~/secrets/nord.curl https://api.nordvpn.com/v1/users/services/credentials | python3 -c 'import sys,json;print(json.load(sys.stdin)["nordlynx_private_key"])')
           echo "::add-mask::$KEY"
-          CITIES=("Canada:Vancouver" "Canada:Montreal" "Canada:Toronto" "United States:Seattle" "Canada:Vancouver" "Canada:Montreal" "Canada:Toronto" "United States:Seattle")
+          # the rotate scripts run later, from the nodes, so they read the key from a user-only file (removed in Clean up; never printed)
+          ( umask 077; printf '%s' "$KEY" > ~/secrets/wg.key )
+          # NordVPN city names as gluetun matches them (checked against api.nordvpn.com/v1/servers/countries, 2026-12-15; Mexico City is "Mexico").
+          # Node k starts at city k of the list and rotates through the list from there, so no two nodes share a city at start; a rotate skips cities other nodes use.
+          NA=("Canada:Vancouver" "Canada:Toronto" "Canada:Montreal" "United States:Seattle" "United States:Los Angeles" "United States:San Francisco" "United States:Chicago" "United States:Dallas" "United States:New York" "United States:Atlanta" "United States:Miami" "United States:Denver" "United States:Phoenix" "United States:Salt Lake City" "Mexico:Mexico")
+          EU=("Netherlands:Amsterdam" "Germany:Frankfurt" "United Kingdom:London" "France:Paris" "Sweden:Stockholm" "Switzerland:Zurich" "Belgium:Brussels")
           for k in $(seq 1 $NODES); do
-            name=dl-$RUN-$k; port=$((8887 + k)); IFS=: read -r country city <<< "${CITIES[$((k-1))]}"
-            docker rm -f vpn-$k >/dev/null 2>&1 || true
+            : > ~/vpn-cities-$k
+            for i in $(seq 0 $(( ${#NA[@]} - 1 ))); do echo "${NA[$(( (i + k - 1) % ${#NA[@]} ))]}" >> ~/vpn-cities-$k; done
+            if [ "$REGIONS" = na,eu ]; then for i in $(seq 0 $(( ${#EU[@]} - 1 ))); do echo "${EU[$(( (i + k - 1) % ${#EU[@]} ))]}" >> ~/vpn-cities-$k; done; fi
+          done
+          cat > ~/bin/rotate-vpn-common <<'ROTATE'
+          #!/usr/bin/env bash
+          # rotate-vpn-common <k> [--first]: moves node k's VPN exit (gluetun container vpn-<k>, HTTP proxy on 127.0.0.1:8887+k) to the next city of
+          # ~/vpn-cities-<k> that no other node uses (state: ~/vpn-city-<n>, picked under one flock), recreates the container, waits for healthy (90 s),
+          # confirms the exit through the proxy and prints a last line "exit: <org> <city> <country>"; exit 0. A city that does not work is skipped
+          # (up to the list length); exit 1 when none works. --first: pick the first free city and start the container (the workflow's initial start).
+          # Never prints the key (read from ~/secrets/wg.key).
+          set -uo pipefail
+          k=${1:?node number}; first=${2:-}
+          H=${VPN_HOME:-$HOME}; port=$((8887 + k)); cities=$H/vpn-cities-$k; mine=$H/vpn-city-$k; lockf=$H/vpn-rotate.lock
+          say() { echo "rotate-vpn-$k: $*"; }
+          [ -s "$cities" ] || { say "no city list $cities"; exit 1; }
+          mapfile -t list < "$cities"; n=${#list[@]}
+          pick() {   # $1 = "|a|b|": cities already tried in this run. Prints the next city nobody uses and records it as this node's.
+            (
+              exec 9> "$lockf"; flock 9
+              cur=$(cat "$mine" 2>/dev/null || true); idx=-1
+              for i in "${!list[@]}"; do [ "${list[$i]}" = "$cur" ] && idx=$i; done
+              for off in $(seq 1 $n); do
+                c=${list[$(( (idx + off) % n ))]}
+                [ "$c" = "$cur" ] && continue
+                case "$1" in *"|$c|"*) continue;; esac
+                used=
+                for f in "$H"/vpn-city-*; do [ -f "$f" ] && [ "$f" != "$mine" ] && [ "$(cat "$f")" = "$c" ] && used=1; done
+                [ -n "$used" ] && continue
+                printf '%s' "$c" > "$mine"; printf '%s' "$c"; exit 0
+              done
+              exit 1
+            )
+          }
+          start() {   # $1 country, $2 city
+            docker rm -f vpn-$k > /dev/null 2>&1 || true
             docker run -d --name vpn-$k --cap-add NET_ADMIN --device /dev/net/tun \
-              -e VPN_SERVICE_PROVIDER=nordvpn -e VPN_TYPE=wireguard -e WIREGUARD_PRIVATE_KEY="$KEY" \
-              -e SERVER_COUNTRIES="$country" -e SERVER_CITIES="$city" -e HTTPPROXY=on \
-              -p 127.0.0.1:$port:8888 qmcgaw/gluetun >/dev/null
+              -e VPN_SERVICE_PROVIDER=nordvpn -e VPN_TYPE=wireguard -e WIREGUARD_PRIVATE_KEY="$(cat "$H/secrets/wg.key")" \
+              -e SERVER_COUNTRIES="$1" -e SERVER_CITIES="$2" -e HTTPPROXY=on \
+              -p 127.0.0.1:$port:8888 qmcgaw/gluetun > /dev/null
+          }
+          healthy() {   # up to 90 s
+            for i in $(seq 45); do
+              s=$(docker inspect -f '{{.State.Running}} {{.State.Health.Status}}' vpn-$k 2>/dev/null) || return 1
+              [ "$s" = "true healthy" ] && return 0
+              case "$s" in false*) return 1;; esac
+              sleep 2
+            done
+            return 1
+          }
+          probe() {
+            for i in 1 2 3; do
+              j=$(curl -s -m 20 -x http://127.0.0.1:$port https://ipinfo.io/json) && [ -n "$j" ] &&
+                l=$(printf '%s' "$j" | python3 -c 'import sys,json;d=json.load(sys.stdin);print("exit: %s %s %s"%(d.get("org"),d.get("city"),d.get("country")))' 2> /dev/null) && { echo "$l"; return 0; }
+              sleep 3
+            done
+            return 1
+          }
+          tried="|"
+          c=$(pick "$tried") || { say "no city is free"; exit 1; }
+          if [ "$first" = --first ]; then IFS=: read -r country city <<< "$c"; start "$country" "$city" && say "started in $c"; exit $?; fi
+          for attempt in $(seq $n); do
+            say "trying $c"
+            IFS=: read -r country city <<< "$c"
+            if start "$country" "$city" && healthy && l=$(probe); then echo "$l"; exit 0; fi
+            say "$c did not work"; tried="$tried$c|"
+            c=$(pick "$tried") || break
+          done
+          say "no city worked"; exit 1
+          ROTATE
+          chmod +x ~/bin/rotate-vpn-common
+          for k in $(seq 1 $NODES); do
+            name=dl-$RUN-$k; port=$((8887 + k))
+            printf '#!/usr/bin/env bash\nexec "$HOME/bin/rotate-vpn-common" %s "$@"\n' $k > ~/bin/rotate-vpn-$k; chmod +x ~/bin/rotate-vpn-$k
+            ~/bin/rotate-vpn-common $k --first
+            [ "$ROTATE_TEST" = true ] && continue
             w=~/bin/ytdlp-proxy-$port
             printf '#!/usr/bin/env bash\nexport PATH=$HOME/bin:$PATH\nexec $HOME/ytvenv/bin/yt-dlp --proxy http://127.0.0.1:%s "$@"\n' $port > $w; chmod +x $w
             export INDEXNODE_CONFIG_DIR=$HOME/.config/indexnode-$name; mkdir -p "$INDEXNODE_CONFIG_DIR" ~/work-$name
@@ -102,6 +191,8 @@ jobs:
             indexnode config set ytdlp.command "$w" >/dev/null
             indexnode config set check.url "$CHECK_URL" >/dev/null
             indexnode config set check.token "$(cat ~/secrets/check.token)" >/dev/null
+            # a bot block runs this and retries in 60 s (IndexNode 0.13.209+; an older release has no such key and keeps its one-hour park)
+            indexnode config set network.rotate-command "$HOME/bin/rotate-vpn-$k" >/dev/null || echo "::warning::this IndexNode has no network.rotate-command (0.13.209+): dl-$RUN-$k parks an hour on a bot block"
           done
           for k in $(seq 1 $NODES); do
             for i in $(seq 90); do [ "$(docker inspect -f '{{.State.Health.Status}}' vpn-$k)" = healthy ] && break; sleep 2; done
@@ -109,7 +200,56 @@ jobs:
             if curl -s -m 20 -x http://127.0.0.1:$((8887 + k)) https://ipinfo.io/json | python3 -c 'import sys,json;d=json.load(sys.stdin);print("vpn-%s exit:"%sys.argv[1],d.get("org"),d.get("city"),d.get("country"))' $k; then touch ~/vpn-ok-$k; else echo "vpn-$k: no exit; dl-$RUN-$k is not started"; fi
           done
           ls ~/vpn-ok-* >/dev/null 2>&1 || { echo "no VPN came up"; exit 1; }
+
+      - name: "Rotate test (rotate_test=true, no node is started)"
+        if: env.ROTATE_TEST == 'true'
+        run: |
+          set -uo pipefail
+          export PATH=$HOME/bin:$PATH
+          # informational: how many servers gluetun's own NordVPN list has for each city of the lists
+          docker run --rm qmcgaw/gluetun format-servers -nordvpn > ~/nord-servers.json 2>/dev/null || echo "(gluetun format-servers gave nothing)"
+          python3 - <<'PY'
+          import json, os
+          home = os.path.expanduser("~"); counts = {}
+          try: data = json.load(open(home + "/nord-servers.json"))
+          except Exception: data = None
+          def walk(x):
+              if isinstance(x, dict):
+                  if "country" in x and "city" in x: counts[(x["country"], x["city"])] = counts.get((x["country"], x["city"]), 0) + 1
+                  for v in x.values(): walk(v)
+              elif isinstance(x, list):
+                  for v in x: walk(v)
+          walk(data)
+          seen = set()
+          for f in sorted(f for f in os.listdir(home) if f.startswith("vpn-cities-")):
+              for c in open(home + "/" + f).read().split("\n"):
+                  if c and c not in seen:
+                      seen.add(c); country, city = c.split(":")
+                      print("gluetun servers %-34s %s" % (c, counts.get((country, city), 0) if data is not None else "?"))
+          PY
+          rm -f ~/nord-servers.json
+          exit_of() { curl -s -m 20 -x http://127.0.0.1:$((8887 + $1)) https://ipinfo.io/json | python3 -c 'import sys,json;d=json.load(sys.stdin);print("%s %s %s"%(d.get("org"),d.get("city"),d.get("country")))' 2>/dev/null || echo "(no exit)"; }
+          rc=0
+          echo "== pass 1: one node at a time"
+          for k in $(seq 1 $NODES); do
+            before=$(exit_of $k); city0=$(cat ~/vpn-city-$k); t0=$(date +%s); out=$(~/bin/rotate-vpn-$k 2>&1); r=$?; t1=$(date +%s)
+            echo "$out" | sed 's/^/   /'
+            echo "node $k: rotate rc=$r in $((t1 - t0)) s | before: $before [$city0] | after: $(exit_of $k) [$(cat ~/vpn-city-$k)]"
+            [ $r -eq 0 ] || rc=1
+          done
+          echo "== pass 2: all nodes at once (the lock keeps them on different cities)"
+          for k in $(seq 1 $NODES); do
+            ( before=$(exit_of $k); city0=$(cat ~/vpn-city-$k); t0=$(date +%s); out=$(~/bin/rotate-vpn-$k 2>&1); r=$?; t1=$(date +%s)
+              echo "node $k: rotate rc=$r in $((t1 - t0)) s | before: $before [$city0] | after: $(exit_of $k) [$(cat ~/vpn-city-$k)] | last: $(echo "$out" | tail -n 1)" > ~/rt-$k.out; echo $r > ~/rt-$k.rc ) &
+          done
+          wait
+          for k in $(seq 1 $NODES); do cat ~/rt-$k.out; [ "$(cat ~/rt-$k.rc)" = 0 ] || rc=1; done
+          echo "cities in use: $(cat ~/vpn-city-* | sort | uniq -c | tr '\n' ';') (a count above 1 is a bug)"
+          rm -f ~/rt-*.out ~/rt-*.rc
+          exit $rc
+
       - name: Run the nodes
+        if: env.ROTATE_TEST != 'true'
         run: |
           set -uo pipefail
           export PATH=$HOME/bin:$PATH
@@ -126,14 +266,50 @@ jobs:
             [ -f ~/vpn-ok-$k ] || continue
             name=dl-$RUN-$k
             ( export INDEXNODE_CONFIG_DIR=$HOME/.config/indexnode-$name TMPDIR=$HOME/work-$name INDEXNODE_LOG_DIR=$HOME/logs
+              indexnode --version  # version line, first line of this node's .out
+              # (--restart-for-version deliberately not used: undecided whether fleet nodes follow control.json nodeVersion mid-round)
               exec timeout -s TERM -k 120 $secs indexnode run $stages $lst --node-name $name --exit-when-drained $TEST_ARGS ) > ~/node-$k.out 2>&1 &
             pids+=($!)
           done
           rc=0; for p in "${pids[@]}"; do wait $p || { c=$?; [ $c -eq 124 ] || rc=$c; }; done
-          for k in $(seq 1 $NODES); do echo "== dl-$RUN-$k"; tail -n 15 ~/node-$k.out 2>/dev/null | sed -E 's/(sig|sv)=[^& ]+/\1=***/g'; done
+          for k in $(seq 1 $NODES); do echo "== dl-$RUN-$k"; tail -n 60 ~/node-$k.out 2>/dev/null | sed -E 's/(sig|sv)=[^& ]+/\1=***/g'; done
           exit $rc
+      - name: Redact node logs
+        if: always() && env.ROTATE_TEST != 'true'
+        run: |
+          # Guard, never a skip: any line with a secret-looking marker or the check token's value becomes [redacted] in place.
+          # IndexNode redacts SAS itself (Redact.Sas), so 0 is expected. Only ~/node-*.out and ~/logs are staged; never ~/secrets or config dirs.
+          python3 - <<'PY'
+          import glob, os, re
+          home = os.path.expanduser("~")
+          pat = re.compile(rb"sig=|sv=|token=|Bearer |ghp_|gho_")
+          tok = b""
+          try: tok = open(home + "/secrets/check.token", "rb").read().strip()
+          except OSError: pass
+          files = glob.glob(home + "/node-*.out") + [f for f in glob.glob(home + "/logs/**", recursive=True) if os.path.isfile(f)]
+          n = 0
+          for f in files:
+              lines = open(f, "rb").read().split(b"\n"); ch = False
+              for i, l in enumerate(lines):
+                  if pat.search(l) or (tok and tok in l):
+                      lines[i] = b"[redacted]"; n += 1; ch = True
+              if ch: open(f, "wb").write(b"\n".join(lines))
+          print("redacted %d line(s) in %d file(s)" % (n, len(files)))
+          PY
+          d=$HOME/node-logs-upload; rm -rf "$d"; mkdir -p "$d"
+          cp ~/node-*.out "$d"/ 2>/dev/null || true
+          [ -d ~/logs ] && cp -r ~/logs "$d"/logs || true
+          echo "NODELOGS=$d" >> "$GITHUB_ENV"
+      - name: Upload node logs
+        if: always() && env.ROTATE_TEST != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: fleet-${{ github.run_id }}-node-logs
+          path: ${{ env.NODELOGS }}
+          retention-days: 14
+          if-no-files-found: warn
       - name: Clean up
         if: always()
         run: |
-          rm -rf ~/secrets
+          rm -rf ~/secrets ~/vpn-city-* ~/vpn-cities-* ~/vpn-ok-* ~/vpn-rotate.lock
           for k in $(seq 1 8); do docker rm -f vpn-$k >/dev/null 2>&1 || true; done
