@@ -205,7 +205,7 @@ jobs:
       - name: "Rotate test (rotate_test=true, no node is started)"
         if: env.ROTATE_TEST == 'true'
         run: |
-          set -uo pipefail
+          set +e; set -uo pipefail   # the runner shell is bash -e: a failing rotate must be reported below, not end the step
           export PATH=$HOME/bin:$PATH
           # informational: how many servers gluetun's own NordVPN list has for each city of the lists
           docker run --rm qmcgaw/gluetun format-servers -nordvpn > ~/nord-servers.json 2>/dev/null || echo "(gluetun format-servers gave nothing)"
