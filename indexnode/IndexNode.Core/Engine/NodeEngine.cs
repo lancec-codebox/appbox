@@ -106,6 +106,17 @@ public sealed class EngineOptions
     /// <summary>The heartbeat: the node record is written again when its last write is this old (one put, no read), so a reader can tell a node that is up from one that is gone. Zero turns it off. Readers call a record offline after 5 minutes (NodeInfo.EffectiveState), so this stays well under that.</summary>
     public TimeSpan Heartbeat { get; init; } = TimeSpan.FromMinutes(2);
     public TimeSpan BotBackoff { get; init; } = TimeSpan.FromHours(1);
+        /// <summary>2026-12-15: network.rotate-command (null: none; a bot block then parks BotBackoff). Run on a bot block; exit 0 = the exit changed.</summary>
+        public string? RotateCommand { get; init; }
+        public TimeSpan RotateTimeout { get; init; } = TimeSpan.FromSeconds(120);
+        /// <summary>The wait before the stage runs again after a successful rotate.</summary>
+        public TimeSpan BotRetry { get; init; } = TimeSpan.FromSeconds(60);
+        /// <summary>BotParkAfter blocks within BotParkWindow park the node for BotPark instead of rotating; a failed or timed-out rotate parks BotPark too.</summary>
+        public int BotParkAfter { get; init; } = 3;
+        public TimeSpan BotParkWindow { get; init; } = TimeSpan.FromMinutes(15);
+        public TimeSpan BotPark { get; init; } = TimeSpan.FromMinutes(15);
+        /// <summary>Tests: runs the rotate command (default: the shell).</summary>
+        public Func<string, TimeSpan, CancellationToken, Task<RotateResult>>? RunRotate { get; init; }
     /// <summary>0.13.34: the local disk guard. FreeSpace(path) is the free bytes where downloads land (null = unknown, never stops); the node stops cleanly when less than MinFreeBytes is left after a claim failed on the disk.</summary>
     public Func<string, long?> FreeSpace { get; init; } = DiskGuard.Free;
     public long MinFreeBytes { get; init; } = 2L << 30;
@@ -272,6 +283,7 @@ public sealed partial class NodeEngine
         Control = Control.Current.NodeMode(o.NodeId, o.Name) is { } nm && ControlFile.ParseLevel(nm) > ControlFile.ParseLevel(Control.Current.Mode) ? nm : Control.Current.Mode,   // 0.13.158: the node's own mode when it is the stricter
         Running = running.Keys.Select(r => new RunningJob { JobId = r.Info.JobId, Stage = r.Info.Stage, Step = r.Info.Step, Progress = r.Info.Progress, Worker = r.Info.Worker, StartedAt = r.Info.StartedAt }).ToList(),
         Traffic = traffic.Snapshot(), Ops = WithTop(ops.Snapshot(startedAt)), Placement = placement, Network = network, FirstSeen = firstSeen ?? Protocol.Utc(startedAt), Instance = instance, Instances = peers.Count == 0 ? null : new(peers),
+          BotBlocks = BotBlocks == 0 ? null : BotBlocks, Rotates = BotBlocks == 0 ? null : Rotates, Parks = BotBlocks == 0 ? null : Parks,
         LastSeen = Protocol.NowUtc(), StartedAt = Protocol.Utc(startedAt), Heartbeat = o.Heartbeat > TimeSpan.Zero ? (int)o.Heartbeat.TotalSeconds : null,
     };
 

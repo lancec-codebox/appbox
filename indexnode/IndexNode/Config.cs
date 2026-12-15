@@ -53,6 +53,8 @@ public sealed class NodeConfig
     public string? ModelPath { get; set; }
     public BrowserConfig? Browser { get; set; }
     public YtDlpConfig? Ytdlp { get; set; }
+    /// <summary>2026-12-15 (config network.*): the rotate command and the bot-block timings (see NetworkConfig).</summary>
+    public NetworkConfig? Network { get; set; }
     /// <summary>0.12.0 download pre-check (config keys precheck.*): sample, duplicate lookup, AI flag. Null = defaults.</summary>
     public PreCheckSettings? PreCheck { get; set; }
     /// <summary>0.13.120: the two models that judge an AI hold independently, and the arbiter for what they do not agree on (see AiReview). Null: its defaults.</summary>

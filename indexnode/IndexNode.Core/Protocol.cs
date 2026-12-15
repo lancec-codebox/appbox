@@ -621,6 +621,10 @@ public sealed class NodeInfo
     public string StartedAt { get; set; } = "";
     /// <summary>Seconds between this node's timed record writes (its heartbeat). Null on a record of a node before the heartbeat came back: that node wrote only on start, stop, a control change and the 30-minute network check, so its lastSeen does not say whether it is up.</summary>
     public int? Heartbeat { get; set; }
+    /// <summary>2026-12-15: since this process started (absent until the first bot block): bot blocks / rate limits seen, exit rotations that worked, parks.</summary>
+    public int? BotBlocks { get; set; }
+    public int? Rotates { get; set; }
+    public int? Parks { get; set; }
 
     public byte[] ToBytes() => JsonSerializer.SerializeToUtf8Bytes(this, Protocol.Json);
     public static NodeInfo? Parse(byte[] b) { try { return JsonSerializer.Deserialize<NodeInfo>(b, Protocol.Json); } catch { return null; } }

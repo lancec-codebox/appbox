@@ -343,7 +343,7 @@ public sealed partial class NodeEngine
     private sealed class ClaimWork(ClaimHandle h, string id, Running run, CancellationTokenSource cts)
     {
         public ClaimHandle Handle = h; public string Id = id; public Running Run = run; public CancellationTokenSource Cts = cts;
-        public LocalCacheStore? Local;
+        public LocalCacheStore? Local; public DateTimeOffset Started = DateTimeOffset.UtcNow;
     }
 
     private async Task<bool> RunClaimAsync(int lane, ClaimHandle h, CancellationToken ct, bool pulled = false)
@@ -704,8 +704,7 @@ public sealed partial class NodeEngine
                 case Outcome.Bot:
                     {
                         var l = L("pending"); l.Job = job; job.NodeId = o.NodeId; await h.AppendAsync([l], true, none);   // no attempt counted; the error and the network stay on the job
-                        stageBackoff[stage] = DateTimeOffset.UtcNow + o.BotBackoff; if (stage == "sample") stageBackoff["download"] = stageBackoff[stage];
-                        Log.Info($"[{stage}] bot block / rate limit: backing off {o.BotBackoff.TotalMinutes:F0} min");
+                        await OnBotBlockAsync(lane, stage, error, w.Started, runStop?.Token ?? none);   // 2026-12-15: rotate the exit and retry soon, or park (BotBlocks.cs)
                         break;
                     }
                 case Outcome.Skipped:

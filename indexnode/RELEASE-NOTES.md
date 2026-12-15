@@ -1,3 +1,7 @@
+## 0.13.209
+- A bot block or rate limit no longer parks a node for an hour from the same exit. With `network.rotate-command` set (the fleet workflow sets one per node) the node runs it to move the VPN exit, then retries the sample and download stages after `network.bot-retry` (60 s). Three blocks in 15 min, a failed rotate or a rotate timeout park the node 15 min instead; with no command the park is `network.bot-backoff` (60 min, as before, now a setting). One rotate at a time per node. Keys: `network.rotate-command`, `rotate-timeout`, `bot-retry`, `bot-park-after`, `bot-park-window`, `bot-park`, `bot-backoff` (each also an `INDEXNODE_*` env var that wins over the config; see PROTOCOL.md).
+- The node record and the exit summary carry `botBlocks`, `rotates`, `parks`.
+
 ## 0.13.208
 - `indexnode jobs retry --stage S (--ids <file> | --job ID...) [--dry-run] [--why text]`: retries only the named failed entries of one stage; the bare form needs `--all`; a dry run opens the queue read-only and writes nothing.
 - A claim line for a subject with no `download` entry no longer throws in the queue replay (`StageDeps.Materialize` returns null and logs once), so the check server's source-account route no longer answers 500 for it; every `serve` failure-count increment is now logged.

@@ -456,6 +456,7 @@ public static class Commands
             });
         }
         IReadOnlySet<string>? shadowOnly = (a.Get("shadow-describe") ?? a.Get("describe-only")) is { } sdIds ? File.ReadAllLines(sdIds).Select(l => l.Trim()).Where(l => l.Length > 0 && !l.StartsWith('#')).ToHashSet(StringComparer.Ordinal) : null;
+        var bot = NetworkConfig.Resolve(cfg.Network);   // 2026-12-15: env wins over config
         var opts = new EngineOptions
         {
             OnlySubjects = shadowOnly,
@@ -465,6 +466,7 @@ public static class Commands
             Steps = ProcessStage.SupportedSteps(cfg),
             Stages = stages, Workers = workers, WorkerThreads = workerThreads, Threads = threads, Once = a.Has("once"), Gpu = gpu, ExitWhenIdle = exitIdle, ExitWhenDrained = a.Has("exit-when-drained"), RestartForVersion = a.Has("restart-for-version"),
             GpuFallback = gpuFlag,
+              RotateCommand = bot.RotateCommand, RotateTimeout = bot.RotateTimeout, BotRetry = bot.BotRetry, BotParkAfter = bot.ParkAfter, BotParkWindow = bot.ParkWindow, BotPark = bot.Park, BotBackoff = bot.Backoff,   // 2026-12-15
             FetchNext = DownloaderNode.FetchNext(http, downloader, nodeId),
             FetchSampled = DownloaderNode.FetchSampled(http, downloader, nodeId),
             HeadBuiltAt = async ct => (await SearchData.LoadAsync(store, paths, null, ct)) is { } head && head.CodesMissing <= 0 ? head.BuiltAt : null,   // 0.13.180: a head with uploads still without frame codes is behind (v540 left 75 uncoded and no build came, as no drama changed: every search took the centers route, 2026-12-10)
@@ -520,7 +522,8 @@ public static class Commands
         try { await engine.RunAsync(cts.Token); } finally { if (Shadow != null) { Shadow.Flush(); Console.Error.WriteLine($"indexnode: shadow run: {Shadow.BlockedWrites} aggregate writes dropped; the overlay is saved under {a.Get("out-local")}"); } }
         cts.Cancel();
         if (statusLoop != null) await statusLoop;
-        Log.Info("node stopped");
+        if (engine.BotBlocks > 0) Log.Info($"bot blocks: {engine.BotBlocks}, rotates: {engine.Rotates}, parks: {engine.Parks}");
+          Log.Info("node stopped");
         return engine.ExitedForUpdate ? ControlFile.ExitRestartForVersion : 0;   // 0.13.169: 75 tells what started the node to fetch the newest release and start it again
     }
 
@@ -1581,10 +1584,11 @@ internal const int StatusMaxPerMin = 2000;
                 case "node-name": file.NodeName = NodeConfig.SanitizeName(val); break;
                 case "ytdlp.command": file.Ytdlp = new YtDlpConfig { Command = ParseCommand(val) }; break;
                 case "ytdlp.js-runtime": (file.Ytdlp ??= new()).JsRuntime = val; break;
+                case var nk when nk.StartsWith("network."): NetworkKeys.Set(file, nk, val); break;
                 case "browser.exe": (file.Browser ??= new()).Exe = val; break;
                 case "browser.profile-dir": (file.Browser ??= new()).ProfileDir = val; break;
                 case "browser.port": (file.Browser ??= new()).Port = int.Parse(val); break;
-                default: throw new ArgumentException("unknown config key (budget, schedule, window, ai.base-url, ai.key, ai.text-model, ai.vision-model, ai.api, jobs, threads, storage.region, model-url, model-path, node-name, ytdlp.command, ytdlp.js-runtime, browser.exe, browser.profile-dir, browser.port)");
+                default: throw new ArgumentException("unknown config key (budget, schedule, window, ai.base-url, ai.key, ai.text-model, ai.vision-model, ai.api, jobs, threads, storage.region, model-url, model-path, node-name, ytdlp.command, ytdlp.js-runtime, browser.exe, browser.profile-dir, browser.port, network.rotate-command, network.rotate-timeout, network.bot-retry, network.bot-park-after, network.bot-park-window, network.bot-park, network.bot-backoff)");
             }
             file.Save();
             Console.WriteLine($"{key} saved{(key is "ai.key" or "serve.token" or "check.token" ? " (hidden)" : "")}");
