@@ -61,17 +61,8 @@ public static class JobsCommand
                 Console.WriteLine($"{id}: {(r.Changed > 0 ? "priority " + p : "unchanged (" + string.Join(", ", r.Skipped.Keys) + ")")}");
                 return r.Changed > 0 ? 0 : 1;
             }
-            case "retry":
-            {
-                var stage = a.Get("stage"); var subject = a.Positional.ElementAtOrDefault(1);
-                var q = subject != null ? await JobQueue.OpenForVideoAsync(store, paths, "cli", subject, default) : await Load(store, paths);
-                var at = Protocol.NowUtc();
-                var lines = q.Read(st => st.Subjects.Values.Where(s => subject == null || s.Id == subject).SelectMany(s => s.Entries.Values.Where(e => e.State == "failed" && (stage == null || e.Stage == stage) && e.Job?.Reason?.StartsWith("classify:", StringComparison.Ordinal) != true).Select(e => new QLine { T = "retry", S = s.Id, Stage = e.Stage, Due = at, At = at })).ToList());
-                if (lines.Count > 0) await q.AppendLinesAsync(lines, default);
-                foreach (var l in lines.Take(50)) Console.WriteLine($"requeued {l.Stage}/{l.S}");
-                Console.WriteLine($"{lines.Count} job(s) moved back to pending");
-                return 0;
-            }
+            case "retry":   // 0.13.208: --ids <file> / --job <id>... with --stage select strictly those subjects; --dry-run reads only; the bare form needs --all (see Retry.cs)
+                return await Retry.RunAsync(a, store, paths, Console.WriteLine, Console.Error.WriteLine);
             case "redo":
             {   // jobs redo --stage S --job ID [--job ID...] [--priority N] [--why text] [--dry-run]: a DONE entry of one stage goes pending again (the `retry` line `jobs retry` appends for a failed one); the log is only appended to
                 var stage = a.Get("stage"); var ids = (a.Multi.TryGetValue("job", out var jl) ? jl : []).Concat(a.Positional.Skip(1)).ToList();   // ids after the first --job (jobs redo --stage describe --job A B C) are positional
@@ -169,7 +160,7 @@ public static class JobsCommand
                 Console.WriteLine($"{id}: released (the next claim starts from the first unfinished step)");
                 return 0;
             }
-            default: throw new ArgumentException("jobs migrate --to log [--dry-run] | repair-steps [--dry-run] | list [--stage S] [--held ai] | priority <subject> N | retry [--stage S] [<subject>] | release <subject> | search-index [--dry-run] | add-step clip [--dry-run] [--limit N] [--priority P] [--ops-per-min N]");
+            default: throw new ArgumentException("jobs migrate --to log [--dry-run] | repair-steps [--dry-run] | list [--stage S] [--held ai] | priority <subject> N | retry (--stage S --ids <file> | --job <id>...) [--why text] [--dry-run] | retry <subject> [--stage S] | retry --all [--stage S] [--dry-run] | release <subject> | search-index [--dry-run] | add-step clip [--dry-run] [--limit N] [--priority P] [--ops-per-min N]");
         }
     }
 
