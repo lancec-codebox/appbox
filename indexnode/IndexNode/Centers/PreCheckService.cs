@@ -26,6 +26,8 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
     static SemaphoreSlim Share(PreCheckAnalyzer a, int n) { var g = new SemaphoreSlim(Math.Max(1, n)); a.CpuGate ??= g; return a.CpuGate; }
     readonly DateTimeOffset started = DateTimeOffset.UtcNow;
     int indexVersion = -1; long requests, failures, searches;
+    /// <summary>0.13.208: every increment of the failures counter writes one log line (the route and the error class, never the message: it can carry a URL), so the counter is always explainable from the log. The routes' answers are unchanged.</summary>
+    void CountFailure(string route, Exception e) { Interlocked.Increment(ref failures); Log.Info($"serve: {route} answered {(e is ArgumentException or JsonException or InvalidDataException or BadHttpRequestException or FormatException or OverflowException ? "400" : e is StorageBudgetExceeded ? "503" : e is InvalidOperationException ? "404/422" : "error")}: {e.GetType().Name}"); }
     /// <summary>0.13.55: when the published search index this serve looks things up in was built (its own cache: head.yaml is looked at every few minutes).</summary>
     public async Task<DateTimeOffset?> IndexBuiltAtAsync(CancellationToken ct) => (await index.GetAsync(store, paths, ct))?.BuiltAt;
 
@@ -413,7 +415,7 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
                 var rec = await AnalyzeAsync(meta, frames, audio, an, ex, c.RequestAborted);
                 return Results.Text(rec.ToJsonString(), "application/json");
             }
-            catch (Exception e) when (e is ArgumentException or JsonException or InvalidDataException or BadHttpRequestException) { Interlocked.Increment(ref failures); return Results.BadRequest(new { error = e.Message }); }
+            catch (Exception e) when (e is ArgumentException or JsonException or InvalidDataException or BadHttpRequestException) { CountFailure("/v1/precheck", e); return Results.BadRequest(new { error = e.Message }); }
             catch (OperationCanceledException) { return Results.StatusCode(499); }
             catch (Exception e) { Interlocked.Increment(ref failures); Log.Info("serve: request failed: " + Redact.Sas(e.ToString())); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 500); }
         });
@@ -580,10 +582,10 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
                 var res = await CheckAsync(id, (bool?)body["excludeSelf"] == true, c.RequestAborted);
                 return Results.Text(res.ToJsonString(), "application/json");
             }
-            catch (Exception e) when (e is ArgumentException or JsonException or InvalidDataException or BadHttpRequestException or FormatException) { Interlocked.Increment(ref failures); return Results.BadRequest(new { error = e.Message }); }
+            catch (Exception e) when (e is ArgumentException or JsonException or InvalidDataException or BadHttpRequestException or FormatException) { CountFailure("/v1/check", e); return Results.BadRequest(new { error = e.Message }); }
             catch (OperationCanceledException) { return Results.StatusCode(499); }
-            catch (StorageBudgetExceeded e) { Interlocked.Increment(ref failures); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 503); }
-            catch (InvalidOperationException e) when (e.Message.StartsWith("pre-check could not run", StringComparison.Ordinal)) { Interlocked.Increment(ref failures); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: e.Message.Contains("no sample.json", StringComparison.Ordinal) ? 404 : 422); }
+            catch (StorageBudgetExceeded e) { CountFailure("/v1/check", e); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 503); }
+            catch (InvalidOperationException e) when (e.Message.StartsWith("pre-check could not run", StringComparison.Ordinal)) { CountFailure("/v1/check", e); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: e.Message.Contains("no sample.json", StringComparison.Ordinal) ? 404 : 422); }
             catch (Exception e) { Interlocked.Increment(ref failures); Log.Info("serve: check failed: " + Redact.Sas(e.ToString())); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 500); }
         });
         app.MapPost("/v1/records", async (HttpContext c) =>
@@ -621,9 +623,9 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
                     Capture.Save("search", image, form.Files.GetFile("image")?.FileName, new JsonObject(new[] { "trim", "topCenters", "top", "maxUploads", "ranged", "route" }.Where(n => Field(n).Length > 0).Select(n => KeyValuePair.Create(n, (JsonNode?)Field(n)))), res);
                 return Results.Text(res.ToJsonString(), "application/json");
             }
-            catch (Exception e) when (e is ArgumentException or FormatException or OverflowException or InvalidDataException or BadHttpRequestException) { Interlocked.Increment(ref failures); return Results.BadRequest(new { error = e.Message }); }
+            catch (Exception e) when (e is ArgumentException or FormatException or OverflowException or InvalidDataException or BadHttpRequestException) { CountFailure("/v1/search", e); return Results.BadRequest(new { error = e.Message }); }
             catch (OperationCanceledException) { return Results.StatusCode(499); }
-            catch (StorageBudgetExceeded e) { Interlocked.Increment(ref failures); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 503); }
+            catch (StorageBudgetExceeded e) { CountFailure("/v1/search", e); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 503); }
             catch (Exception e) { Interlocked.Increment(ref failures); Log.Info("serve: search failed: " + Redact.Sas(e.ToString())); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 500); }
         });
         app.Use(async (c, next) =>

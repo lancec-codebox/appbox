@@ -137,7 +137,19 @@ public static class StageDeps
     static QEntry Make(string stage, string subject, int pri, string at) => new() { Stage = stage, State = "pending", Priority = pri, Due = "", Added = at, Job = new JobDescriptor { Stage = stage, JobId = subject, Priority = pri, AddedAt = at } };
 
     /// <summary>The entry a claim line creates for a derived stage (same for every node reading the log).</summary>
-    public static QEntry Materialize(QSubject s, string stage, string at)
+    public static QEntry? Materialize(QSubject s, string stage, string at)
+    {
+        if (stage == "process" && s.Entries.GetValueOrDefault("download") is null)
+        {   // 0.13.208: a claim for a subject with no download entry used to throw KeyNotFoundException here, taking the whole poll (and the route that polls) down. It is "dependency not done: download", the state the ready view shows: no entry is made, the replay goes on; logged once per subject.
+            if (Warned.TryAdd(s.Id, 0)) Log.Info($"queue: a claim for {s.Id} asks for {stage}, but the subject has no download entry (dependency not done: download); no {stage} entry made");
+            return null;
+        }
+        return MaterializeCore(s, stage, at);
+    }
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> Warned = new(StringComparer.Ordinal);
+    /// <summary>Tests: forget which subjects were already logged.</summary>
+    public static void ResetWarned() => Warned.Clear();
+    static QEntry MaterializeCore(QSubject s, string stage, string at)
         => stage == "process" ? MakeProcess(s, s.Entries["download"], at) : stage == ActorsIndexJobs.Stage ? new QEntry { Stage = stage, State = "pending", Due = "", Added = at, Job = ActorsIndexJobs.NewJob(DateTimeOffset.Parse(at.Length > 0 ? at : Protocol.NowUtc(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal)) }
         : Make(stage, s.Id, s.Entries.GetValueOrDefault("group")?.Priority ?? 0, at);
 }
