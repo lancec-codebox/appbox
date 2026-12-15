@@ -1,3 +1,5 @@
+## 0.13.207
+- `indexnode jobs redo --stage S --job ID [--job ID...] [--priority N] [--why text] [--dry-run]`: a DONE entry of one stage goes pending again by one appended `retry` line per id (the line `jobs retry` writes for a failed one); the queue log is only appended to. `--dry-run` prints what it would append and writes nothing.
 ## 0.13.206
 - A missing `vectors.json` (a sample from an older node) is an expected miss (`StoreMeter.ExpectAbsent`), not a failed store op, so `serve check` no longer counts it as a failure.
 
