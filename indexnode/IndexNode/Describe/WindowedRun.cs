@@ -131,7 +131,7 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
     /// <summary>0.13.172: the HttpClient for Copilot writer calls (tests); default the process's shared CopilotAi client.</summary>
     public HttpClient? CopilotHttp { get; init; }
 
-    static void Save(string file, JsonNode? n) => File.WriteAllText(file, n?.ToJsonString(Roster.Pretty) ?? "null");
+    static void Save(string file, JsonNode? n) => TextFile.WriteAllText(file, n?.ToJsonString(Roster.Pretty) ?? "null");
     static JsonObject? Load(string file) => File.Exists(file) ? JsonNode.Parse(File.ReadAllText(file)) as JsonObject : null;
 
     void Log(JsonObject rec) { if (callsFile.Length == 0) return; lock (lk) File.AppendAllText(callsFile, rec.ToJsonString(new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }) + "\n"); }
@@ -198,12 +198,12 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
                 {
                     var (status, text) = await client.PostRawAsync(cfg.WriterApi == "chat" ? "/chat/completions" : "/responses", (JsonObject)body.DeepClone(), ct);
                     if (status is >= 200 and < 300) { d = JsonNode.Parse(text) as JsonObject; break; }
-                    if ((status != 429 && status < 500) || waited > 900) { err = $"HTTP {status}: {Redact.Sas(text.Length > 300 ? text[..300] : text)}"; break; }
+                    if ((status != 429 && status < 500) || waited > 900) { err = $"HTTP {status}: {Redact.Sas(text.Length > 300 ? text.Head(300) : text)}"; break; }
                     var w = Math.Min(20 * attempt, 120); await sleep(TimeSpan.FromSeconds(w), ct); waited += w;
                 }
                 catch (Exception e) when (e is HttpRequestException or TaskCanceledException or JsonException && !ct.IsCancellationRequested)
                 {
-                    if (waited > 900) { err = e.Message.Length > 300 ? e.Message[..300] : e.Message; break; }
+                    if (waited > 900) { err = e.Message.Length > 300 ? e.Message.Head(300) : e.Message; break; }
                     await sleep(TimeSpan.FromSeconds(20), ct); waited += 20;
                 }
             }
@@ -294,9 +294,9 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
             if (r.Last is AiRateLimitException rl) LimitHold = rl.RetryAfter is { } ra && ra > TimeSpan.Zero ? ra : DefaultHold;
             if (r.Filtered.Count > 0 && r.Filtered.Count == list.Count) FilterRefusal = r.Filtered;   // 0.13.204: every endpoint answered the content-filter 400
             var m = "no reviewer endpoint answered: " + string.Join("; ", r.Tried);
-            return ((null, r.Last is AiRateLimitException ? "usage limit: " + m : (m.Length > 300 ? m[..300] : m)), null, null, r.Tried);
+            return ((null, r.Last is AiRateLimitException ? "usage limit: " + m : (m.Length > 300 ? m.Head(300) : m)), null, null, r.Tried);
         }
-        catch (Exception e) when (!ct.IsCancellationRequested) { return ((null, e.Message.Length > 300 ? e.Message[..300] : e.Message), null, null, []); }
+        catch (Exception e) when (!ct.IsCancellationRequested) { return ((null, e.Message.Length > 300 ? e.Message.Head(300) : e.Message), null, null, []); }
     }
 
     /// <summary>The fix-up call: one call through AiClient, tool record_fixes forced, to the fix-up base URL (Foundry: Responses; claude-serve: chat). (fixes, null) or (null, why it was skipped).</summary>
@@ -537,7 +537,7 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
                 if (FilterRefusal is { } fr)
                 {   // 0.13.204 (owner, standing: never refuse an entry): every endpoint refused the prompt (content filter 400): the entry is still written, unfixed, with a fixup-refused problem record
                     var msg = string.Join(" | ", fr);
-                    res["fixupRefused"] = new JsonObject { ["endpoints"] = new JsonArray(cfg.FixupList().Select(e => (JsonNode?)(e.Name + " " + Endpoint(e.BaseUrl))).ToArray()), ["message"] = msg.Length > 600 ? msg[..600] : msg };
+                    res["fixupRefused"] = new JsonObject { ["endpoints"] = new JsonArray(cfg.FixupList().Select(e => (JsonNode?)(e.Name + " " + Endpoint(e.BaseUrl))).ToArray()), ["message"] = msg.Length > 600 ? msg.Head(600) : msg };
                     res["fixup"] = "refused: every reviewer endpoint answered the content filter (HTTP 400)";
                 }
                 errorLine(FixupErrorLine(res)!);

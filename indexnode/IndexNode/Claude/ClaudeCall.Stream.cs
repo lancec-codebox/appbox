@@ -69,7 +69,7 @@ public sealed partial class ClaudeCall
         return m.Success && long.TryParse(m.Groups[1].Value, out var t) ? Math.Max(1, t - DateTimeOffset.UtcNow.ToUnixTimeSeconds()).ToString() : null;
     }
 
-    static string Short(string? s, int n = 200) => s is null ? "" : s.Length > n ? s[..n] + "..." : s;
+    static string Short(string? s, int n = 200) => s is null ? "" : s.Length > n ? s.Head(n) + "..." : s;
 
     /// <summary>Starts the CLI, reads its stream until the outcome is known or the process ends, and leaves no process behind.</summary>
     public async Task<CallOutcome> RunAsync(string exe, string mcpUrl, TimeSpan timeout, CancellationToken ct)

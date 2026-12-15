@@ -22,7 +22,7 @@ public static class Leads
 
     /// <summary>Folded for comparing: width/dash fold, traditional to simplified Chinese (OpenCC t2s, so 張紫琳 equals 张紫琳), lower case, one space.</summary>
     static string Norm(string s) => System.Text.RegularExpressions.Regex.Replace(OpenCc.T2S.Convert(Entry.Fold(s)).ToLowerInvariant(), @"\s+", " ").Trim();
-    static string One(string t) { t = System.Text.RegularExpressions.Regex.Replace(t.Replace('\r', ' ').Replace('\n', ' '), @"\s+", " ").Trim(); return t.Length > PerComment ? t[..PerComment] + "..." : t; }
+    static string One(string t) { t = System.Text.RegularExpressions.Regex.Replace(t.Replace('\r', ' ').Replace('\n', ' '), @"\s+", " ").Trim(); return t.Length > PerComment ? t.Head(PerComment) + "..." : t; }
 
     /// <summary>
     /// All comments and replies as one block: duplicates (the same text, folded and lower-cased) dropped once, a reply under its parent (a reply whose parent is missing stands alone), each as

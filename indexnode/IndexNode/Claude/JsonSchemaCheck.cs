@@ -71,5 +71,5 @@ public static class JsonSchemaCheck
         _ => true,   // an unknown type name is not ours to refuse
     };
 
-    static string Short(JsonNode? v) { var s = v?.ToJsonString() ?? "null"; return s.Length > 80 ? s[..80] + "..." : s; }
+    static string Short(JsonNode? v) { var s = v?.ToJsonString() ?? "null"; return s.Length > 80 ? s.Head(80) + "..." : s; }
 }

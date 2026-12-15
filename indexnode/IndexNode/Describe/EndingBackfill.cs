@@ -27,7 +27,7 @@ public static class EndingBackfill
         return sb.ToString();
     }
 
-    static string Cut(string s, int n, bool fromEnd = false) => s.Length <= n ? s : fromEnd ? "…" + s[^n..] : s[..n] + "…";
+    static string Cut(string s, int n, bool fromEnd = false) => s.Length <= n ? s : fromEnd ? "…" + s.Tail(n) : s.Head(n) + "…";
 
     /// <summary>The cues that start in the last <paramref name="seconds"/> of the text, as "[m:ss] text" lines.</summary>
     public static string Tail(IReadOnlyList<ShapeCue> cues, double duration, int seconds = TailSeconds)

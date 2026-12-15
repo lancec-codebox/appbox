@@ -159,6 +159,8 @@ public static class Program
 
     public static async Task<int> Main(string[] argv)
     {
+        // UTF-8 on the console, in and out (Windows defaults to the OEM code page, which cannot hold most of what a drama's text holds)
+        try { Console.OutputEncoding = Console.InputEncoding = TextFile.Utf8; } catch (IOException) { }
         try
         {
             // 0.13.34: a background task nobody awaited (an HTTP copy into a file that hits a full disk) must not take the node down: it is logged and observed

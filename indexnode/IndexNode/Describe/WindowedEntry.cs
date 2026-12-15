@@ -60,7 +60,7 @@ public static class WindowedEntry
         Cast.Collapse(cast["cast"] as JsonArray ?? [], gone, faces["faces"] as JsonArray);
         var v3 = Path.Combine(dir, Sub);
         if (Directory.Exists(v3)) Directory.Delete(v3, true);
-        void Put(string rel, JsonNode n) { var f = Path.Combine(v3, rel); Directory.CreateDirectory(Path.GetDirectoryName(f)!); File.WriteAllText(f, n.ToJsonString(Pretty)); }
+        void Put(string rel, JsonNode n) { var f = Path.Combine(v3, rel); Directory.CreateDirectory(Path.GetDirectoryName(f)!); TextFile.WriteAllText(f, n.ToJsonString(Pretty)); }
         Put("gate.json", gate!.DeepClone());
         Put(Roster.CheckedFile, roster!.DeepClone());
         Put(Path.Combine("faces", "checked.json"), faces.DeepClone());

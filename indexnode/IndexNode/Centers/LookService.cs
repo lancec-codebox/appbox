@@ -426,7 +426,7 @@ public sealed class LookServer(IStore store, Paths paths, Tools tools, HttpClien
         if (verdict is not ("real" or "ai")) throw new ArgumentException("the verdict is real or ai");
         var who = "app" + (string.IsNullOrWhiteSpace(by) ? "" : ":" + new string(by.Trim().Where(c => char.IsLetterOrDigit(c) || c is '-' or '_' or '.').Take(40).ToArray()));
         var (proc, dl) = await QueuesAsync(ct);
-        var r = await AiHold.SetVerdictAsync(proc, dl, store, paths, upload, verdict, string.IsNullOrWhiteSpace(reason) ? null : reason.Trim()[..Math.Min(200, reason.Trim().Length)], who, false, ct);
+        var r = await AiHold.SetVerdictAsync(proc, dl, store, paths, upload, verdict, string.IsNullOrWhiteSpace(reason) ? null : reason.Trim().Head(200), who, false, ct);
         Log.Info($"serve: verdict {upload} {verdict} by {who}: released [{string.Join(", ", r.Released)}], held [{string.Join(", ", r.Held)}]{(r.Known ? "" : " (no video.json: nothing recorded)")}");
         return new JsonObject { ["upload"] = upload, ["verdict"] = verdict, ["recorded"] = r.Known, ["released"] = new JsonArray(r.Released.Select(x => (JsonNode?)JsonValue.Create(x)).ToArray()), ["held"] = new JsonArray(r.Held.Select(x => (JsonNode?)JsonValue.Create(x)).ToArray()) };
     }
@@ -487,7 +487,7 @@ public sealed class LookServer(IStore store, Paths paths, Tools tools, HttpClien
             var scope = Text(o["scope"]); if (scope is not (null or "upload" or "drama")) throw new ArgumentException("scope: upload or drama");
             bool exclude = o["exclude"] is JsonValue ev && ev.TryGetValue<bool>(out var eb) ? eb : throw new ArgumentException("exclude: true or false");
             var by = Text(o["by"]); var who = "app" + (string.IsNullOrWhiteSpace(by) ? "" : ":" + new string(by.Trim().Where(ch => char.IsLetterOrDigit(ch) || ch is '-' or '_' or '.').Take(40).ToArray()));
-            var why = Text(o["reason"]) is { Length: > 0 } rs ? rs.Trim()[..Math.Min(200, rs.Trim().Length)] : "ai";
+            var why = Text(o["reason"]) is { Length: > 0 } rs ? rs.Trim().Head(200) : "ai";
             var (drama, ids) = scope == "drama" ? SearchExclusions.DramaOf((await index.GetAsync(store, paths, c.RequestAborted))?.Catalog, up) : (null, [up]);
             List<string> done;
             try { done = await Excluded.SetAsync(store, ids, exclude, who, why, c.RequestAborted); }

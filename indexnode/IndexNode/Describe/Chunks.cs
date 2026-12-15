@@ -112,10 +112,10 @@ public static class Chunks
             sb.AppendLine(pf.Fill("rules", ("coreStart", Sec(p.CoreStart)), ("coreEnd", Sec(p.CoreEnd))).TrimEnd()).AppendLine();
             sb.AppendLine(pf.Fill("answer", ("piece", p.N.ToString())).TrimEnd());
             var file = Path.Combine(dir, Folder, $"{p.N:D2}.prompt.md");
-            File.WriteAllText(file, sb.ToString());
+            TextFile.WriteAllText(file, sb.ToString());
             index.Add(new JsonObject { ["piece"] = p.N, ["start"] = p.Start, ["end"] = p.End, ["coreStart"] = p.CoreStart, ["coreEnd"] = p.CoreEnd, ["cues"] = mine.Count, ["promptChars"] = sb.Length });
         }
-        File.WriteAllText(Path.Combine(dir, Folder, "pieces.json"), new JsonObject { ["v"] = 1, ["promptVersion"] = pf.Version, ["minutes"] = minutes, ["overlap"] = overlap, ["pieces"] = index }.ToJsonString(Roster.Pretty));
+        TextFile.WriteAllText(Path.Combine(dir, Folder, "pieces.json"), new JsonObject { ["v"] = 1, ["promptVersion"] = pf.Version, ["minutes"] = minutes, ["overlap"] = overlap, ["pieces"] = index }.ToJsonString(Roster.Pretty));
         return pieces;
     }
 
@@ -226,11 +226,11 @@ public static class Chunks
         }
         var claims = new JsonArray(pieces.SelectMany(pc => ((JsonArray)pc["claims"]!).OfType<JsonObject>().Select(c => (Piece: (int)pc["piece"]!, C: c))).OrderBy(x => (double?)x.C["at"] ?? 0)
             .Select(x => (JsonNode?)new JsonObject { ["piece"] = x.Piece, ["claim"] = (string)x.C["claim"]!, ["times"] = x.C["times"]!.DeepClone() }).ToArray());
-        File.WriteAllText(Path.Combine(dir, "faces.characters.json"), new JsonObject { ["v"] = 1, ["pieces"] = pieces.Count, ["faces"] = faces }.ToJsonString(Roster.Pretty));
-        File.WriteAllText(Path.Combine(dir, "claims.json"), new JsonObject { ["v"] = 1, ["claims"] = claims }.ToJsonString(Roster.Pretty));
+        TextFile.WriteAllText(Path.Combine(dir, "faces.characters.json"), new JsonObject { ["v"] = 1, ["pieces"] = pieces.Count, ["faces"] = faces }.ToJsonString(Roster.Pretty));
+        TextFile.WriteAllText(Path.Combine(dir, "claims.json"), new JsonObject { ["v"] = 1, ["claims"] = claims }.ToJsonString(Roster.Pretty));
         sb.AppendLine().AppendLine($"Claims ({claims.Count}):");
         foreach (var c in claims.OfType<JsonObject>()) sb.AppendLine($"- [{string.Join(", ", ((JsonArray)c["times"]!).Select(x => (string)x!))}] {c["claim"]}");
-        File.WriteAllText(Path.Combine(dir, "join.txt"), sb.ToString());
+        TextFile.WriteAllText(Path.Combine(dir, "join.txt"), sb.ToString());
         return sb.ToString();
     }
 
@@ -289,7 +289,7 @@ public static class Chunks
             }
             sb.AppendLine(pf.Fill("rules", ("face", face.ToString())).TrimEnd()).AppendLine();
             sb.AppendLine(pf.Fill("answer", ("face", face.ToString())).TrimEnd());
-            File.WriteAllText(Path.Combine(dir, Folder, $"face_{face:D2}.prompt.md"), sb.ToString());
+            TextFile.WriteAllText(Path.Combine(dir, Folder, $"face_{face:D2}.prompt.md"), sb.ToString());
         }
         return ask;
     }
@@ -366,8 +366,8 @@ public static class Chunks
         text.AppendLine(pf.Text("rules").TrimEnd()).AppendLine();
         text.AppendLine(pf.Text("answer").TrimEnd());
         Flush();
-        File.WriteAllText(Path.Combine(outDir, "prompt.json"), blocks.ToJsonString(Roster.Pretty));
-        File.WriteAllText(Path.Combine(outDir, "prompt.md"), md.ToString());
+        TextFile.WriteAllText(Path.Combine(outDir, "prompt.json"), blocks.ToJsonString(Roster.Pretty));
+        TextFile.WriteAllText(Path.Combine(outDir, "prompt.md"), md.ToString());
         return seen.Select(s => s.Face).ToList();
     }
 
@@ -425,5 +425,5 @@ public static class Chunks
         return new Result(new JsonObject { ["v"] = 1, ["faces"] = pairs }, errors, notes, sb.ToString());
     }
 
-    static string Trunc(string s, int n) => s.Length <= n ? s : s[..n] + "...";
+    static string Trunc(string s, int n) => s.Length <= n ? s : s.Head(n) + "...";
 }

@@ -39,8 +39,8 @@ public static class Summary
         var desc = Head() + pf.Fill("claims", ("which", $"What happens in the opening (the first {Math.Round(openingShare * 100)}% of the drama, up to {TimeSpan.FromSeconds(cut):h\\:mm\\:ss})"), ("count", opening.Count.ToString()), ("claims", List(opening))).TrimEnd()
             + "\n\n" + pf.Fill("descRules", ("youtube", youtube)).TrimEnd() + "\n\n" + pf.Text("descAnswer").TrimEnd() + "\n";
         Directory.CreateDirectory(Path.Combine(dir, Folder));
-        var pFile = Path.Combine(dir, Folder, "plot.prompt.md"); File.WriteAllText(pFile, plot);
-        var dFile = Path.Combine(dir, Folder, "description.prompt.md"); File.WriteAllText(dFile, desc);
+        var pFile = Path.Combine(dir, Folder, "plot.prompt.md"); TextFile.WriteAllText(pFile, plot);
+        var dFile = Path.Combine(dir, Folder, "description.prompt.md"); TextFile.WriteAllText(dFile, desc);
         return (pFile, dFile);
     }
 
