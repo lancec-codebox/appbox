@@ -166,18 +166,18 @@ public sealed class JobQueue
     public const int MovedVersion = 2;
 
     /// <summary>0.13.26: opens (loads) the queue a command works on. Processing is what <c>new JobQueue(store, paths)</c> follows to after the split; the FULL download queue (host one-offs only: sources, priority, classify, enqueue; the breaker's --storage-max applies) is jobs/download/. Before the split both are the one queue.</summary>
-    public static async Task<JobQueue> OpenAsync(IStore store, Paths paths, string node, bool download, CancellationToken ct)
+    public static async Task<JobQueue> OpenAsync(IStore store, Paths paths, string node, bool download, CancellationToken ct, bool readOnly = false)
     {
         var root = await ResolveAsync(store, paths, ct);
-        var q = new JobQueue(store, download && !root.IsLegacyLayout ? paths.DownloadQueue : paths, node); await q.LoadAsync(ct); return q;
+        var q = new JobQueue(store, download && !root.IsLegacyLayout ? paths.DownloadQueue : paths, node) { ReadOnly = readOnly }; await q.LoadAsync(ct); return q;
     }
 
     /// <summary>Commands that take a video id: the processing queue first, then the full download queue; the processing queue when neither knows it.</summary>
-    public static async Task<JobQueue> OpenForVideoAsync(IStore store, Paths paths, string node, string id, CancellationToken ct)
+    public static async Task<JobQueue> OpenForVideoAsync(IStore store, Paths paths, string node, string id, CancellationToken ct, bool readOnly = false)
     {
-        var pq = await OpenAsync(store, paths, node, false, ct);
+        var pq = await OpenAsync(store, paths, node, false, ct, readOnly);
         if (pq.Read(s => s.Get(id)) != null || (await ResolveAsync(store, paths, ct)).IsLegacyLayout) return pq;
-        var dq = await OpenAsync(store, paths, node, true, ct);
+        var dq = await OpenAsync(store, paths, node, true, ct, readOnly);
         return dq.Read(s => s.Get(id)) != null ? dq : pq;
     }
     private readonly SemaphoreSlim gate = new(1, 1);
@@ -188,6 +188,8 @@ public sealed class JobQueue
     public string NodeId { get; }
 
     private readonly bool downloader;
+    /// <summary>0.13.208: a read-only queue (the dry runs of the jobs commands): loads the snapshot and the log range and nothing else. It never creates a segment, never writes the snapshot, and refuses every append.</summary>
+    public bool ReadOnly { get; init; }
     /// <summary><paramref name="downloader"/>: a node that only downloads reads the work queue (jobs/download/work/) after the split, never the processing queue or the full download queue.</summary>
     public JobQueue(IStore store, Paths paths, string nodeId, Func<DateTimeOffset>? clock = null, bool downloader = false)
     { this.store = store; this.paths = paths; NodeId = nodeId; this.clock = clock ?? (() => DateTimeOffset.UtcNow); this.downloader = downloader; }
@@ -231,7 +233,7 @@ public sealed class JobQueue
             {
                 lock (stateLock) state = new();
                 seg = 1; off = 0; blocks = 0; snapSeg = 1; snapEtag = null;
-                await store.CreateAppendBlobAsync(paths.QueueSegment(1), true, ct);
+                if (!ReadOnly) await store.CreateAppendBlobAsync(paths.QueueSegment(1), true, ct);
             }
             loaded = true;
             await PollCoreAsync(ct);
@@ -259,6 +261,7 @@ public sealed class JobQueue
                 // step (2) of a rollover: the segment after a sealed one is created with If-None-Match: * (whoever gets here first; the others see it exist)
                 if (off == 0)
                 {
+                    if (ReadOnly) return applied;
                     bool made = await store.CreateAppendBlobAsync(paths.QueueSegment(seg), true, ct); if (seg == 1) return applied;
                     // 0.13.26: the name is taken but is no append blob (the split's marker where a pre-split node would continue): this node must not go on writing there
                     if (!made && (await store.ReadAppendAsync(paths.QueueSegment(seg), 0, 1, ct)).NotFound) throw new InvalidDataException($"queue segment {paths.QueueSegment(seg)} is not an append blob: the queue moved (see jobs/moved.json); update indexnode");
@@ -303,6 +306,7 @@ public sealed class JobQueue
         try
         {
             if (!loaded) throw new InvalidOperationException("the queue is not loaded");
+            if (ReadOnly) throw new InvalidOperationException("the queue was opened read-only (a dry run): nothing may be appended");
             for (int attempt = 0; attempt < 50; attempt++)
             {
                 List<QLine>? lines; lock (stateLock) lines = decide(state);
@@ -380,7 +384,7 @@ public sealed class JobQueue
     /// </summary>
     private async Task EnsureSnapshotAsync(CancellationToken ct)
     {
-        if (!loaded || snapSeg >= seg) return;
+        if (!loaded || snapSeg >= seg || ReadOnly) return;
         try
         {
             byte[] data; lock (stateLock) data = QueueState.Pack(state.ToSnapshot(seg, off, blocks, NowUtc(), clock(), paths.IsLegacyLayout ? 1 : 2));
