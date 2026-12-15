@@ -158,7 +158,7 @@ public static class DescribeProblems
             rows.Add(row);
         }
         foreach (var f in (claims ?? []).OfType<JsonObject>().Where(f => (bool?)f["applied"] != true && f["dropped"] != null))
-            rows.Add(Row("check:fixup-refused", "story", "plotOutline", $"the fix-up wanted claim fix {f.ToJsonString()[..Math.Min(300, f.ToJsonString().Length)]}; our guard refused it: {S(f["dropped"])}",
+            rows.Add(Row("check:fixup-refused", "story", "plotOutline", $"the fix-up wanted claim fix {f.ToJsonString().Head(300)}; our guard refused it: {S(f["dropped"])}",
                 null, ["plotOutline", "description"], f["times"]?.DeepClone() as JsonArray));
         return rows;
     }
@@ -301,7 +301,7 @@ public static class DescribeProblems
 
     /// <summary>problems.json in the run folder: the counts, the rows, the repair call's model, seconds and tokens when one ran.</summary>
     public static void Save(string dir, List<JsonObject> rows, Counts n, JsonObject? repair)
-        => System.IO.File.WriteAllText(Path.Combine(dir, File), new JsonObject
+        => TextFile.WriteAllText(Path.Combine(dir, File), new JsonObject
         {
             ["v"] = 1, ["found"] = n.Found, ["repaired"] = n.Repaired, ["standing"] = n.Standing, ["open"] = n.Open, ["repair"] = repair,
             ["problems"] = new JsonArray(rows.Select(r => (JsonNode?)r.DeepClone()).ToArray()),

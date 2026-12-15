@@ -83,11 +83,11 @@ public static class Story
         if (blocks.Count > 0)
         {
             blocks.Add(new JsonObject { ["type"] = "text", ["text"] = sb.ToString() });
-            File.WriteAllText(Path.Combine(dir, Folder, "prompt.json"), blocks.ToJsonString(Roster.Pretty));
+            TextFile.WriteAllText(Path.Combine(dir, Folder, "prompt.json"), blocks.ToJsonString(Roster.Pretty));
             var all = string.Concat(blocks.Select(b => (string?)b!["type"] == "text" ? (string)b["text"]! : $"[image {b["path"]}]" + Environment.NewLine));
-            var mf = Path.Combine(dir, Folder, "prompt.frames.md"); File.WriteAllText(mf, all); return Path.Combine(dir, Folder, "prompt.json");
+            var mf = Path.Combine(dir, Folder, "prompt.frames.md"); TextFile.WriteAllText(mf, all); return Path.Combine(dir, Folder, "prompt.json");
         }
-        var file = Path.Combine(dir, Folder, "prompt.md"); File.WriteAllText(file, sb.ToString());
+        var file = Path.Combine(dir, Folder, "prompt.md"); TextFile.WriteAllText(file, sb.ToString());
         return file;
     }
 
@@ -106,8 +106,8 @@ public static class Story
             var text = (string?)c["claim"] ?? ""; if (text.Length == 0) continue;
             var times = (c["times"] as JsonArray)?.Select(x => (string?)x ?? "").Where(x => x.Length > 0).ToList() ?? [];
             var off = times.Where(t => !Near(t)).ToList(); bad += off.Count;
-            if (off.Count > 0) notes.Add($"\"{(text.Length > 50 ? text[..50] + "..." : text)}\": time(s) at no line: {string.Join(", ", off)}");
-            if (text.Any(ch => ch >= '㐀' && ch <= '鿿')) notes.Add($"\"{(text.Length > 50 ? text[..50] + "..." : text)}\": Chinese in the claim");
+            if (off.Count > 0) notes.Add($"\"{(text.Length > 50 ? text.Head(50) + "..." : text)}\": time(s) at no line: {string.Join(", ", off)}");
+            if (text.Any(ch => ch >= '㐀' && ch <= '鿿')) notes.Add($"\"{(text.Length > 50 ? text.Head(50) + "..." : text)}\": Chinese in the claim");
             claims.Add(new JsonObject { ["claim"] = text, ["times"] = new JsonArray(times.Select(x => (JsonNode?)JsonValue.Create(x)).ToArray()) });
             sb.AppendLine($"- [{string.Join(", ", times)}] {text}");
         }
@@ -116,7 +116,7 @@ public static class Story
         if (claims.Count == 0) errors.Add("no claims");
         else if (claims.Count < MinClaims) errors.Add($"only {claims.Count} claim(s) (at least {MinClaims}): no answer");
         else if (claims.Count < 20) notes.Add($"only {claims.Count} claims");
-        foreach (var m in meta) errors.Add($"a claim about the text, not the story: \"{(m.Length > 80 ? m[..80] + "..." : m)}\"");
+        foreach (var m in meta) errors.Add($"a claim about the text, not the story: \"{(m.Length > 80 ? m.Head(80) + "..." : m)}\"");
         return new Chunks.Result(new JsonObject { ["v"] = 1, ["claims"] = claims, ["stats"] = new JsonObject { ["claims"] = claims.Count, ["timesAtNoLine"] = bad } }, errors, notes, sb.ToString());
     }
 }

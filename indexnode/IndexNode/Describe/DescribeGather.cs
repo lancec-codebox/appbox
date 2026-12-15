@@ -65,9 +65,9 @@ public static class DescribeGather
         var youtube = $"\n  title: {(string?)yt?["title"]}\n  description: {((string?)yt?["description"] ?? "(none)").Replace("\n", "\n  ")}";
         var s = PromptFile.Load("summary"); var c = PromptFile.Load("cast");
         Directory.CreateDirectory(Path.Combine(dir, Summary.Folder)); Directory.CreateDirectory(Path.Combine(dir, Cast.Folder));
-        File.WriteAllText(Path.Combine(dir, Summary.Folder, "plot.prompt.md"), s.Fill("plotRules", ("soft", Summary.SoftWords.ToString())).TrimEnd() + "\n\n" + s.Text("plotAnswer").TrimEnd() + "\n");
-        File.WriteAllText(Path.Combine(dir, Summary.Folder, "description.prompt.md"), s.Fill("descRules", ("youtube", youtube)).TrimEnd() + "\n\n" + s.Text("descAnswer").TrimEnd() + "\n");
-        File.WriteAllText(Path.Combine(dir, Cast.Folder, "prompt.md"), c.Text("rules").TrimEnd() + "\n\n" + c.Text("answer").TrimEnd() + "\n");
+        TextFile.WriteAllText(Path.Combine(dir, Summary.Folder, "plot.prompt.md"), s.Fill("plotRules", ("soft", Summary.SoftWords.ToString())).TrimEnd() + "\n\n" + s.Text("plotAnswer").TrimEnd() + "\n");
+        TextFile.WriteAllText(Path.Combine(dir, Summary.Folder, "description.prompt.md"), s.Fill("descRules", ("youtube", youtube)).TrimEnd() + "\n\n" + s.Text("descAnswer").TrimEnd() + "\n");
+        TextFile.WriteAllText(Path.Combine(dir, Cast.Folder, "prompt.md"), c.Text("rules").TrimEnd() + "\n\n" + c.Text("answer").TrimEnd() + "\n");
         rules.WriteTagsPrompt(dir, "");
     }
 
@@ -75,7 +75,7 @@ public static class DescribeGather
     public static bool FacesPrompt(string dir, JsonObject roster)
     {
         if (!File.Exists(Path.Combine(dir, "faces.json"))) return false;
-        File.WriteAllText(Path.Combine(dir, Roster.CheckedFile), roster.ToJsonString(Roster.Pretty));
+        TextFile.WriteAllText(Path.Combine(dir, Roster.CheckedFile), roster.ToJsonString(Roster.Pretty));
         return Chunks.FacesPrompt(dir, Scenes, 6, SheetWidth).Count > 0;
     }
 }

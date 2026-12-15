@@ -19,7 +19,7 @@ public static class AiJson
     /// <summary>The original request plus the failed reply and why it failed, asking for a corrected object.</summary>
     public static JsonNode WithError(JsonNode content, string reply, string error)
     {
-        var note = "\n\nYour previous answer could not be used: " + error + "\nPrevious answer (start):\n" + (reply.Length > 1500 ? reply[..1500] : reply)
+        var note = "\n\nYour previous answer could not be used: " + error + "\nPrevious answer (start):\n" + (reply.Length > 1500 ? reply.Head(1500) : reply)
                  + "\nAnswer again with ONLY the corrected, complete JSON object.";
         if (content is JsonArray parts) { var c = (JsonArray)parts.DeepClone(); c.Add(new JsonObject { ["type"] = "text", ["text"] = note.TrimStart() }); return c; }
         return JsonValue.Create(content.GetValue<string>() + note)!;
@@ -37,7 +37,7 @@ public static class AiJson
         throw new FormatException($"the AI reply did not parse after {Retries + 1} tries: {err!.Message}");
     }
 
-    public static string Short(string s) => s.Length > 160 ? s[..160] + "..." : s;
+    public static string Short(string s) => s.Length > 160 ? s.Head(160) + "..." : s;
 }
 
 /// <summary>One batched AI call: its prompt text and the image files it carries.</summary>
@@ -139,7 +139,7 @@ public static class Describe
         calls = calls.Select(c => new { name = c.Name, model = c.Model, prompt = c.Prompt, images = c.Images.Select(i => new { label = i.Label, file = i.File, bytes = File.Exists(i.File) ? new FileInfo(i.File).Length : 0 }) }),
     }, new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
 
-    static string Trunc(string s, int n) => s.Length <= n ? s : s[..n] + "…";
+    static string Trunc(string s, int n) => s.Length <= n ? s : s.Head(n) + "…";
 
     /// <summary>Pulls the JSON object out of a model reply (code fences and chatter tolerated).</summary>
     public static JsonObject ParseObject(string reply)
@@ -270,7 +270,7 @@ public static class Describe
         var kind = (Txt(e["kind"]) ?? "").Trim().ToLowerInvariant();
         var signs = new JsonArray();
         foreach (var s in (e["signs"] as JsonArray) ?? [])
-            if (signs.Count < 6 && (Txt(s)?.Trim() ?? "") is { Length: > 0 } c) signs.Add(c.Length > 120 ? c[..120] : c);
+            if (signs.Count < 6 && (Txt(s)?.Trim() ?? "") is { Length: > 0 } c) signs.Add(c.Length > 120 ? c.Head(120) : c);
         return new JsonObject
         {
             ["kind"] = EndingKinds.Contains(kind) ? kind : null,

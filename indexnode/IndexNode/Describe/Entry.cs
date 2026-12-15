@@ -61,7 +61,7 @@ public static class Entry
     /// </summary>
     public static List<string> CommentsNamingActors(IReadOnlyList<Comment> comments, int max = 20)
     {
-        static string One(string t) { t = t.Replace('\n', ' ').Trim(); return t.Length > 300 ? t[..300] + "..." : t; }
+        static string One(string t) { t = t.Replace('\n', ' ').Trim(); return t.Length > 300 ? t.Head(300) + "..." : t; }
         var replies = comments.Where(c => c.Parent != "root").GroupBy(c => c.Parent).ToDictionary(g => g.Key, g => g.ToList());
         var res = new List<string>(); var seen = new HashSet<string>();
         foreach (var c in comments)
@@ -149,27 +149,27 @@ public static class Entry
                 // the label is the uploader's and can be wrong (8FIX2oCdyEY: an English track labelled zh-Hant): the file is named by the language of its text
                 var label = Path.GetFileNameWithoutExtension(f); var lang = TrackLanguage(sc.Select(c => c.Text)) is { } det && det != label.Split('-')[0] ? det : label;
                 var name = $"subs.{lang}.txt"; for (int k = 2; File.Exists(Path.Combine(outDir, name)) && subs.Any(x => x.Contains(name)); k++) name = $"subs.{lang}-{k}.txt";
-                File.WriteAllText(Path.Combine(outDir, name), string.Join('\n', sc.Select(c => $"[{Clock(c.Start)}] {c.Text.Replace('\n', ' ')}")) + "\n");
+                TextFile.WriteAllText(Path.Combine(outDir, name), string.Join('\n', sc.Select(c => $"[{Clock(c.Start)}] {c.Text.Replace('\n', ' ')}")) + "\n");
                 tracks.Add((lang, sc));
-                File.WriteAllText(Path.Combine(outDir, $"cues.{Path.GetFileNameWithoutExtension(name)}.json"), CuesJson(sc));   // exact times, for the chunk step
+                TextFile.WriteAllText(Path.Combine(outDir, $"cues.{Path.GetFileNameWithoutExtension(name)}.json"), CuesJson(sc));   // exact times, for the chunk step
                 subs.Add($"`{name}` ({lang}, {sc.Count} lines" + (lang != label ? $"; labelled {label} by the uploader" : "") + ")");
             }
         // English subtitles burned into the picture (OCR keeps them apart: ocr/subs.en.vtt) when the uploader gave no English track: an English track of their own, "en-ocr"
         // (2026-12-03, A7JJrtF9JRw: 3410 English lines on screen, 13 Chinese captions; the describe steps saw no dialogue; owner: "I saw quite a few on-screen dialogue examples")
         if (!tracks.Any(t => t.Lang.StartsWith("en")) && DescribeJob.TextCues(await src.ReadAsync("ocr/subs.en.vtt", ct)) is { Count: >= 100 } oen)
         {
-            File.WriteAllText(Path.Combine(outDir, "subs.en-ocr.txt"), string.Join('\n', oen.Select(c => $"[{Clock(c.Start)}] {c.Text.Replace('\n', ' ')}")) + "\n");
-            File.WriteAllText(Path.Combine(outDir, "cues.subs.en-ocr.json"), CuesJson(oen));
+            TextFile.WriteAllText(Path.Combine(outDir, "subs.en-ocr.txt"), string.Join('\n', oen.Select(c => $"[{Clock(c.Start)}] {c.Text.Replace('\n', ' ')}")) + "\n");
+            TextFile.WriteAllText(Path.Combine(outDir, "cues.subs.en-ocr.json"), CuesJson(oen));
             tracks.Add(("en-ocr", oen)); subs.Add($"`subs.en-ocr.txt` (English subtitles burned into the picture, read by OCR: words can run together; {oen.Count} lines)");
         }
         // our transcript (speech recognition) as its own file: in the text track it only fills the gaps between burned-in lines (owner: "Where does the transcription appear?")
         var ocrCues = DescribeJob.TextCues(await src.ReadAsync("ocr/subs.zh.vtt", ct));
         var asrCues = DescribeJob.TextCues(await src.ReadAsync("asr/" + Transcribe.ModelName + ".zh.vtt", ct));
-        if (ocrCues.Count > 0) File.WriteAllText(Path.Combine(outDir, "cues.ocr.json"), CuesJson(ocrCues));
+        if (ocrCues.Count > 0) TextFile.WriteAllText(Path.Combine(outDir, "cues.ocr.json"), CuesJson(ocrCues));
         if (asrCues.Count > 0)
         {
-            File.WriteAllText(Path.Combine(outDir, "asr.zh.txt"), string.Join('\n', asrCues.Select(c => $"[{Clock(c.Start)}] {c.Text.Replace('\n', ' ')}")) + "\n");
-            File.WriteAllText(Path.Combine(outDir, "cues.asr.json"), CuesJson(asrCues));
+            TextFile.WriteAllText(Path.Combine(outDir, "asr.zh.txt"), string.Join('\n', asrCues.Select(c => $"[{Clock(c.Start)}] {c.Text.Replace('\n', ' ')}")) + "\n");
+            TextFile.WriteAllText(Path.Combine(outDir, "cues.asr.json"), CuesJson(asrCues));
         }
         // the main face clusters on screen at each keyframe (cast/faces.json, clusters marked main in cast/clusters.json): the chunk step shows them beside each line (owner: face hints)
         if (await src.ReadAsync("cast/clusters.json", ct) is { } clb && await src.ReadAsync("cast/faces.json", ct) is { } fab)
@@ -177,14 +177,14 @@ public static class Entry
             var mainIds = (JsonNode.Parse(clb)?["clusters"] as JsonArray ?? []).OfType<JsonObject>().Where(c => (bool?)c["main"] == true).Select(c => (int)c["id"]!).ToHashSet();
             var kf = (JsonNode.Parse(fab)?["faces"] as JsonArray ?? []).OfType<JsonObject>().Where(f => f["t"] != null && mainIds.Contains((int?)f["cluster"] ?? -1))
                 .Select(f => (JsonNode)new JsonObject { ["t"] = Math.Round((double)f["t"]!, 2), ["cluster"] = (int)f["cluster"]! }).ToArray();
-            if (kf.Length > 0) File.WriteAllText(Path.Combine(outDir, "faces.json"), new JsonArray(kf).ToJsonString());
+            if (kf.Length > 0) TextFile.WriteAllText(Path.Combine(outDir, "faces.json"), new JsonArray(kf).ToJsonString());
         }
         var allComments = await CommentsAsync(src, ct); var naming = CommentsNamingActors(allComments);
-        if (naming.Count > 0) File.WriteAllText(Path.Combine(outDir, "comments.txt"), string.Join("\n", naming) + "\n");
-        if (allComments.Count > 0) File.WriteAllText(Path.Combine(outDir, Leads.AllComments), Leads.ToJson(allComments));   // the leads step reads ALL of them (comments.txt stays the filtered list for the prompts)
+        if (naming.Count > 0) TextFile.WriteAllText(Path.Combine(outDir, "comments.txt"), string.Join("\n", naming) + "\n");
+        if (allComments.Count > 0) TextFile.WriteAllText(Path.Combine(outDir, Leads.AllComments), Leads.ToJson(allComments));   // the leads step reads ALL of them (comments.txt stays the filtered list for the prompts)
         string ytTitle = (string?)yt?["title"] ?? d.Title, channel = (string?)yt?["channel"] ?? "", ytDesc = (string?)yt?["description"] ?? d.Description;
-        File.WriteAllText(Path.Combine(outDir, "text.zh.txt"), string.Join('\n', d.Cues.Select(c => $"[{Clock(c.Start)}] {c.Text.Replace('\n', ' ')}")) + "\n");
-        File.WriteAllText(Path.Combine(outDir, "cues.zh.json"), new JsonArray(d.Cues.Select(c => (JsonNode)new JsonObject { ["start"] = Math.Round(c.Start, 2), ["end"] = Math.Round(c.End, 2), ["zh"] = c.Text }).ToArray()).ToJsonString(Pretty));
+        TextFile.WriteAllText(Path.Combine(outDir, "text.zh.txt"), string.Join('\n', d.Cues.Select(c => $"[{Clock(c.Start)}] {c.Text.Replace('\n', ' ')}")) + "\n");
+        TextFile.WriteAllText(Path.Combine(outDir, "cues.zh.json"), new JsonArray(d.Cues.Select(c => (JsonNode)new JsonObject { ["start"] = Math.Round(c.Start, 2), ["end"] = Math.Round(c.End, 2), ["zh"] = c.Text }).ToArray()).ToJsonString(Pretty));
         var pics = new List<string>();
         if (withImages) { if (d.Thumb != null) pics.Add("images/thumb.jpg"); foreach (var c in d.Clusters) if (d.Sheets.ContainsKey(c.Id)) pics.Add($"images/sheet_{c.Id}.jpg"); if (d.PosterSheet != null) pics.Add("images/poster_sheet.jpg"); }
         // another upload of the same drama (the group step joined this one to it): its YouTube title is one more candidate, never the truth
@@ -202,7 +202,7 @@ public static class Entry
                 ["textSource"] = ocrCues.Count > 0 ? "burned-in subtitles read by OCR; a line that starts with ~ is from speech recognition, where no subtitle was on screen" : "speech recognition only (no subtitles were on screen), so names may be misheard",
                 ["comments"] = naming.Count == 0 ? "none" : "\n" + string.Join("\n", naming.Select(n => "  " + n.Replace("\n", "\n  "))),
             };
-            File.WriteAllText(Path.Combine(outDir, Roster.PromptFileName), Roster.FullPrompt(pf, inputs, d.Cues, tracks, src.JobId, ocrCues.Count == 0 ? null : d.Cues.Select(c => !ocrCues.Any(o => Math.Min(o.End, c.End) - Math.Max(o.Start, c.Start) > 0.1)).ToArray()));   // roster-7's face rows are off (owner: "Let's go back to a normal roster"): they pushed the prompt past ~95k tokens, where the price was 5x, and paired faces worse than the pieces
+            TextFile.WriteAllText(Path.Combine(outDir, Roster.PromptFileName), Roster.FullPrompt(pf, inputs, d.Cues, tracks, src.JobId, ocrCues.Count == 0 ? null : d.Cues.Select(c => !ocrCues.Any(o => Math.Min(o.End, c.End) - Math.Max(o.Start, c.Start) > 0.1)).ToArray()));   // roster-7's face rows are off (owner: "Let's go back to a normal roster"): they pushed the prompt past ~95k tokens, where the price was 5x, and paired faces worse than the pieces
         }
         else
         {
@@ -221,7 +221,7 @@ public static class Entry
         if (step != "roster")
         {
         prompt.AppendLine(pf.Fill("answer", new Dictionary<string, string> { ["answerFile"] = AnswerFile, ["upload"] = src.JobId }));
-        File.WriteAllText(Path.Combine(outDir, "prompt.md"), prompt.ToString());
+        TextFile.WriteAllText(Path.Combine(outDir, "prompt.md"), prompt.ToString());
         var example = new JsonObject
         {
             ["v"] = V, ["upload"] = src.JobId, ["source"] = "", ["facts"] = new JsonArray(new JsonObject { ["claim"] = "", ["times"] = new JsonArray("0:00:00") }),
@@ -230,7 +230,7 @@ public static class Entry
             ["cast"] = new JsonArray(new JsonObject { ["role"] = "female lead", ["cluster"] = null, ["character"] = new JsonObject { ["en"] = "", ["zh"] = "", ["alt"] = new JsonArray() }, ["actor"] = null, ["who"] = "" }),
             ["cues"] = null,
         };
-        File.WriteAllText(Path.Combine(outDir, "answer.example.json"), example.ToJsonString(Pretty));
+        TextFile.WriteAllText(Path.Combine(outDir, "answer.example.json"), example.ToJsonString(Pretty));
         }
         var manifest = new JsonObject
         {
@@ -242,7 +242,7 @@ public static class Entry
             ["images"] = new JsonArray(pics.Select(p => (JsonNode?)JsonValue.Create(p)).ToArray()),
             ["files"] = new JsonArray((step == "roster" ? new[] { Roster.PromptFileName, "text.zh.txt", "cues.zh.json" } : new[] { "prompt.md", "text.zh.txt", "cues.zh.json", "answer.example.json" }).Concat(naming.Count > 0 ? ["comments.txt"] : []).Select(x => (JsonNode?)JsonValue.Create(x)).ToArray()), ["answerFile"] = step == "roster" ? Roster.AnswerFile : AnswerFile,
         };
-        File.WriteAllText(Path.Combine(outDir, "manifest.json"), manifest.ToJsonString(Pretty));
+        TextFile.WriteAllText(Path.Combine(outDir, "manifest.json"), manifest.ToJsonString(Pretty));
         return manifest;
     }
 
@@ -459,7 +459,7 @@ public static class Entry
             Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(work, rel))!); File.Copy(f, Path.Combine(work, rel));
         }
         var after = review!["after"] as JsonObject ?? new JsonObject();
-        void Put(string rel, JsonNode node) { var f = Path.Combine(work, rel); Directory.CreateDirectory(Path.GetDirectoryName(f)!); File.WriteAllText(f, node.ToJsonString(Pretty)); }
+        void Put(string rel, JsonNode node) { var f = Path.Combine(work, rel); Directory.CreateDirectory(Path.GetDirectoryName(f)!); TextFile.WriteAllText(f, node.ToJsonString(Pretty)); }
         if (after["summary"] is JsonObject su)
         {
             var old = File.Exists(Path.Combine(work, Summary.Folder, "checked.json")) ? JsonNode.Parse(File.ReadAllText(Path.Combine(work, Summary.Folder, "checked.json"))) as JsonObject : null;
