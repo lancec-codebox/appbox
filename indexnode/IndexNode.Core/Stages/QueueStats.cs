@@ -84,13 +84,12 @@ public static class QueueStats
     }
 
     /// <summary>
-    /// 0.13.135 (owner, 2026-12-02: "the app still shows ~66000 waiting for sample. In theory that should no longer be the case with our changes"): in the walk from the table what waits for a
-    /// sample is what the walk has open (the members of the sources it has read that no stage was started on), not the sample entries left in the queue from before. Those are reported apart,
-    /// as <c>queueWaiting</c>: they are used when the walk reaches their upload in a listing, and are not work by themselves.
+    /// 2026-12-16 (supersedes 0.13.135's "what the walk has open"): in the walk from the table what waits for a sample is every member with no subject in the queue plus the resident ready samples (<paramref name="walkWaiting"/>:
+    /// SourceCounts per source, from member rows in memory or the source rows' counts; the resident samples are counted by <see cref="Count"/> and come back as <c>queueWaiting</c> for the part of the total that is a queue entry).
     /// </summary>
-    public static SortedDictionary<string, int> ForWalk(SortedDictionary<string, int> counts, int? walkOpen)
+    public static SortedDictionary<string, int> ForWalk(SortedDictionary<string, int> counts, int? walkWaiting)
     {
-        if (walkOpen is { } open) { counts["queueWaiting"] = counts.GetValueOrDefault("sampleWaiting"); counts["sampleWaiting"] = open; }
+        if (walkWaiting is { } n) { counts["queueWaiting"] = counts.GetValueOrDefault("sampleWaiting"); counts["sampleWaiting"] = n; }
         return counts;
     }
 

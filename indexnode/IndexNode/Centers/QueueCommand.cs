@@ -124,6 +124,47 @@ public static class QueueCommand
         }
         return 0;
     }
+    /// <summary>
+    /// 2026-12-16 `queue compact --dry-run | --yes [--out-local DIR]` on the FULL download queue: the waiting-only subjects (a lone pending sample: the member table says the same) leave the snapshot (see <see cref="QueueCompact"/>).
+    /// --dry-run reads the queue (read-only: it writes nothing to the store) and reports; --out-local DIR keeps a local copy of the new snapshot (queue.snapshot.json.gz) and the report. --yes does the rollover.
+    /// It refuses when a node holds a claim on a subject that would leave, or when the check server's fleet lists a downloader that is not stopped.
+    /// </summary>
+    static async Task<int> CompactAsync(Args a, IStore store, Paths paths, CancellationToken ct)
+    {
+        bool yes = a.Has("yes"), dry = a.Has("dry-run"); long ops0 = StoreMeter.Current.Total;
+        if (yes == dry) throw new ArgumentException("queue compact --dry-run | --yes [--out-local <dir>] [--no-fleet-check: only with --dry-run]");
+        var root = await JobQueue.ResolveAsync(store, paths, ct); if (root.IsLegacyLayout) throw new InvalidOperationException("the queue is not split: there is no full download queue to compact");
+        var q = await JobQueue.OpenAsync(store, paths, "compact", true, ct, readOnly: dry);
+        var leaving = q.Read(QueueCompact.Leaving);
+        var rep = q.Read(st => QueueCompact.Plan(st, leaving));
+        byte[] snap = q.Read(st => QueueCompact.SnapshotWithout(st, leaving, q.Segment, q.Offset, q.Blocks, q.NowUtc(), q.Now, 2));
+        rep = rep with { SnapshotBytesAfter = snap.Length };
+        var lines = rep.Lines().Where(l => l.Length > 0).ToList();
+        foreach (var l in lines) Console.WriteLine(l);
+        if (a.Get("out-local") is { } dir)
+        {
+            Directory.CreateDirectory(dir); File.WriteAllBytes(Path.Combine(dir, "queue.snapshot.json.gz"), snap); File.WriteAllLines(Path.Combine(dir, "compact-report.txt"), lines);
+            Console.WriteLine("local copy of the new snapshot: " + Path.Combine(Path.GetFullPath(dir), "queue.snapshot.json.gz") + " (nothing written to the store)");
+        }
+        async Task<string?> Refuse(HashSet<string> going)
+        {
+            var wq = await OpenWorkAsync(store, paths, ct);
+            var held = wq.Read(w => going.Where(id => w.Get(id) is { ClaimBy: not null }).Take(5).ToList());
+            if (held.Count > 0) return $"refused: a downloader holds a claim on {held.Count}+ subject(s) that would leave ({string.Join(", ", held)}); wait until no downloader runs";
+            var run = await FleetCommand.RunningDownloadersAsync(a);
+            return run.Count > 0 ? $"refused: fleet list shows {run.Count} downloader(s) not stopped ({string.Join(", ", run.Take(5))}); drain or stop them first" : null;
+        }
+        if (dry)
+        {
+            string? why = a.Has("no-fleet-check") ? null : await Refuse(leaving);
+            Console.WriteLine(why == null ? "--yes would go ahead" : "--yes would be " + why);
+            Console.WriteLine($"dry run: nothing written to the store; store ops {StoreMeter.Current.Total - ops0}");
+            return 0;
+        }
+        int n = await q.CompactAsync(QueueCompact.Leaving, Refuse, ct);
+        Console.WriteLine($"compacted: {n} subject(s) left the snapshot of segment {q.Segment}; the sealed segments are kept; a running server follows at its next poll, a restart loads the small snapshot; store ops {StoreMeter.Current.Total - ops0}");
+        return 0;
+    }
     static async Task<JobQueue> OpenWorkAsync(IStore store, Paths paths, CancellationToken ct)
     {
         var root = await JobQueue.ResolveAsync(store, paths, ct); var q = new JobQueue(store, root.DownloadWork, "whatif") { ReadOnly = true }; await q.LoadAsync(ct); return q;
@@ -135,6 +176,7 @@ public static class QueueCommand
         bool dry = a.Has("dry-run"); using var cts = new CancellationTokenSource(); Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
         if (a.Positional.FirstOrDefault() == "split") return await SplitAsync(a, store, paths, dry, cts.Token);
         if (a.Positional.FirstOrDefault() == "whatif") return await WhatIfAsync(a, store, paths, cts.Token);
+        if (a.Positional.FirstOrDefault() == "compact") return await CompactAsync(a, store, paths, cts.Token);
         if (a.Positional.FirstOrDefault() == "rebuild-snapshot")
         {   // 0.13.35: replay the sealed segments and put back the done entries the old compaction dropped (conditional on the snapshot's ETag)
             long rbOps = StoreMeter.Current.Total; var rb = await QueueRebuild.RunAsync(store, paths, !dry, cts.Token);

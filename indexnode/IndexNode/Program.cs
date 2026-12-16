@@ -131,6 +131,7 @@ public static class Program
         indexnode run --repair-only   (0.13.37: claims only stale versioned-step repairs and actors / actors-index; never pending or missing process work)
         indexnode queue whatif --repair-only   (the same filter in the readiness check)
         indexnode queue whatif --stage <stage or step> [--set versions.cast=2] [--set stage.actors=run] [--top N] [--ids]   (0.13.32: read-only: what would be ready, and the blockers)
+        indexnode queue compact --dry-run | --yes [--out-local <dir>]   (2026-12-16: the full download queue keeps only active work; the subjects that only wait for their first sample leave the snapshot, sealed segments stay; --yes refuses while a downloader runs)
         indexnode queue rebuild-snapshot [--dry-run]   (0.13.35: replays the sealed log segments and puts back the done entries an older snapshot compaction dropped; writes only if the snapshot is unchanged)
         indexnode control media-table-read on|off   (0.13.37: default off; readers use video.json and the aggregate; writes stay dual when a table is configured)
         indexnode media reflat --section ai [--dry-run]   (0.13.115: a section's flat query fields re-derived from each row's own s_<section>, only the differing ones merged, batches of 100; no blob)
@@ -719,13 +720,12 @@ public static class Commands
                             return TableWalk.SrcOf(s.Id, cfgT, rowT?.Str("lastFullAt"));
                         }).ToList()));
                         var onWorkT = wqT.Read(w => w.Subjects.Values.Where(s => s.Entries.ContainsKey("sample")).Select(s => s.Id).ToHashSet(StringComparer.Ordinal));
-                        TableWalk.State StateT(string id) => onWorkT.Contains(id) || pqT.Read(p => p.Get(id) != null) ? TableWalk.State.Started : queue.Read(st => st.Get(id) is not { } s ? TableWalk.State.New
-                            : s.ClaimBy == null && s.Entries.Count == 1 && s.Entries.GetValueOrDefault("sample") is { State: "pending", Hold: null } ? TableWalk.State.Waiting : TableWalk.State.Started);
+                        TableWalk.State StateT(string id) => queue.Read(st => TableWalk.StateOf(st.Get(id), onWorkT.Contains(id) || pqT.Read(p => p.Get(id) != null), nowT));
                         var winT = await TableWalk.NextAsync(srcT, async s => ((await SourceTable.ReadMembersAsync(tbl, s.Id, default)).Values, true), StateT, nowT, topT, readsT);
                         int nT = 0;
                         foreach (var st in winT.Steps) Console.WriteLine($"{++nT,4}  priority {st.Source.Priority,4}  {st.Source.Kind,-8}  {(st.Source.NeverListed ? "never listed in full: its listing comes first" : $"members {st.Members,5}  taken {st.Eligible,5}  open {st.Open,5}"),-46}  {st.Source.Id}  {st.Source.Name}");
-                        Console.WriteLine($"{srcT.Count} source(s) in the walk ({rowsT.Count} have a row in the table, {srcT.Count(s => !s.NeverListed)} listed in full); this window: {winT.Items.Count} upload(s) from {winT.Steps.Count(s => s.Open > 0)} source(s), {winT.Items.Count(i => i.NewJob != null)} of them not in the queue yet, {winT.Steps.Count(s => s.Source.NeverListed)} source(s) to list first, {winT.Reads} member read(s){(winT.All ? "" : "; more follows")}");
-                        foreach (var it in winT.Items.Take(int.TryParse(a.Get("show"), out var sh) ? sh : 10)) Console.WriteLine($"      {it.Id}  {it.Source}  {(it.Pub is { Length: >= 10 } pb ? pb[..10] : "?")}  {(it.NewJob != null ? "new to the queue" : "its waiting entry")}");
+                        Console.WriteLine($"{srcT.Count} source(s) in the walk ({rowsT.Count} have a row in the table, {srcT.Count(s => !s.NeverListed)} listed in full); this window: {winT.Items.Count} upload(s) from {winT.Steps.Count(s => s.Open > 0)} source(s), {winT.Items.Count(i => queue.Read(st => st.Get(i.Id) == null))} of them with no queue entry yet, {winT.Steps.Count(s => s.Source.NeverListed)} source(s) to list first, {winT.Reads} member read(s){(winT.All ? "" : "; more follows")}");
+                        foreach (var it in winT.Items.Take(int.TryParse(a.Get("show"), out var sh) ? sh : 10)) Console.WriteLine($"      {it.Id}  {it.Source}  {(it.Pub is { Length: >= 10 } pb ? pb[..10] : "?")}  {(queue.Read(st => st.Get(it.Id) == null) ? "no queue entry yet" : "its waiting entry")}");
                         return 0;
                     }
                     if (a.Has("walk"))   // 0.13.128: `sources rows --walk [--top N]`: the source walk as it stands, from the queue as it is now (read-only): the order the download service hands work out in when control download-source is walk
@@ -750,8 +750,13 @@ public static class Commands
                     }
                     var only = a.Positional.ElementAtOrDefault(1);
                     var lengths = only == null ? null : await SourceAdmin.LengthsAsync(queue, MediaTables.For(store), null, true, default, only);   // one source asked for: its member rows give the lengths the walk sees; the whole list uses what the jobs record
-                    var rows = await SourceAdmin.WithListingsAsync(SourceAdmin.List(queue, lengths), MediaTables.For(store), default);
-                    foreach (var r in rows.Where(r => only == null || r.Id == only)) Console.WriteLine($"{r.Id}  priority {r.Priority}  {(r.Trusted ? "trusted  " : "")}{(r.Halted ? "halted  " : "")}{r.Kind}  listed {r.Members?.ToString() ?? "?"}  waiting {r.Waiting}  ready {r.Ready}  held-ai {r.HeldAi}  unclassified {r.Unclassified}  {(r.ListingQueued ? "listing queued  " : "")}last listed {r.LastListed ?? "never"}{(r.LastResult != null ? " (" + r.LastResult + ")" : "")}  {r.Name}  unknown length {r.UnknownLength}  too short {r.TooShort}");
+                    // 2026-12-16: the members with no queue subject wait too: one source asked for = its member rows (exact); the whole list = each source row's member count less its resident uploads (an estimate)
+                    var tblR = MediaTables.For(store); var pqR = await JobQueue.OpenAsync(store, paths, "cli", false, default);
+                    var presentR = tblR == null ? [] : (await tblR.QueryAsync($"PartitionKey eq '{SourceTable.SourcePartition}'", ["present", "listed"], default)).Where(r => (r.Num("present") ?? r.Num("listed")) != null).ToDictionary(r => r.RowKey, r => (int)(r.Num("present") ?? r.Num("listed"))!.Value, StringComparer.Ordinal);
+                    var memR = only != null && tblR != null ? (await SourceTable.ReadMembersAsync(tblR, only, default)).Values.ToList() : null;
+                    SourceCounts.Tally? NoSub(string sid, int resident) => memR != null && sid == only ? SourceCounts.FromMembers(memR, id => queue.Read(st => st.Get(id) != null) || pqR.Read(pr => pr.Get(id) != null)) : presentR.TryGetValue(sid, out var pn) ? SourceCounts.Estimate(pn, resident) : null;
+                    var rows = await SourceAdmin.WithListingsAsync(SourceAdmin.List(queue, lengths, NoSub), tblR, default);
+                    foreach (var r in rows.Where(r => only == null || r.Id == only)) Console.WriteLine($"{r.Id}  priority {r.Priority}  {(r.Trusted ? "trusted  " : "")}{(r.Halted ? "halted  " : "")}{r.Kind}  listed {r.Members?.ToString() ?? "?"}  waiting {r.Waiting}{(r.WaitingFrom != null ? " (" + r.WaitingFrom + ")" : "")}  ready {r.Ready}  held-ai {r.HeldAi}  unclassified {r.Unclassified}  {(r.ListingQueued ? "listing queued  " : "")}last listed {r.LastListed ?? "never"}{(r.LastResult != null ? " (" + r.LastResult + ")" : "")}  {r.Name}  unknown length {r.UnknownLength}  too short {r.TooShort}");
                     Console.WriteLine($"{rows.Count} source(s): {rows.Count(r => r.Trusted)} trusted, {rows.Count(r => r.Halted)} halted; {rows.Sum(r => r.Waiting)} upload(s) waiting for a sample, {rows.Sum(r => r.Ready)} ready to download");
                     return 0;
                 }

@@ -80,6 +80,18 @@ public static class FleetCommand
         }
     }
 
+    /// <summary>2026-12-16: the downloaders the fleet shows in any state but stopped or offline (queue compact refuses while one runs). Throws when the check server cannot be asked.</summary>
+    public static async Task<List<string>> RunningDownloadersAsync(Args a)
+    {
+        var cfg = NodeConfig.Load(); var ds = cfg.Downloader();
+        var url = (a.Get("url") ?? ds.CheckUrl ?? throw new ArgumentException("no check server to ask for the fleet (check.url or --url): cannot tell whether a downloader runs")).TrimEnd('/');
+        var token = a.Get("token") ?? ds.CheckToken;
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(60) };
+        if (!string.IsNullOrEmpty(token)) http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        var j = await GetAsync(http, url + "/v1/fleet");
+        return Filter(j["nodes"]!.AsArray(), "downloader").Where(n => n["state"]?.ToString() is not ("stopped" or "offline")).Select(n => $"{n["name"]} ({n["state"]})").ToList();
+    }
+
     static IEnumerable<JsonNode> Filter(JsonArray nodes, string? kind) => nodes.Where(n => n != null && (kind == null || n["kind"]?.GetValue<string>() == kind)).Select(n => n!);
 
     static async Task<JsonNode> GetAsync(HttpClient http, string u) => await ReadAsync(await http.GetAsync(u));

@@ -14,7 +14,7 @@ public static class SourceAdmin
     /// <summary>The kinds of rejection the rules themselves give: a trusted source's upload turned down for one of these stays turned down.</summary>
     static readonly string[] RuleKinds = ["short", "no length", "unavailable"];
 
-    public sealed record Row(string Id, string? Kind, string? Name, string Url, int Priority, string? Schedule, bool Trusted, bool Halted, string? HaltReason, int? Members, string? LastListed, string? NextListing, int Waiting, int Ready, int HeldAi, int Unclassified, string? LastResult = null, bool ListingQueued = false, int? Walk = null, long? Subscribers = null, bool ListedFull = false, SortedDictionary<string, int>? Account = null, string? Thumb = null, string? Handle = null, string? Title = null, int UnknownLength = 0, int TooShort = 0);
+    public sealed record Row(string Id, string? Kind, string? Name, string Url, int Priority, string? Schedule, bool Trusted, bool Halted, string? HaltReason, int? Members, string? LastListed, string? NextListing, int Waiting, int Ready, int HeldAi, int Unclassified, string? LastResult = null, bool ListingQueued = false, int? Walk = null, long? Subscribers = null, bool ListedFull = false, SortedDictionary<string, int>? Account = null, string? Thumb = null, string? Handle = null, string? Title = null, int UnknownLength = 0, int TooShort = 0, string? WaitingFrom = null);
 
     /// <summary>0.13.127: since 0.13.117 a listing's outcome is written to the source's row in the media table (lastFullAt, present, lastResult), not to the queue job, so the list takes it from there:
     /// one query of the <c>source</c> partition. Without it a source listed an hour ago still read "never listed" on the phone (2026-12-02, pl-PLGLAUWiHi0zo). Null table: the rows as they are.</summary>
@@ -59,16 +59,17 @@ public static class SourceAdmin
     }
 
     /// <summary>Every source, highest priority first then by name, with what is waiting for it (counted from the jobs that record their source).</summary>
-    public static List<Row> List(JobQueue full, SourceAccount.MemberLengths? lengths = null) => full.Read(st =>
+    public static List<Row> List(JobQueue full, SourceAccount.MemberLengths? lengths = null, Func<string, int, SourceCounts.Tally?>? noSubject = null) => full.Read(st =>
     {
         var memo = new Dictionary<string, IReadOnlyDictionary<string, double?>?>(StringComparer.Ordinal);
         var counts = new Dictionary<string, int[]>(StringComparer.Ordinal);   // waiting (sample the walk will take), ready (download), held as AI, unclassified, unknown length, too short
         // 0.13.135 a picture for the source's card (owner, 2026-12-02): the newest upload the queue records for it (YouTube shows a playlist by one of its videos too; a channel's own avatar is not known here)
-        var newest = new Dictionary<string, (string Pub, string Id)>(StringComparer.Ordinal);
+        var newest = new Dictionary<string, (string Pub, string Id)>(StringComparer.Ordinal); var resident = new Dictionary<string, int>(StringComparer.Ordinal);   // resident uploads per source (the estimate of the members with no subject needs them)
         foreach (var s in st.Subjects.Values)
         {
+            if (!s.Entries.ContainsKey("refresh") && noSubject != null) foreach (var src in SourcesOf(s)) resident[src] = resident.GetValueOrDefault(src) + 1;
             if (!s.Entries.ContainsKey("refresh") && s.Id.Length == 11 && (s.Pub ?? s.Entries.Values.Select(e => e.Job?.Pub).FirstOrDefault(p => !string.IsNullOrEmpty(p)) ?? "") is { } pub)   // 0.13.136: an upload with no publish time still gives a picture (335 of 878 sources had one before)
-                foreach (var src in SourcesOf(s)) if (!newest.TryGetValue(src, out var nw) || string.CompareOrdinal(pub, nw.Pub) > 0) newest[src] = (pub, s.Id);
+                foreach (var src in SourcesOf(s)) { if (!newest.TryGetValue(src, out var nw) || string.CompareOrdinal(pub, nw.Pub) > 0) newest[src] = (pub, s.Id); }
             var open = s.Entries.Values.Where(e => !e.Final && e.Stage is "sample" or "download" or "check").ToList(); if (open.Count == 0) continue;
             int k = open.Any(e => e.State == Tags.Unclassified) ? 3 : open.Any(e => e.Hold == "ai") ? 2 : open.Any(e => e.Stage == "download") ? 1 : 0;   // one upload counts once
             // 2026-12-15: waiting is what the walk will take: a lone sample entry nobody holds or has claimed (TableWalk.State.Waiting), with a length of at least MinMinutes; the others are counted apart or left to the account (checking, duplicate, ...)
@@ -84,10 +85,11 @@ public static class SourceAdmin
         var place = SourceWalk.Sources(st, Protocol.NowUtc()).Values.OrderBy(x => x.Key).Select((x, i) => (x.Id, i)).ToDictionary(x => x.Id, x => x.i + 1, StringComparer.Ordinal);
         return st.Subjects.Values.Where(s => s.Entries.ContainsKey("refresh")).Select(s =>
         {
-            var e = s.Entries["refresh"]; var j = e.Job; var c = counts.GetValueOrDefault(s.Id) ?? new int[6];
+            var e = s.Entries["refresh"]; var j = e.Job; var c = (int[])(counts.GetValueOrDefault(s.Id)?.Clone() ?? new int[6]); string? from = null;
+            if (noSubject?.Invoke(s.Id, resident.GetValueOrDefault(s.Id)) is { } ns) { c[0] += ns.Waiting; c[4] += ns.UnknownLength; c[5] += ns.TooShort; from = ns.Exact ? "members" : "member count"; }   // 2026-12-16: the members with no subject
             bool halted = e.State == "failed" && (e.LastError?.StartsWith("source halted: ", StringComparison.Ordinal) ?? false);
             bool queued = e.State == "pending" && e.Priority == Protocol.RefreshNowPriority;   // a listing asked for by hand (or a new source's first look) that no node has taken yet
-            return new Row(s.Id, j?.Kind, j?.Name, UrlOf(j, s.Id), j?.Priority ?? (queued ? 0 : e.Priority), j?.Schedule ?? j?.Every, j?.Trusted == true, halted, halted ? e.LastError : null, j?.Members, j?.LastRefresh ?? j?.LastLookup, j?.NextRefresh, c[0], c[1], c[2], c[3], null, queued, place.TryGetValue(s.Id, out var pl) ? pl : null, j?.Subscribers, j?.ListedFull != null, null, newest.TryGetValue(s.Id, out var th) ? th.Id : null, j?.Handle, j?.ChannelTitle, c[4], c[5]);
+            return new Row(s.Id, j?.Kind, j?.Name, UrlOf(j, s.Id), j?.Priority ?? (queued ? 0 : e.Priority), j?.Schedule ?? j?.Every, j?.Trusted == true, halted, halted ? e.LastError : null, j?.Members, j?.LastRefresh ?? j?.LastLookup, j?.NextRefresh, c[0], c[1], c[2], c[3], null, queued, place.TryGetValue(s.Id, out var pl) ? pl : null, j?.Subscribers, j?.ListedFull != null, null, newest.TryGetValue(s.Id, out var th) ? th.Id : null, j?.Handle, j?.ChannelTitle, c[4], c[5], from);
         }).OrderByDescending(r => r.Priority).ThenBy(r => r.Name ?? r.Id, StringComparer.OrdinalIgnoreCase).ToList();
     });
 
