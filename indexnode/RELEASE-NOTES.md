@@ -1,3 +1,7 @@
+## 0.13.214
+
+Check server memory. The three sync export routes (the search, clip and actor exports) stream a step in 8 MiB pieces from a private pool instead of building one whole-step array, so a large step no longer needs one large-object-heap allocation: same headers, step sizes, ETag checks and 400/404/412 answers, and a 128 MiB step is now 16 ranged reads instead of 1. A failure after the first piece is recorded in the failure ring (kind `export`). `/v1/health` memory section gains `job-queue.*` and `video-json.*` holders and a `lastFullGc` block (index, heap and large-object-heap size at the last full collection). No change to verdicts or other routes.
+
 ## 0.13.213
 
 Check server diagnostics. `/v1/health` gains a `failureRing` (the total, a count by kind, and the most recent failures with route or step, kind and message) and a `memory` block (GC totals, committed bytes, large-object-heap size, working set and peak, an estimate of unmanaged memory, and the bytes each named holder keeps, so a memory failure shows what held it). Every route or scan failure also logs one `serve: FAILURE` line, and `sig=`, `token=` and `key=` values are redacted from logged messages. Three small scan-memory changes: a scan's buffers are sized to its largest read, the chunk pool is let go when the scan loop is idle, and an OutOfMemoryException while renting a buffer now surfaces as a scan failure instead of hanging. No change to verdicts or routes.
