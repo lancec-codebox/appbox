@@ -20,7 +20,8 @@ public static class DownloadServiceHost
         try { await control.RefreshAsync(ct, force: true); } catch (Exception e) when (e is not OperationCanceledException) { Log.Info("download service: control not read at start (" + Redact.Sas(e.Message) + "); handing out as if downloads were on"); }
         svc.NodeOn = id => control.Current.Effective("download", id, Fleet.NameOfId(id)) == Level.Run;   // 0.13.158: nodes.<name>.mode drain|stop: no hand-over
         svc.StageOn = st => control.Effective(st) == Level.Run;   // 0.13.55: a download is checked again when the index was built after its check
-        server.Downloads = svc;
+        server.Downloads = svc; bool ready = false, warmed = false;
+        if (server.Look is { } look0) look0.SharedQueues = () => ready ? (proc, full) : null;
         // 0.13.158: fleet control (GET /v1/fleet, POST /v1/fleet/actions); 0.13.161: T4s start and stop by a message in their trigger queue
         FleetController? fleet = null;
         fleet = new FleetController(store, paths, FleetQueue.FromEnvironment(new HttpClient { Timeout = TimeSpan.FromSeconds(30) }), FleetGitHub.FromEnvironment(new HttpClient { Timeout = TimeSpan.FromSeconds(60) }));
@@ -41,7 +42,12 @@ public static class DownloadServiceHost
                         Log.Info("download service: holding the singleton lease; reading the download queue");
                     }
                     else await store.RenewLeaseAsync(name, lease, ct);
-                    if (!loaded) { await full.LoadAsync(ct); await work.LoadAsync(ct); await proc.LoadAsync(ct); loaded = true; }
+                    if (!loaded)
+                      {
+                          await full.LoadAsync(ct); await work.LoadAsync(ct); await proc.LoadAsync(ct); loaded = true; ready = true;
+                          // 2026-12-16: the holds list shares these queues (no second copy), and is built once now so the first phone request is warm (not periodic; a shadow serve skips it unless --warm-holds)
+                          if (server.Look is { } lk && !warmed && (Commands.Shadow == null || a.Has("warm-holds"))) { warmed = true; _ = lk.WarmHoldsAsync(ct); }
+                      }
                     var pass = await svc.RunOnceAsync(ct);
                     await svc.RecordStatsAsync(ct);   // 0.13.126: once per quarter hour, the counts for the phone's graph
                     try { await fleet.TickAsync(ct); } catch (Exception e) when (e is not OperationCanceledException) { Log.Info("fleet: tick failed: " + Redact.Sas(e.Message)); }   // 0.13.158: a drained node is turned off
@@ -50,7 +56,7 @@ public static class DownloadServiceHost
                     if (pass.FoldedBack + pass.Checked + pass.Entered + pass.ToppedUp + pass.Cleared > 0) Log.Info($"download service: folded back {pass.FoldedBack}, checked {pass.Checked}, entered {pass.Entered}, topped up {pass.ToppedUp}, cleared {pass.Cleared}");
                 }
                 catch (OperationCanceledException) { break; }
-                catch (LeaseLostException) { lease = null; loaded = false; }
+                catch (LeaseLostException) { lease = null; loaded = false; ready = false; }
                 catch (Exception e) { Log.Info("download service: pass failed: " + Redact.Sas(e.Message)); if (e is StorageException { Status: 409 or 404 }) lease = null; }
                 try { await Task.Delay(TimeSpan.FromSeconds(every), ct); } catch (OperationCanceledException) { break; }
             }

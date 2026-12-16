@@ -377,9 +377,19 @@ public sealed class LookServer(IStore store, Paths paths, Tools tools, HttpClien
     JobQueue? procQ, dlQ;
     /// <summary>The processing queue and the full download queue, opened on the first call as the CLI opens them (`ai set`); tests hand in their own.</summary>
     public Func<CancellationToken, Task<(JobQueue Processing, JobQueue Download)>>? Queues { get; set; }
+    /// <summary>2026-12-16: set by the download service host: the service's processing and full queues once it has loaded them (null before, or when this serve does not hold the service lease): the holds list then reads those instances and opens none of its own. Null property (shadow, no service): QueuesAsync opens its own.</summary>
+    public Func<(JobQueue Processing, JobQueue Download)?>? SharedQueues { get; set; }
+    /// <summary>Builds the holds cache once, now (serve start, after the service's queues are loaded), and logs the build time. A fault is logged; the first request then builds it as before.</summary>
+    public async Task WarmHoldsAsync(CancellationToken ct)
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        try { var r = await HoldsAsync(ct); Log.Info($"serve: ai holds cache warm: {(int?)r["count"]} holds, read {(int?)r["read"]}, {sw.Elapsed.TotalSeconds:0.0}s"); }
+        catch (Exception e) when (e is not OperationCanceledException) { Log.Info("serve: ai holds cache not warmed (" + Redact.Sas(e.Message) + "); the first request builds it"); }
+    }
     async Task<(JobQueue Processing, JobQueue Download)> QueuesAsync(CancellationToken ct)
     {
         if (Queues != null) return await Queues(ct);
+        if (SharedQueues?.Invoke() is { } shared) return shared;   // 2026-12-16: the download service's own loaded instances (no second copy of the queues in memory)
         await queueGate.WaitAsync(ct);
         try
         {

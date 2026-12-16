@@ -263,6 +263,22 @@ public class LookServiceTests
     }
 
     [Fact]
+    public async Task The_holds_list_uses_the_download_services_queues_when_they_are_shared_and_WarmHolds_builds_once()
+    {
+        var s = new FakeStore(); var t = new FakeMediaTable(); MediaTables.Attach(s, t); MediaTables.SetReads(s, true);
+        await Doc(s, "shar000001", 0.5);
+        var (proc, dl) = await Queues(s);
+        await dl.AppendLinesAsync([AddAt("shar000001", "download", "2026-12-16T08:00:00Z")], default);
+        var look = new LookServer(s, P, new Tools(new HttpClient(), new NodeConfig()), new HttpClient(), new SearchIndexCache(Path.Combine(Path.GetTempPath(), "look-" + Guid.NewGuid().ToString("N")[..8], "cache"), TimeSpan.FromMinutes(5)), 2);
+        (JobQueue, JobQueue)? shared = null; look.SharedQueues = () => shared;
+        VideoJson.ClearCache(s);
+        shared = (proc, dl);
+        await look.WarmHoldsAsync(default);
+        var after = await look.HoldsAsync(default);
+        Assert.Equal(1, (int)after["count"]!); Assert.Equal(0, (int)after["read"]!);   // built at the warm-up, the request read nothing
+    }
+
+    [Fact]
     public async Task A_new_hold_with_the_same_added_time_as_a_cached_one_is_still_read()
     {
         var s = new FakeStore(); var t = new FakeMediaTable(); MediaTables.Attach(s, t); MediaTables.SetReads(s, true);
