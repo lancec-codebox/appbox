@@ -1,3 +1,7 @@
+## 0.13.218
+
+Waiting counts per source are exact wherever the service has the member rows and the queues together: a listing and a walk read keep the tally in memory and on the source row (cWaiting, cUnknown, cShort, countsAt), loaded at start; the estimate is used only when nothing better exists. New one-off `sources recount --dry-run | --yes` recounts every source row, paced.
+
 ## 0.13.217
 
 The full download queue holds only active work: a listing writes member rows, a member with no queue subject is waiting, and its subject is made when a node is handed the sample. The top-up is the walk; counts come from member rows. New `queue compact --dry-run | --yes` drops the waiting-only subjects from the snapshot (sealed segments kept). Hand-out now honours download.work-max. Queue memory estimate corrected to 1,775 B/item. The holds route never loads its own queue copies; before the service's queues are loaded it waits or answers 503.
