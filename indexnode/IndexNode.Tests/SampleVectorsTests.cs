@@ -153,7 +153,7 @@ public class SampleVectorsTests
         Assert.Null(v); Assert.Contains("older node", why);
         Assert.Equal(0, meter.TotalFailed);                     // listed as "get?404", never as a failure
         Assert.Contains("get?404", meter.TableText());
-        await ms.GetAsync(P.Video("nofile00001", "sample/other.json"), default);
+        using (StoreMeter.ExpectPresent()) await ms.GetAsync(P.Video("nofile00001", "sample/other.json"), default);
         Assert.Equal(1, meter.TotalFailed);                     // the same 404 outside the scope stays a failure (the test can fail)
     }
 

@@ -13,7 +13,7 @@ public class GroupRecCarryTests
         for (int i = 0; i < n; i++) { await FramesFile.WriteAsync(f, P, "d" + i, bin, 0, false, default); await VideoJsonSeed.PutAsync(f, P, "d" + i); }
         VideoJson.ClearCache(s); return (f, s, m);
     }
-    static long Gets(StoreMeter m, string site) => m.Table().Where(r => r.Op == "get" && r.Site.Contains(site)).Sum(r => r.Count);
+    static long Gets(StoreMeter m, string site) => m.Table().Where(r => (r.Op == "get" || r.Op == "get?404") && r.Site.Contains(site)).Sum(r => r.Count);
 
     [Fact]
     public async Task Group_record_reads_per_build_before_after_and_after_one_change()
@@ -110,9 +110,9 @@ public class GroupRecCarryTests
         var idx = await SearchIndexBuild.BuildAsync(s, P, ups, null, null, 1, 1, 2, _ => { }, default);
         async Task<(Catalog C, long Reads)> Build(Catalog? prev)
         {
-            VideoJson.ClearCache(s); long r0 = (Gets(m, "ReadPrecheckAsync") + Gets(m, "ReadManyAsync (VideoJson"));
+            VideoJson.ClearCache(s); long r0 = (Gets(m, "ReadPrecheckAsync") + Gets(m, "ReadBlobAsync (VideoJson"));
             var c = await CatalogBuild.BuildAsync(s, P, 2, idx.Uploads, prev, 0.5, null, default);
-            return (c, (Gets(m, "ReadPrecheckAsync") + Gets(m, "ReadManyAsync (VideoJson")) - r0);
+            return (c, (Gets(m, "ReadPrecheckAsync") + Gets(m, "ReadBlobAsync (VideoJson")) - r0);
         }
         var first = await Build(null);
         var legacy = new Catalog { Uploads = first.C.Uploads.Select(u => u with { VideoEtag = null }).ToList() };

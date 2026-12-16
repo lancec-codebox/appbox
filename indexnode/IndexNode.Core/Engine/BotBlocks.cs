@@ -101,6 +101,11 @@ public sealed partial class NodeEngine
     public int BotBlocks => Volatile.Read(ref botBlocks);
     public int Rotates => Volatile.Read(ref botRotates);
     public int Parks => Volatile.Read(ref botParks);
+    private double parkMinutes; private string? lastParkAt;
+    /// <summary>0.13.212: minutes this process has been parked in total, and when the last park began.</summary>
+    public double ParkMinutes { get { lock (botGate) return parkMinutes; } }
+    public string? LastParkAt { get { lock (botGate) return lastParkAt; } }
+    private void NotePark(TimeSpan length) { parkMinutes += length.TotalMinutes; lastParkAt = Protocol.NowUtc(); }   // call with botGate held
     internal DateTimeOffset? BackoffUntilForTest(string stage) => stageBackoff.TryGetValue(stage, out var u) ? u : null;
     internal int RotateRuns;
 
@@ -123,13 +128,13 @@ public sealed partial class NodeEngine
             else if (claimStarted < lastRotated && now - lastRotated < (o.BotRetry * 2 > TimeSpan.FromMinutes(2) ? o.BotRetry * 2 : TimeSpan.FromMinutes(2)))
             { SetBackoff(stage, lastRotated + o.BotRetry > now ? lastRotated + o.BotRetry : now + o.BotRetry, true); Log.Info($"[{stage}] bot block of a job that started before the last rotate: retry in {o.BotRetry.TotalSeconds:F0} s"); return; }
             else if (string.IsNullOrWhiteSpace(o.RotateCommand))
-            { SetBackoff(stage, now + o.BotBackoff, false); botParks++; parkUntil = now + o.BotBackoff; Log.Info($"[{stage}] bot block / rate limit: backing off {o.BotBackoff.TotalMinutes:F0} min"); return; }
+            { SetBackoff(stage, now + o.BotBackoff, false); botParks++; parkUntil = now + o.BotBackoff; NotePark(o.BotBackoff); Log.Info($"[{stage}] bot block / rate limit: backing off {o.BotBackoff.TotalMinutes:F0} min"); return; }
             else
             {
                 botWindow.RemoveAll(t => now - t > o.BotParkWindow); botWindow.Add(now);
                 if (botWindow.Count >= o.BotParkAfter)
                 {
-                    int n = botWindow.Count; botWindow.Clear(); botParks++; parkUntil = now + o.BotPark; SetBackoff(stage, parkUntil, true);
+                    int n = botWindow.Count; botWindow.Clear(); botParks++; parkUntil = now + o.BotPark; NotePark(o.BotPark); SetBackoff(stage, parkUntil, true);
                     Log.Info($"[{stage}] {n} bot blocks in {o.BotParkWindow.TotalMinutes:F0} min: parking {o.BotPark.TotalMinutes:F0} min");
                     return;
                 }
@@ -156,7 +161,7 @@ public sealed partial class NodeEngine
         lock (botGate)
         {
             if (r.Ok) { botRotates++; lastRotated = done; }
-            else { botParks++; parkUntil = done + o.BotPark; }
+            else { botParks++; parkUntil = done + o.BotPark; NotePark(o.BotPark); }
             rotating = null;
         }
         if (r.Ok) Log.Info($"[{stage}] bot block: exit rotated ({r.Last}), retry in {o.BotRetry.TotalSeconds:F0} s");

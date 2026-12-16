@@ -24,7 +24,7 @@ public sealed class RestStore : IStore
     public NegativeCache Negative { get; set; } = new();
     private bool KnownMissing(string name) => !name.EndsWith("jobs/control.json", StringComparison.Ordinal) && Negative.IsMissing(name);
     private void NoteMissing(string name) { if (!name.EndsWith("jobs/control.json", StringComparison.Ordinal)) Negative.Missing(name); }
-    private (string Site, string Op, string? Name) Count(HttpRequestMessage req, string? site = null)
+    private (string Site, string Op, string? Name) Count(HttpRequestMessage req, string? site = null, bool retry = false)
     {
         var q = req.RequestUri?.Query ?? ""; var path = req.RequestUri?.AbsolutePath ?? "";
         var name = Uri.UnescapeDataString(path.Length > containerPath.Length + 1 ? path[(containerPath.Length + 1)..] : "");
@@ -40,6 +40,7 @@ public sealed class RestStore : IStore
             Ops.Write();
             op = req.Method == HttpMethod.Delete ? "delete" : q.Contains("comp=lease") ? "lease" : q.Contains("comp=appendblock") ? "append" : q.Contains("comp=block") ? "put" : q.Contains("comp=metadata") || q.Contains("comp=tags") ? "meta" : "put";
         }
+        if (retry) { Meter.Retry(); return (site ?? Meter.SiteOfCaller(), op, name); }   // 0.13.212: a resend is not another logical op for the step or the minute window: counted as "retried" only
         if (site == null) site = Meter.Before(op, name); else Meter.Before(op, name, site);
         return (site, op, name);
     }
@@ -189,7 +190,7 @@ public sealed class RestStore : IStore
     private static string EncodeTags(IReadOnlyDictionary<string, string> tags) =>
         string.Join('&', tags.Select(t => $"{Uri.EscapeDataString(t.Key)}={Uri.EscapeDataString(t.Value)}"));
 
-    private async Task<HttpResponseMessage> SendAsync(Func<HttpRequestMessage> make, CancellationToken ct, int retries = 3, HttpCompletionOption opt = HttpCompletionOption.ResponseContentRead)
+    private async Task<HttpResponseMessage> SendAsync(Func<HttpRequestMessage> make, CancellationToken ct, int retries = 3, HttpCompletionOption opt = HttpCompletionOption.ResponseContentRead, bool resend = false)
     {
         string? site = null;   // 0.13.18: the call site is read once, on the way in (a retry after an await no longer has the caller on the stack)
         for (int attempt = 0; ; attempt++)
@@ -197,7 +198,7 @@ public sealed class RestStore : IStore
             try
             {
                 var req = make();
-                var cnt = Count(req, site); site = cnt.Site;
+                var cnt = Count(req, site, attempt > 0 || resend); site = cnt.Site;
                 var sent = req.Content?.Headers.ContentLength ?? 0;
                 var resp = await http.SendAsync(req, opt, ct);
                 if (req.Method == HttpMethod.Put && resp.IsSuccessStatusCode) Negative.Exists(cnt.Name);   // a write says the name exists now
@@ -537,6 +538,7 @@ public async Task<RangeRead> GetRangeAsync(string name, long off, int len, strin
               if (r.StatusCode == HttpStatusCode.NotFound) { NoteMissing(name); return (null, -1, false); }
               if (r.StatusCode == HttpStatusCode.PreconditionFailed)
               {
+                  if (VideoAggregate.IsAggregate(name)) return (null, -1, true);   // 0.13.212: the aggregate is never ghosted (see IsGhostable), so no head can show a ghost transition: a 412 here is a lost race, nothing more
                   var h = await HeadAsync(name, ct);
                   if (h == null) return (null, -1, false);
                   if (ifMatch == null || h.ETag == null) { if (attempt < 7) continue; return (null, -1, true); }
@@ -609,7 +611,7 @@ public async Task<RangeRead> GetRangeAsync(string name, long off, int len, strin
                             var q = Req(HttpMethod.Put, BlobUri(name, $"comp=block&blockid={Uri.EscapeDataString(ids[i])}"));
                             q.Content = new StreamContent(new FileSegmentStream(handle, (long)i * BlockSize, len)) { Headers = { ContentLength = len } };   // streamed from the handle: no block-sized buffer
                             return q;
-                        }, ct, retries: 0);
+                        }, ct, retries: 0, resend: attempt > 0);   // 0.13.212: a Put Block retry is a retry, not another op
                         if (!r.IsSuccessStatusCode) throw await Fail(r, "Put Block");
                         break;
                     }

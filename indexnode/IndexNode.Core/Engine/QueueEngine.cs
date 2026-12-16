@@ -364,6 +364,7 @@ public sealed partial class NodeEngine
                 var entry = queue.Read(s => s.Get(id)?.Entries.Values.Where(e => (e.Runnable(Protocol.Utc(NowUtc)) || (pulled && e.Stage == SearchIndexJobs.Stage && e.State == "pending")) && StageEnabled(e.Stage) && CanRunEntry(s.Get(id)!, e)).OrderBy(e => QueueState.Rank(e.Stage)).FirstOrDefault());
                 if (entry == null) break;
                 var (outcome, error, last, ctx) = await RunStageAsync(lane, work, entry, cts.Token);
+                finished.Note(entry.Stage, outcome.ToString());
                 if (outcome == Outcome.Done) { anyDone = true; if (last) break; continue; }
                 if (outcome == Outcome.LeaseLost) { Log.Info($"[claim#{lane}] {id}: lease lost, dropping the result"); break; }
                 await RecordFailureAsync(lane, work, entry, outcome, error, ctx);
@@ -487,7 +488,7 @@ public sealed partial class NodeEngine
         catch (BotBlocked e) { return (Outcome.Bot, e.Message, false, ctx); }
         catch (LeaseLostException e) { return (Outcome.LeaseLost, e.Message, false, ctx); }
         catch (OperationCanceledException) { return (h.Lost ? Outcome.LeaseLost : Outcome.Released, null, false, ctx); }
-        catch (StorageBudgetExceeded e) { Log.Info($"[{stage}#{lane}] {id}: {e.Message}"); return (h.Lost ? Outcome.LeaseLost : e.NodeWide ? Outcome.Paused : Outcome.Transient, e.Message, false, ctx); }
+        catch (StorageBudgetExceeded e) { Log.Info($"[{stage}#{lane}] {id}: {e.Message}"); return (h.Lost ? Outcome.LeaseLost : e.Pauses ? Outcome.Paused : Outcome.Transient, e.Message, false, ctx); }
         catch (Exception e) when (StorageBudgetExceeded.NodeWideIn(e) is { } nw) { Log.Info($"[{stage}#{lane}] {id}: {nw.Message}"); return (h.Lost ? Outcome.LeaseLost : Outcome.Paused, nw.Message, false, ctx); }
         catch (Exception e) when (DiskGuard.IsDiskError(e))
         {   // 0.13.34: the local disk failed (full, or a write error): this claim fails as Transient, the node goes on; it stops only if the disk is still too full for the next download

@@ -78,9 +78,9 @@ public class ClaimRaceTests
             m.Failed("s", "put[BlobAlreadyExists]", "n", 409); m.Failed("s", "lease[LeaseAlreadyPresent]", "n", 409);
             Assert.Equal(0, m.TotalFailed);
             m.Failed("s", "append[BlobIsSealed]", "n", 409); m.Failed("s", "append", "n", 412); m.Failed("s", "get", "n", 404); m.Failed("s", "put", "n", 409);
-            Assert.Equal(4, m.TotalFailed);   // any other 409, a 412 or a 404 stays a failure
+            Assert.Equal(2, m.TotalFailed);   // any other 409 stays a failure; a 412 and a get 404 are expected answers now (0.13.212: "?" rows)
         }
         m.Failed("s", "put[BlobAlreadyExists]", "n", 409);
-        Assert.Equal(5, m.TotalFailed);   // the scope ended
+        Assert.Equal(3, m.TotalFailed);   // the scope ended
     }
 }

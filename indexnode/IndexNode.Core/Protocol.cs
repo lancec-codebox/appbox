@@ -625,6 +625,8 @@ public sealed class NodeInfo
     public int? BotBlocks { get; set; }
     public int? Rotates { get; set; }
     public int? Parks { get; set; }
+    /// <summary>0.13.212: counters of this process (jobs by outcome, failures by kind, step halts, breaker trips, aggregate stats, uptime), written at every heartbeat and at exit even while a rate breaker is open.</summary>
+    public ExitCounters? Counters { get; set; }
 
     public byte[] ToBytes() => JsonSerializer.SerializeToUtf8Bytes(this, Protocol.Json);
     public static NodeInfo? Parse(byte[] b) { try { return JsonSerializer.Deserialize<NodeInfo>(b, Protocol.Json); } catch { return null; } }

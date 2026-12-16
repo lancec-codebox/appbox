@@ -1285,12 +1285,13 @@ internal const int StatusMaxPerMin = 2000;
         Console.WriteLine("\nNodes");
         var nodeBlobs = await store.ListAsync(paths.NodesDir, false, false, default);
         var nodes = new List<NodeInfo>();
-        foreach (var b in nodeBlobs)
+        foreach (var b in nodeBlobs.Where(b => a.Get("node") is not { } only || b.Name.Contains(only, StringComparison.OrdinalIgnoreCase)))
             if ((await store.GetAsync(b.Name, default)) is { } c && NodeInfo.Parse(c.Data) is { } n) nodes.Add(n);
         if (nodes.Count == 0) Console.WriteLine("  (none)");
         foreach (var n in nodes.OrderBy(n => n.NodeId))
         {
-            Console.WriteLine($"  {n.NodeId,-24} {n.Kind,-8} stages={string.Join('+', n.Stages)} lanes={n.Workers} threads={n.Threads} state={n.EffectiveState(now)} control={n.Control} lastSeen={n.LastSeen}{(n.Ops != null ? "  storage ops: " + n.Ops + (n.Ops.Failed > 0 ? $", {n.Ops.Failed} failed" : "") + (n.Ops.Tripped ? ", BREAKER OPEN" : "") + (!a.Has("ops") && n.Ops.TopSites is { Count: > 0 } ts0 ? "; top: " + string.Join("; ", ts0.Take(5)) : "") : "")}");
+            Console.WriteLine($"  {n.NodeId,-24} {n.Kind,-8} stages={string.Join('+', n.Stages)} lanes={n.Workers} threads={n.Threads} state={n.EffectiveState(now)} control={n.Control} lastSeen={n.LastSeen}{(n.Ops != null ? "  storage ops: " + n.Ops + (n.Ops.Failed > 0 ? $", {n.Ops.Failed} failed" : "") + (n.Ops.Raced > 0 ? $", {n.Ops.Raced} raced" : "") + (n.Ops.Retried > 0 ? $", {n.Ops.Retried} retried" : "") + (n.Ops.StepHalt is { } sh0 ? $", {sh0}" : "") + ((n.Ops.RateTripped || (n.Ops.Tripped && n.Ops.StepHalt == null)) ? ", BREAKER OPEN" : "") + (!a.Has("ops") && n.Ops.TopSites is { Count: > 0 } ts0 ? "; top: " + string.Join("; ", ts0.Take(5)) : "") : "")}");
+            if ((a.Has("verbose") || a.Get("node") != null) && n.Counters is { } xc) foreach (var line in StatusLines.Counters(xc)) Console.WriteLine("      " + line);
             if (a.Has("ops") && n.Ops?.TopSites is { } ts) { foreach (var s in ts) Console.WriteLine("      ops  " + s); }
             foreach (var r in n.Running)
                 Console.WriteLine($"      lane {r.Worker}: {r.Stage}/{r.JobId} {r.Step} {r.Progress}");

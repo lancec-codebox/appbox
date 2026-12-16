@@ -25,9 +25,9 @@ public class StorageSitesTests
         await s.GetIfChangedAsync("same", "\"e\"", default); await s.PutAsync("p", [1], null, null, true, default);
         var t = m.Table();
         Assert.Contains(t, r => r.Site.Contains("ReadVideoJson") && r.Op == "get");
-        Assert.Contains(t, r => r.Op == "get!404" && r.Example == "gone"); Assert.Contains(t, r => r.Op == "head!404");
-        Assert.Contains(t, r => r.Op == "get!304"); Assert.Contains(t, r => r.Op == "put!412");
-        Assert.Equal(5, m.Total); Assert.Equal(3, m.TotalFailed); Assert.Equal(1, m.TotalNotModified);   // 0.13.22: the 304 is a success: in the totals, not in the failures
+        Assert.Contains(t, r => r.Op == "get?404" && r.Example == "gone"); Assert.Contains(t, r => r.Op == "head?404");
+        Assert.Contains(t, r => r.Op == "get!304"); Assert.Contains(t, r => r.Op == "put?412");
+        Assert.Equal(5, m.Total); Assert.Equal(0, m.TotalFailed); Assert.Equal(1, m.TotalRaced); Assert.Equal(1, m.TotalNotModified);   // 0.13.22: the 304 is a success: in the totals, not in the failures
     }
 
     [Fact]

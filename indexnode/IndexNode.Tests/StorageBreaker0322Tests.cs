@@ -21,9 +21,10 @@ public class StorageBreaker0322Tests
     public void Real_failures_still_trip_and_the_message_counts_distinct_blobs_with_one_example()
     {
         var c = new Clock(); var m = Meter(c, fails: 10);
+        using var req = StoreMeter.ExpectPresent();
         var e = Assert.Throws<StorageBudgetExceeded>(() => { for (int i = 0; i < 50; i++) { var s = m.Before("get", "n/" + i, "site-b"); m.Failed(s, "get", "n/" + i, 404); } });
         Assert.True(m.Tripped); var msg = m.TripMessage!;
-        Assert.Matches(@"\d+ blobs, e\.g\. n/", msg); Assert.Contains("304 not-modified answers are not failures", msg);
+        Assert.Matches(@"\d+ blobs, e\.g\. n/", msg); Assert.Contains("not-modified answers", msg);
         // one blob hit again and again is said so
         var m2 = Meter(new Clock(), fails: 1000); m2.Before("get", "same", "site-c"); m2.Before("get", "same", "site-c");
         for (int i = 0; i < 1100; i++) m2.Failed("site-c", "get", "same", 404);
@@ -35,7 +36,7 @@ public class StorageBreaker0322Tests
     {
         var m = Meter(new Clock(), fails: 1000);
         foreach (var st in new[] { 404, 409, 412 }) { var s = m.Before("put", "x", "s"); m.Failed(s, "put", "x", st); }
-        Assert.Equal(3, m.TotalFailed); Assert.Equal(0, m.TotalNotModified); Assert.Equal(3, m.Table().Count(r => r.Op.StartsWith("put!")));
+        Assert.Equal(2, m.TotalFailed); Assert.Equal(1, m.TotalRaced); Assert.Equal(0, m.TotalNotModified); Assert.Equal(2, m.Table().Count(r => r.Op.StartsWith("put!")));
     }
 
     static async Task Shared(IStore s, string n) => await VideoJson.ReadAsync(s, P, n, default);

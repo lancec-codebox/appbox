@@ -20,7 +20,7 @@ public class StorageBreakerTests
         await s.ListAsync("", false, false, default);
         var t = m.Table();
         var g = t.Single(r => r.Site.Contains("ReadMissing") && r.Op == "get"); Assert.Equal(3, g.Count);
-        var gf = t.Single(r => r.Site.Contains("ReadMissing") && r.Op == "get!404"); Assert.Equal(3, gf.Failed); Assert.StartsWith("nope/", gf.Example);
+        var gf = t.Single(r => r.Site.Contains("ReadMissing") && r.Op == "get?404"); Assert.Equal(3, gf.Count); Assert.Equal(0, m.TotalFailed); Assert.StartsWith("nope/", gf.Example);
         Assert.Equal(2, t.Single(r => r.Site.Contains("HeadOne") && r.Op == "head").Count);
         Assert.Contains(t, r => r.Op == "put" && r.Site.Contains("Every_op_is_counted")); Assert.Contains(t, r => r.Op == "list");
         Assert.Contains("ReadMissing", m.TopLine()); Assert.Contains("ReadMissing", m.TableText());
@@ -58,7 +58,7 @@ public class StorageBreakerTests
     [Fact]
     public async Task The_failure_breaker_trips_on_404s_and_names_failing_sites_with_an_example_blob()
     {
-        var c = new Clock(); var m = Meter(c, fails: 10); var s = new MeteredStore(new FakeStore(), m);
+        var c = new Clock(); var m = Meter(c, fails: 10); var s = new MeteredStore(new FakeStore(), m); using var req = StoreMeter.ExpectPresent();
         var e = await Assert.ThrowsAsync<StorageBudgetExceeded>(async () => { for (int i = 0; i < 100; i++) await s.GetAsync("missing/" + i, default); });
         Assert.Contains("max-failures-per-min", e.Message); Assert.Contains("missing/", e.Message); Assert.True(m.Tripped);
     }
@@ -71,7 +71,7 @@ public class StorageBreakerTests
         {
             var e = await Assert.ThrowsAsync<StorageBudgetExceeded>(async () => { for (int i = 0; i < 50; i++) await s.HeadAsync("x", default); });
             Assert.Contains("max-per-step 7", e.Message); Assert.Contains("HeadAsync", e.Message + "HeadAsync");
-            Assert.Equal(7, m.StepTable().Where(r => !r.Op.Contains('!')).Sum(r => r.Count));
+            Assert.Equal(7, m.StepTable().Where(r => !r.Op.Contains('!') && !r.Op.Contains('?')).Sum(r => r.Count));
         }
         Assert.True(m.Tripped);   // 0.13.30: a runaway step opens the node's breaker: the node stops claiming
         m.Reset();
@@ -96,7 +96,7 @@ public class StorageBreakerTests
         var h = new Dictionary<string, IStageHandler> { ["download"] = new Fn(async ctx => { for (int i = 0; i < 100; i++) await ctx.Store.HeadAsync("x", ctx.Token); })   /* 0.13.41: over the download stage's own budget (60) */ };
         await new NodeEngine(s, P, Opts(m), h).RunAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(15));
         var e = f.Replay(P.Prefix).Entry("v1", "download")!;
-        Assert.NotEqual("done", e.State); Assert.True(e.Attempts >= 1, "attempts " + e.Attempts); Assert.Contains("max-per-step", e.LastError); Assert.True(m.Tripped, "tripped");   // an ordinary failure: counted as an attempt and retried (zero backoff here, so the attempts run out)
+        Assert.NotEqual("done", e.State); Assert.Equal(0, e.Attempts);   /* 0.13.212: a step overflow pauses the job, no attempt */ Assert.Contains("max-per-step", e.LastError); Assert.True(m.Tripped, "tripped");   // an ordinary failure: counted as an attempt and retried (zero backoff here, so the attempts run out)
     }
 
     [Fact]

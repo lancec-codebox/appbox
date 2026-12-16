@@ -77,13 +77,16 @@ public static partial class VideoAggregate
             await store.PutBlockAsync(name, mine, bytes, ct); Interlocked.Increment(ref Stats.BlocksPut);
             for (int attempt = 1; attempt <= Attempts; attempt++)
             {
-                var bl = await store.GetBlockListAsync(name, ct); Interlocked.Increment(ref Stats.ListGets);
+                BlockList? bl; using (StoreMeter.ExpectPresent()) bl = await store.GetBlockListAsync(name, ct);   // 0.13.212: after my Put Block the list must exist: a 404 here is a real failure
+                Interlocked.Increment(ref Stats.ListGets);
                 var com = ParseAll(bl?.Committed ?? [], "committed"); var unc = ParseAll(bl?.Uncommitted ?? [], "uncommitted");
                 var comRev = com.Where(p => p.Id == id).Select(p => p.Rev).DefaultIfEmpty(0).Max();
                 if (comRev >= rev)
                 {
                     // done only when MY content is the committed block: the same rev with the same bytes (another writer's commit took my block) or a newer new-node write (my per-upload put is not current any more)
-                    if (comRev == rev && await CommittedEqualsAsync(store, name, id, bytes, ct)) { Interlocked.Increment(ref Stats.AlreadyCommitted); return true; }
+                    bool? same = comRev == rev ? await CommittedEqualsAsync(store, name, id, bytes, bl!, ct) : false;
+                    if (same == null) { Interlocked.Increment(ref Stats.ReadRetries); await Task.Delay(Backoff(attempt), ct); continue; }   // 0.13.212: the list changed under the one-block read (412): list again
+                    if (same == true) { Interlocked.Increment(ref Stats.AlreadyCommitted); return true; }
                     if (rebase == null) { Interlocked.Increment(ref Stats.AlreadyCommitted); return comRev == rev ? false : true; }
                     var nr = comRev + 1;
                     if (!await rebase(nr, ct)) { Interlocked.Increment(ref Stats.AlreadyCommitted); return true; }   // my put is no longer current: a newer write owns the content
@@ -150,10 +153,17 @@ public static partial class VideoAggregate
         }
     }
 
-    static async Task<bool> CommittedEqualsAsync(IStore store, string name, string id, byte[] bytes, CancellationToken ct)
+    /// <summary>0.13.212: whether the committed block of <paramref name="id"/> holds my document (rev ignored), from the block list the writer already holds: ONE ranged GET of that block, If-Match on that list's ETag, no new list and no read of the file.
+    /// The bytes are compared (a block id and size alone do not prove the content). Null: the ETag moved (412) or the blob is gone, so the caller lists again.</summary>
+    static async Task<bool?> CommittedEqualsAsync(IStore store, string name, string id, byte[] bytes, BlockList bl, CancellationToken ct)
     {
-        var got = await ReadManyAsync(store, new Paths(name[..^"data/videos.agg".Length]), [id], ct);
-        return got != null && got.TryGetValue(id, out var d) && RevFree(BlockBytes(d.Root)).AsSpan().SequenceEqual(RevFree(bytes));
+        long at = 0; BlockItem? mine = null; long off = 0;
+        foreach (var b in bl.Committed) { if (Decode(b.Id) is { } p && p.Id == id) { mine = b; off = at; } at += b.Size; }
+        if (mine == null || bl.ETag == null) return false;
+        var rr = await store.GetRangeAsync(name, off, (int)mine.Size, bl.ETag, ct);
+        if (rr.Data == null || rr.Data.Length < mine.Size) return null;
+        var got = JsonNode.Parse(rr.Data.AsSpan(0, (int)mine.Size)) as JsonObject ?? throw new InvalidDataException($"videos.agg block {id} is not a JSON object");
+        return RevFree(BlockBytes(got)).AsSpan().SequenceEqual(RevFree(bytes));
     }
     /// <summary>Whether the block of <paramref name="id"/> holds the same document as <paramref name="root"/> (rev ignored).</summary>
     public static bool SameContent(JsonObject block, JsonObject root) => RevFree(BlockBytes(block)).AsSpan().SequenceEqual(RevFree(BlockBytes(root)));
@@ -178,6 +188,8 @@ public static partial class VideoAggregate
                 var bl = await store.GetBlockListAsync(name0, ct); Interlocked.Increment(ref Stats.ListGets);
                 if (bl != null && bl.ETag != null && bl.ETag == ce.ETag) { ce.CheckedAt = now; Interlocked.Increment(ref Stats.NotModified); return Pick(ce.Docs, ids); }
             }
+            // 0.13.212: a cold copy and a few ids (a writer's check of its own upload, a one-video look): read those blocks only, not the file, and leave the cache cold
+            if (ce.Docs == null && ids is { Count: > 0 and <= SmallRead }) return await ReadFreshAsync(store, paths, ids, ct);
             var all = await ReadFreshAsync(store, paths, null, ct, ce);
             if (Volatile.Read(ref ce.Gen) == gen) { ce.Name = name0; ce.CheckedAt = now; ce.Docs = all; } else ce.Docs = null;
             return all == null ? null : Pick(all, ids);
@@ -192,6 +204,10 @@ public static partial class VideoAggregate
     }
 
     /// <summary>0.13.27: one copy of the whole aggregate per process (per store). Revalidated by one Get Block List at most every <see cref="CacheTtl"/> (an unchanged ETag is the 304), or when a reader asks for an upload the copy lacks (at most once per <see cref="MissRevalidate"/>). A write through this process drops the copy. Zero turns the cache off.</summary>
+    /// <summary>A cold-cache read of at most this many ids reads their blocks only. 8: the ranged reads cost at most 8 ops for 8 ids (usually one: ids near each other share a range) against a whole-file GET of every upload's block (megabytes, and a 412 anywhere in it repeats the lot); more ids than that, a whole read and a filled cache pay back.</summary>
+    public const int SmallRead = 8;
+    /// <summary>Two picked blocks closer than this share one ranged request (1 MiB: a block is a few KB, so most neighbours do).</summary>
+    public const long RangeGap = 1 << 20;
     public static TimeSpan CacheTtl { get; set; } = TimeSpan.FromSeconds(60);
     public static TimeSpan MissRevalidate { get; set; } = TimeSpan.FromSeconds(5);
     public static Func<DateTime> Clock { get; set; } = () => DateTime.UtcNow;
@@ -215,15 +231,29 @@ public static partial class VideoAggregate
                 foreach (var b in bl.Committed) { var p = Decode(b.Id) ?? throw new InvalidDataException($"videos.agg has a committed block that is not <id,rev>: {b.Id}"); items.Add((new Parsed(p.Id, p.Rev, b.Id), at, b.Size)); at += b.Size; }
                 var pick = want == null ? items : items.Where(i => want.Contains(i.P.Id)).ToList();
                 if (pick.Count == 0) return [];
-                long from = pick.Min(i => i.Off), to = pick.Max(i => i.Off + i.Len);
-                var rr = await store.GetRangeAsync(name, from, (int)(to - from), bl.ETag, ct);
-                if (rr.Data == null && !rr.Mismatch) return null;   // gone
-                if (rr.Mismatch || rr.Data == null || rr.Data.Length < to - from) { Interlocked.Increment(ref Stats.ReadRetries); await Task.Delay(Backoff(attempt), ct); continue; }   // committed meanwhile: look again
+                // 0.13.212: the picked blocks in runs: neighbours (a gap under RangeGap) share one request, a far one gets its own, so a few ids never pull the bytes between them
+                var runs = new List<(long From, long To, List<(Parsed P, long Off, long Len)> Items)>();
+                foreach (var i in pick.OrderBy(i => i.Off))
+                {
+                    if (runs.Count > 0 && i.Off - runs[^1].To <= RangeGap) runs[^1] = (runs[^1].From, i.Off + i.Len, runs[^1].Items.Append(i).ToList());
+                    else runs.Add((i.Off, i.Off + i.Len, [i]));
+                }
+                var datas = new List<byte[]>(); bool again = false, gone = false;
+                foreach (var run in runs)
+                {
+                    var rr = await store.GetRangeAsync(name, run.From, (int)(run.To - run.From), bl.ETag, ct);
+                    if (rr.Data == null && !rr.Mismatch) { gone = true; break; }
+                    if (rr.Mismatch || rr.Data == null || rr.Data.Length < run.To - run.From) { again = true; break; }
+                    datas.Add(rr.Data);
+                }
+                if (gone) return null;
+                if (again) { Interlocked.Increment(ref Stats.ReadRetries); await Task.Delay(Backoff(attempt), ct); continue; }   // committed meanwhile: look again
                 if (pick.Count == items.Count) Interlocked.Increment(ref Stats.BulkReads); else Interlocked.Increment(ref Stats.RangeReads);
                 var res = new Dictionary<string, VideoJson.Doc>(StringComparer.Ordinal);
-                foreach (var i in pick)
+                for (int ri = 0; ri < runs.Count; ri++)
+                foreach (var i in runs[ri].Items)
                 {
-                    var slice = rr.Data.AsSpan((int)(i.Off - from), (int)i.Len).ToArray();
+                    var slice = datas[ri].AsSpan((int)(i.Off - runs[ri].From), (int)i.Len).ToArray();
                     res[i.P.Id] = JsonNode.Parse(slice) is JsonObject o ? new VideoJson.Doc("\"agg:" + i.P.Rev + "\"", o, i.P.Rev) : throw new InvalidDataException($"videos.agg block {i.P.Id} is not a JSON object");
                 }
                 return res;

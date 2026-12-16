@@ -38,7 +38,9 @@ public class StorePacingTests
         var m = new StoreMeter();
         using (StoreMeter.ExpectAbsent()) for (int i = 0; i < 150; i++) { m.Before("get", "u", "site"); m.Failed("site", "get", "u", 404); }
         Assert.Equal(0, m.TotalFailed);
-        m.Before("get", "v", "site"); m.Failed("site", "get", "v", 404);
-        Assert.Equal(1, m.TotalFailed);
+        using (StoreMeter.ExpectPresent()) { m.Before("get", "v", "site"); m.Failed("site", "get", "v", 404); }
+        Assert.Equal(1, m.TotalFailed);   // a read the caller marked required stays a failure
+        m.Before("get", "w", "site"); m.Failed("site", "get", "w", 404);
+        Assert.Equal(1, m.TotalFailed);   // 0.13.212: an unmarked get 404 is an expected miss
     }
 }

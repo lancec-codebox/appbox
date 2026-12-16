@@ -210,7 +210,21 @@ public sealed partial class NodeEngine
         public string Line(string device) { lock (done) { Close(); return done.Count == 0 ? "" : string.Join(", ", done.GroupBy(d => d.Step).Select(g => $"{g.Key} {g.Sum(x => x.Time.TotalSeconds):F1}s")) + $" [{device}]"; } }
     }
 
-    private OpsReport WithTop(OpsReport r) { var m = o_Meter; r.TopSites = m.Table().Take(30).Select(x => $"{x.Site} {x.Op} x{x.Count}" + (x.Failed > 0 ? $" ({x.Failed} failed)" : "") + (x.NotModified > 0 ? $" ({x.NotModified} not modified)" : "")).ToList(); r.Failed = m.TotalFailed; r.NotModified = m.TotalNotModified; r.Tripped = m.Tripped; return r; }
+    private OpsReport WithTop(OpsReport r) { var m = o_Meter; r.TopSites = m.Table().Take(30).Select(x => $"{x.Site} {x.Op} x{x.Count}" + (x.Failed > 0 ? $" ({x.Failed} failed)" : "") + (x.NotModified > 0 ? $" ({x.NotModified} not modified)" : "")).ToList(); r.Failed = m.TotalFailed; r.NotModified = m.TotalNotModified; r.Tripped = m.Tripped; r.RateTripped = m.RateTripped; r.StepHalt = m.StepHalt; r.Raced = m.TotalRaced; r.Retried = m.Retried; return r; }
+    private readonly FinishedCounts finished = new();
+    /// <summary>0.13.212: the counters a round is analysed by, even when the runner's artifact upload fails.</summary>
+    internal ExitCounters Counters()
+    {
+        var m = o_Meter;
+        return new ExitCounters
+        {
+            Samples = finished.Samples, Downloads = finished.Downloads, Duplicates = finished.Duplicates, Transients = finished.Transients, Paused = finished.Paused, PermanentFailures = finished.PermanentFailures, ByStage = finished.ByStage(),
+            BotBlocks = BotBlocks, Rotates = Rotates, Parks = Parks, ParkMinutes = Math.Round(ParkMinutes, 1), LastPark = LastParkAt,
+            FailedByKind = m.FailedByKind(), Raced = m.TotalRaced, Retried = m.Retried, StepHalts = m.StepHalts.ToList(), BreakerTrips = m.BreakerTrips.ToList(),
+            AggStats = new Dictionary<string, long> { ["writes"] = VideoAggregate.Stats.Writes, ["blockPuts"] = VideoAggregate.Stats.BlocksPut, ["listGets"] = VideoAggregate.Stats.ListGets, ["commits"] = VideoAggregate.Stats.Commits, ["commitRetries"] = VideoAggregate.Stats.CommitConflicts, ["reputs"] = VideoAggregate.Stats.Reputs, ["alreadyCommitted"] = VideoAggregate.Stats.AlreadyCommitted, ["cacheHits"] = VideoAggregate.Stats.CacheHits, ["notModified"] = VideoAggregate.Stats.NotModified, ["bulkReads"] = VideoAggregate.Stats.BulkReads, ["rangeReads"] = VideoAggregate.Stats.RangeReads, ["readRetries"] = VideoAggregate.Stats.ReadRetries },
+            UptimeMinutes = (int)Math.Max(0, (DateTimeOffset.UtcNow - startedAt).TotalMinutes),
+        };
+    }
     private StoreMeter o_Meter => o.Meter;
 
     private readonly IStore store;
@@ -283,7 +297,7 @@ public sealed partial class NodeEngine
         Control = Control.Current.NodeMode(o.NodeId, o.Name) is { } nm && ControlFile.ParseLevel(nm) > ControlFile.ParseLevel(Control.Current.Mode) ? nm : Control.Current.Mode,   // 0.13.158: the node's own mode when it is the stricter
         Running = running.Keys.Select(r => new RunningJob { JobId = r.Info.JobId, Stage = r.Info.Stage, Step = r.Info.Step, Progress = r.Info.Progress, Worker = r.Info.Worker, StartedAt = r.Info.StartedAt }).ToList(),
         Traffic = traffic.Snapshot(), Ops = WithTop(ops.Snapshot(startedAt)), Placement = placement, Network = network, FirstSeen = firstSeen ?? Protocol.Utc(startedAt), Instance = instance, Instances = peers.Count == 0 ? null : new(peers),
-          BotBlocks = BotBlocks == 0 ? null : BotBlocks, Rotates = BotBlocks == 0 ? null : Rotates, Parks = BotBlocks == 0 ? null : Parks,
+          BotBlocks = BotBlocks, Rotates = Rotates, Parks = Parks, Counters = Counters(),   // 0.13.212: always written, not only after a bot block
         LastSeen = Protocol.NowUtc(), StartedAt = Protocol.Utc(startedAt), Heartbeat = o.Heartbeat > TimeSpan.Zero ? (int)o.Heartbeat.TotalSeconds : null,
     };
 
@@ -304,6 +318,7 @@ public sealed partial class NodeEngine
             // every live process under this name, this one included, while there is more than one
             info.Instances = peers.Count > 0 && state != "offline" ? new Dictionary<string, string>(peers) { [instance] = info.LastSeen } : null;
             lastRegistryKey = RegistryKey(info); Interlocked.Increment(ref registryWrites);
+            using (StoreMeter.BypassBreaker())   // 0.13.212: the record must get through an open rate breaker (one op; the per-box minute limit is otherwise unchanged)
             await store.PutAsync(paths.Node(o.NodeId), info.ToBytes(), new Dictionary<string, string> { [Tags.Kind] = "node" }, null, false, ct);
         }
         catch (OperationCanceledException) { throw; }

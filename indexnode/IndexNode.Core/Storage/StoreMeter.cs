@@ -8,12 +8,16 @@ public sealed class StorageBudgetExceeded(string message) : InvalidOperationExce
 {
     /// <summary>0.13.66: the node-wide breaker was open (its per-minute window), not this step's own budget: the job did nothing wrong and is only paused.</summary>
     public bool NodeWide { get; init; }
+    /// <summary>0.13.212: this is a step overflow (max-per-step). The step is stopped, but it is no failure of the job: the job is paused like a rate trip (no attempt counted).</summary>
+    public bool StepOverflow { get; init; }
+    /// <summary>True when the job is to be paused, not failed: a node-wide breaker or a step overflow.</summary>
+    public bool Pauses => NodeWide || StepOverflow;
     /// <summary>The node-wide trip inside <paramref name="e"/> (itself, or one wrapped by an AggregateException or as an inner exception), or null.</summary>
     public static StorageBudgetExceeded? NodeWideIn(Exception? e)
     {
         for (int i = 0; e != null && i < 8; i++)
         {
-            if (e is StorageBudgetExceeded { NodeWide: true } s) return s;
+            if (e is StorageBudgetExceeded { Pauses: true } s) return s;
             if (e is AggregateException a) { var f = a.Flatten().InnerExceptions.Select(NodeWideIn).FirstOrDefault(x => x != null); if (f != null) return f; }
             e = e.InnerException;
         }
@@ -44,9 +48,11 @@ public sealed class StorageLimits
         ["check"] = 80, ["search"] = 1000 /* 0.13.58: one screenshot search opens the uploads behind its top centers (about 200 for 300 centers): one whole GET each when not on local disk, or two or three range reads each in ranged mode. It used to run under the default 25 and answered 503 as soon as the index had grown past the local copy */, ["download"] = 60, ["sample"] = 40, ["describe"] = 80, ["translate"] = 80, ["actors"] = 135 /* 0.13.53 (owner, 2026-11-25: "you can triple the limit for the actor step"): 45 was too small when many earlier uploads have no units yet. On 2026-11-24, after 60 uploads were released from AI holds at once, a job read about 6 things for each of 16 such predecessors (96 ops), failed, paused its box for 5 minutes and was retried on a box with an empty cache: 50 failures in an hour and processing down to 17 claims. 0.13.40: a node's FIRST actors job also loads the actor index (4 files + up to 8 ranges of vec.f16: 12 ops) on top of its own 12-17; it tripped the default 25 on a cold node (live 2026-11-24) */, ["group"] = 250 /* 0.13.138 (owner, 2026-12-02: "up the stage operation cap for the gpu processing nodes"): the group step's pre-check fetches one search frames file per candidate (35 and more per upload on a fresh T4 with a cold frames cache) and tripped 80 on all eight T4s in their first half hour */ /* 0.13.40: the group step reads the search index version and ONE whole frames file per candidate upload the node has not cached yet (19 on a cold node, live 2026-11-24); it ran under the default 25 */, ["process:frames"] = 80, ["process:sscd"] = 60, ["process:centers"] = 50, ["process:thumbs"] = 60, ["process:transcribe"] = 60, ["process:ocrsubs"] = 60, ["process:cast"] = 60, ["process:sync"] = 60 /* 0.13.55: 40 could never pass on a box that takes an upload over (it opens the 9 stage zips from the store: 36 ops before it starts); LF7UxskYgAM failed 3 times on it, 2026-11-25 */, ["process:describe"] = 40, ["process:translate"] = 40 };   // 0.13.32: "process" = the claim outside its steps (pre-check, listings, queue lines); "process:<step>" = each step's own budget (sum of the standard steps 410, a measured full job was about 221 live)
     public int StepLimitFor(string? stage) => stage != null && StepLimits.TryGetValue(stage, out var n) ? n : MaxPerStep;
     public int MaxFailuresPerMin { get; set; } = 100;
+    /// <summary>0.13.212: lost optimistic races (every "?412" and claim-race "?409") a rolling minute may hold before the node opens its breaker. Races are expected, so this is generous (300): only a runaway loop reaches it.</summary>
+    public int MaxRacedPerMin { get; set; } = 300;
     public TimeSpan Cooldown { get; set; } = TimeSpan.FromMinutes(5);
 
-    public StorageLimits Clone() => new() { MaxPerMinPerLane = MaxPerMinPerLane, Lanes = Lanes, warn = warn, MaxPerStep = MaxPerStep, StepLimits = new(StepLimits), MaxFailuresPerMin = MaxFailuresPerMin, Cooldown = Cooldown };
+    public StorageLimits Clone() => new() { MaxPerMinPerLane = MaxPerMinPerLane, Lanes = Lanes, warn = warn, MaxPerStep = MaxPerStep, StepLimits = new(StepLimits), MaxFailuresPerMin = MaxFailuresPerMin, MaxRacedPerMin = MaxRacedPerMin, Cooldown = Cooldown };
     /// <summary>0.13.155: puts the fields set in <paramref name="c"/> over these (Lanes must already be right: a node-wide cap is split over them). A cap set without a warning level puts the warning back at 75%.</summary>
     public StorageLimits With(StorageLimitsControl? c)
     {
@@ -93,7 +99,14 @@ public sealed class StoreMeter
     readonly object gate = new();
     readonly ConcurrentDictionary<(string Site, string Op), Cell> total = new();
     readonly Queue<(long Tick, bool Failed, string Site, string Op, string? Name)> window = new();
-    DateTimeOffset? stepHaltAt; string? stepHaltMessage;
+    DateTimeOffset? stepHaltAt; string? stepHaltMessage; StepHaltInfo? stepHaltNow; string tripKind = "rate";
+    readonly Queue<(long Tick, string Site, string Op, string? Name)> raced = new();
+    readonly List<StepHaltRecord> haltLog = new(); readonly List<BreakerTripRecord> tripLog = new();
+    long retried, stepOverflows;
+    /// <summary>0.13.212: store requests sent again after a 5xx / 429 / connection error or a failed Put Block. They count once, as the logical op, toward the step and the minute window.</summary>
+    public long Retried => Interlocked.Read(ref retried);
+    /// <summary>Step overflows seen, including the ones while a halt was already running (those do not extend it).</summary>
+    public long StepOverflows => Interlocked.Read(ref stepOverflows);
     int winOps, winFails; long lastWarnMin = -1; DateTimeOffset? trippedAt; string? tripMessage;
     public StoreMeter(Func<DateTimeOffset>? clock = null) { now = clock ?? (() => DateTimeOffset.UtcNow); }
 
@@ -103,10 +116,12 @@ public sealed class StoreMeter
     public static readonly TimeSpan SampleEvery = TimeSpan.FromMinutes(1);
 
     // ------------------------------------------------------------ the step scope
-    sealed class StepScope { public long Ops; public int Max; public ConcurrentDictionary<(string, string), Cell> Cells = new(); public string? Tripped; }
+    sealed class StepScope { public long Ops; public int Max; public string? Stage; public ConcurrentDictionary<(string, string), Cell> Cells = new(); public string? Tripped; }
     static readonly AsyncLocal<StepScope?> step = new();
     /// <summary>Starts a per-step budget for everything this async flow does (a claimed step). Dispose ends it. maxOps 0 = the limit from <see cref="Limits"/>.</summary>
-    public IDisposable BeginStep(int maxOps = 0, string? label = null) { var prev = step.Value; var sc = new StepScope { Max = maxOps > 0 ? maxOps : Limits.MaxPerStep }; step.Value = sc; return new End(prev, sc, label); }
+    public IDisposable BeginStep(int maxOps = 0, string? label = null) { var prev = step.Value; var sc = new StepScope { Max = maxOps > 0 ? maxOps : Limits.MaxPerStep, Stage = StageOf(label) }; step.Value = sc; return new End(prev, sc, label); }
+    /// <summary>"[sample#1] id" gives "sample"; "[process:frames#2] id" gives "process:frames".</summary>
+    static string? StageOf(string? label) { if (label == null || label.Length < 3 || label[0] != '[') return null; var e = label.IndexOfAny(['#', ']']); return e > 1 ? label[1..e] : null; }
     sealed class End(StepScope? prev, StepScope sc, string? label) : IDisposable
     {
         public void Dispose()
@@ -138,9 +153,9 @@ public sealed class StoreMeter
             if (type == typeof(StoreMeter) || ns.StartsWith("System.", StringComparison.Ordinal) || ns.StartsWith("Microsoft.", StringComparison.Ordinal)) continue;
             // the storage plumbing is not a call site: the caller of the store is
             if (IsPlumbing(type)) continue;
-            var top = (type.DeclaringType ?? type).Name;
+            var rt = type; while (rt.DeclaringType != null) rt = rt.DeclaringType; var top = rt.Name;
             if (top == curTop) continue;   // another frame of the helper already taken (an overload, its async state machine): the chain goes on with ITS caller
-            var file = f!.GetFileName(); var name = type.DeclaringType != null && type.Name.StartsWith('<') ? type.DeclaringType.Name : type.Name;
+            var file = f!.GetFileName(); var name = type.DeclaringType != null && type.Name.StartsWith('<') ? rt.Name : type.Name;
             var member = m.Name; if (type.Name.StartsWith('<')) { var s = type.Name; var a = s.IndexOf('<') + 1; var b = s.IndexOf('>'); if (b > a) member = s[a..b]; }
             labels.Add($"{name}.{member}" + (file != null ? $" ({Path.GetFileName(file)}:{f.GetFileLineNumber()})" : ""));
             curTop = top;
@@ -148,7 +163,7 @@ public sealed class StoreMeter
         }
         return labels.Count == 0 ? "(unknown)" : string.Join(" <- ", labels);
     }
-    static bool IsPlumbing(Type t) { var n = t.FullName ?? ""; var top = t.DeclaringType ?? t; var tn = top.Name; return tn is "RestStore" or "LocalCacheStore" or "StageZipStore" or "RecordingStore" or "RedirectStore" or "SplitStore" or "MeteredStore" or "GhostSafeRead" or "NexisAccess" or "RestGhostBlob" or "ZipOpen" && n.Length > 0; }
+    static bool IsPlumbing(Type t) { var n = t.FullName ?? ""; var top = t; while (top.DeclaringType != null) top = top.DeclaringType; var tn = top.Name; /* 0.13.212: the root type, however deep a compiler closure or state machine is nested */ return tn is "RestStore" or "LocalCacheStore" or "StageZipStore" or "RecordingStore" or "RedirectStore" or "SplitStore" or "MeteredStore" or "GhostSafeRead" or "NexisAccess" or "RestGhostBlob" or "ZipOpen" && n.Length > 0; }
     static readonly AsyncLocal<string?> tag = new();
     /// <summary>An explicit call-site tag for everything inside the scope (for a helper that many callers share).</summary>
     public static IDisposable Tag(string site) { var prev = tag.Value; tag.Value = site; return new TagEnd(prev); }
@@ -156,7 +171,7 @@ public sealed class StoreMeter
 
     // ------------------------------------------------------------ counting and the breaker
     long Minute() => now().ToUnixTimeSeconds();
-    void Roll(long nowSec) { while (window.Count > 0 && window.Peek().Tick <= nowSec - 60) { var o = window.Dequeue(); if (o.Failed) winFails--; else winOps--; } }
+    void Roll(long nowSec) { while (raced.Count > 0 && raced.Peek().Tick <= nowSec - 60) raced.Dequeue(); while (window.Count > 0 && window.Peek().Tick <= nowSec - 60) { var o = window.Dequeue(); if (o.Failed) winFails--; else winOps--; } }
 
     /// <summary>Called before a store call: throws when the breaker is open or the step's budget is spent; otherwise counts the op and returns the site. <paramref name="name"/> is only for the example.</summary>
     public string Before(string op, string? name) => Before(op, name, null);
@@ -171,19 +186,30 @@ public sealed class StoreMeter
         lock (gate)
         {
             var sec = Minute(); Roll(sec);
+            if (bypass.Value > 0) { Count(total, site, op, name, false); window.Enqueue((sec, false, site, op, name)); winOps++; return site; }   // 0.13.212: the node's own registry write: counted, never refused (one op)
             if (trippedAt is { } t)
             {
-                if (now() - t >= Limits.Cooldown) { trippedAt = null; window.Clear(); winOps = winFails = 0; Log.Info($"storage: the breaker closed after {Limits.Cooldown.TotalMinutes:0.#} min"); tripMessage = null; }
+                if (now() - t >= Limits.Cooldown) { CloseTrip(); trippedAt = null; window.Clear(); raced.Clear(); winOps = winFails = 0; Log.Info($"storage: the breaker closed after {Limits.Cooldown.TotalMinutes:0.#} min"); tripMessage = null; }
                 else throw new StorageBudgetExceeded(tripMessage ?? "storage breaker open") { NodeWide = true };
             }
             if (CliMax > 0 && Total >= CliMax) throw new StorageBudgetExceeded($"storage: --storage-max {CliMax} reached. Top sites: {Top(Table(), 5)}");
-            if (sc != null && sc.Tripped != null) throw new StorageBudgetExceeded(sc.Tripped);
+            if (sc != null && sc.Tripped != null) throw new StorageBudgetExceeded(sc.Tripped) { StepOverflow = true };
             if (sc != null && sc.Ops >= sc.Max)
             {
-                sc.Tripped = $"storage: this step made {sc.Ops} store ops (max-per-step {sc.Max}). Top sites: {Top(Rows(sc.Cells), 5, true)}";
-                stepHaltAt = now(); stepHaltMessage = $"storage: a step made {sc.Ops} store ops (max-per-step {sc.Max}); the node stops claiming for {Limits.Cooldown.TotalMinutes:0.#} min. Top sites: {Top(Rows(sc.Cells), 5, true)}";   // 0.13.30: the node stops claiming (store calls stay open, so the step's failure line can still be written)
-                Log.Info(stepHaltMessage);
-                throw new StorageBudgetExceeded(sc.Tripped);
+                var topSites = Top(Rows(sc.Cells), 5, true);
+                sc.Tripped = $"storage: this step made {sc.Ops} store ops (max-per-step {sc.Max}). Top sites: {topSites}";
+                Interlocked.Increment(ref stepOverflows); ExpireHalt();
+                if (stepHaltAt == null)
+                {   // 0.13.212: the halt lasts one cooldown from the FIRST overflow; later overflows while it runs do not move it
+                    stepHaltAt = now(); var until = Protocol.Utc(now() + Limits.Cooldown);
+                    stepHaltMessage = $"storage: a step made {sc.Ops} store ops (max-per-step {sc.Max}); the node stops claiming for {Limits.Cooldown.TotalMinutes:0.#} min. Top sites: {topSites}";   // 0.13.30: the node stops claiming (store calls stay open, so the step's failure line can still be written)
+                    stepHaltNow = new StepHaltInfo { Reason = stepHaltMessage, Stage = sc.Stage, Ops = sc.Ops, Limit = sc.Max, Until = until };
+                    Push(haltLog, new StepHaltRecord { At = Protocol.NowUtc(), Stage = sc.Stage, Ops = sc.Ops, Limit = sc.Max, TopSites = topSites });
+                    Push(tripLog, new BreakerTripRecord { Kind = "step", Reason = $"{sc.Stage} {sc.Ops}/{sc.Max} store ops in one step", OpenedAt = Protocol.NowUtc() });
+                    Log.Info(stepHaltMessage);
+                }
+                else Log.Info($"storage: another step overflowed ({sc.Stage} {sc.Ops}/{sc.Max}) while the halt ending {stepHaltNow?.Until} runs: the halt is not extended. Top sites: {topSites}");
+                throw new StorageBudgetExceeded(sc.Tripped) { StepOverflow = true };
             }
             Count(total, site, op, name, false); if (sc != null) { sc.Ops++; Count(sc.Cells, site, op, name, false); }
             // 0.13.41: a step whose OWN budget is at least a lane's per-minute allowance (the singleton index builds: 250 and 400) is bounded by that budget and is not counted in the per-minute window:
@@ -197,24 +223,53 @@ public sealed class StoreMeter
     }
 
     /// <summary>
-    /// Records an answer that was not a plain success, with the blob name as an example. 0.13.22: a 304 (a conditional read answered "not modified") is a SUCCESS: it is kept in its own column (<c>NotModified</c>, row op "get!304"),
-    /// is already in the op totals (the read was counted when it was sent) and never counts toward the failure breaker. The other statuses stay failures, each under its own "op!status" row: 404 (a probe of a name that may be absent: get, head, tags, lease, range),
-    /// 409 (lease held, append blob sealed) and 412 (a conditional write or an append position lost a race and its caller retries). They are not excluded from the breaker: a burst of them is a loop worth tripping on.
+    /// Records an answer that was not a plain success, with the blob name as an example. 0.13.22: a 304 is a SUCCESS (own column, row "get!304", never in the failure breaker).
+    /// 0.13.212: expected answers are no failures. A 404 on an existence probe (get, head, tags, lease) is listed as "op?404" (as under <see cref="ExpectAbsent"/>), a 412 (a lost optimistic race: conditional put,
+    /// SetTagsIf, append position, ranged read with If-Match, block-list commit) as "op?412", and a claim-race 409 as "op?code". They stay in the op totals and the per-site table, are counted as RACED (every ?412 and ?409)
+    /// and have their own, generous breaker (<see cref="StorageLimits.MaxRacedPerMin"/>). A 404 where the blob must exist (a put, a block list after a put, a range after a list, any read inside <see cref="ExpectPresent"/>),
+    /// and every other 409, stay real failures ("op!status", in Failed and the failure breaker).
     /// </summary>
     public void Failed(string site, string op, string? name, int status)
     {
-        if (status == 404 && expectAbsent.Value > 0) { lock (gate) { Count(total, site, op + "?404", name, false); if (step.Value is { } sc0) Count(sc0.Cells, site, op + "?404", name, false); } return; }   // 0.13.174: an expected absence: shown as "op?404", never a failure
         var sc = step.Value;
         lock (gate)
         {
-            if (status == 409 && expectRace.Value > 0 && (op.Contains("[BlobAlreadyExists]") || op.Contains("[LeaseAlreadyPresent]"))) { var rop = op.Replace("[", "?").TrimEnd(']'); Count(total, site, rop, name, false); if (sc != null) Count(sc.Cells, site, rop, name, false); return; }   // 2026-12-12: a claim racing for a lapsed marker: the lost race is the expected answer, shown as "put?BlobAlreadyExists" / "lease?LeaseAlreadyPresent", never a failure
             if (status == 304) { CountNotModified(total, site, op, name); if (sc != null) CountNotModified(sc.Cells, site, op, name); return; }
+            bool expected404 = status == 404 && (expectAbsent.Value > 0 || (expectPresent.Value == 0 && op is "head" or "get" or "tags" or "lease"));
+            bool race409 = status == 409 && expectRace.Value > 0 && (op.Contains("[BlobAlreadyExists]") || op.Contains("[LeaseAlreadyPresent]"));
+            if (expected404 || status == 412 || race409)
+            {
+                var rop = race409 ? op.Replace("[", "?").TrimEnd(']') : op + "?" + status;
+                Count(total, site, rop, name, false); if (sc != null) Count(sc.Cells, site, rop, name, false);
+                if (status != 404)
+                {   // a lost race: counted apart, with its own breaker
+                    var sec0 = Minute(); Roll(sec0); racedTotal++; raced.Enqueue((sec0, site, rop, name));
+                    if (trippedAt == null && raced.Count >= Limits.MaxRacedPerMin) Trip($"{raced.Count} lost races (412/409) in the last minute (max-raced-per-min {Limits.MaxRacedPerMin}); racing sites: {Top(RacedRows(), 5, true)}", RacedRows(), "raced");
+                }
+                return;
+            }
             var sec = Minute(); Roll(sec);
             Count(total, site, op + "!" + status, name, true); if (sc != null) Count(sc.Cells, site, op + "!" + status, name, true);
             window.Enqueue((sec, true, site, op + "!" + status, name)); winFails++;
-            if (trippedAt == null && winFails >= Limits.MaxFailuresPerMin) { var wr = WindowRows(); Trip($"{winFails} failed store ops in the last minute (max-failures-per-min {Limits.MaxFailuresPerMin}; 304 not-modified answers are not failures); failing sites: {Top(wr.Where(r => r.Op.Contains('!')).ToList(), 5, true)}", wr.Where(r => r.Op.Contains('!')).ToList()); }
+            if (trippedAt == null && winFails >= Limits.MaxFailuresPerMin) { var wr = WindowRows(); Trip($"{winFails} failed store ops in the last minute (max-failures-per-min {Limits.MaxFailuresPerMin}; 304 not-modified answers and expected 404/412 answers are not failures); failing sites: {Top(wr.Where(r => r.Op.Contains('!')).ToList(), 5, true)}", wr.Where(r => r.Op.Contains('!')).ToList()); }
         }
     }
+    long racedTotal;
+    /// <summary>Lost races (every "?412" and claim-race "?409") since start.</summary>
+    public long TotalRaced { get { lock (gate) return racedTotal; } }
+    List<SiteRow> RacedRows() => raced.GroupBy(o => (o.Site, o.Op)).Select(g => new SiteRow(g.Key.Site, g.Key.Op, g.Count(), 0, g.Select(x => x.Name).FirstOrDefault(n => n != null), 0, g.Select(x => x.Name).Where(n => n != null).Distinct().Count())).OrderByDescending(r => r.Count).ToList();
+
+    /// <summary>One store request sent again (5xx, 429, a connection error, a failed Put Block): counted here, not as another op toward the step or the minute window.</summary>
+    public void Retry() => Interlocked.Increment(ref retried);
+    /// <summary>The call site of whoever is calling the store now (for a resend whose first send already named it).</summary>
+    public string SiteOfCaller() => SiteOf();
+
+    static readonly AsyncLocal<int> bypass = new(), expectPresent = new();
+    /// <summary>0.13.212: inside this scope store calls are counted but never refused by the breaker or the step budget. Only for the node's own registry write (one op), so a node with an open rate breaker still reports it.</summary>
+    public static IDisposable BypassBreaker() { bypass.Value++; return new Release(() => bypass.Value--); }
+    /// <summary>0.13.212: inside this scope a 404 on a get / head / tags / lease is a REAL failure ("op!404"): the caller knows the blob must exist.</summary>
+    public static IDisposable ExpectPresent() { expectPresent.Value++; return new Release(() => expectPresent.Value--); }
+    sealed class Release(Action a) : IDisposable { bool done; public void Dispose() { if (!done) { done = true; a(); } } }
 
     /// <summary>0.13.175: waits (instead of failing) until the one-minute window has room for one more op below the warn level (75% of max-per-min), so a step that reads many files (the actors stage's predecessor and index reads) is paced under the node's limit and leaves room for the other lanes. Logs one line per wait. Returns at once when the window has room, when the step's own budget keeps it out of the window, or when the breaker is open (the call then fails as before).</summary>
     public async Task PaceAsync(string why, CancellationToken ct, System.Runtime.CompilerServices.StrongBox<bool>? once = null)
@@ -256,10 +311,25 @@ public sealed class StoreMeter
     /// <summary>The sampled stacks of the top <paramref name="n"/> sites (at most one sample a minute each).</summary>
     string Stacks(IReadOnlyList<SiteRow> rows, int n) => string.Join("\n", rows.Select(r => r.Site).Distinct().Take(n).Select(s => samples.TryGetValue(s, out var x) ? $"  stack of {s} (sampled {x.At:HH:mm:ss}):\n{string.Join("\n", x.Stack.Split('\n').Select(l => "    " + l.TrimStart()))}" : $"  {s}: no stack sampled"));
 
-    void Trip(string why, IReadOnlyList<SiteRow>? rows = null)
+    const int KeepRecords = 20;
+    static void Push<T>(List<T> l, T x) { l.Add(x); if (l.Count > KeepRecords) l.RemoveAt(0); }
+    /// <summary>Ends a step halt whose cooldown has passed (caller holds the gate).</summary>
+    void ExpireHalt()
+    {
+        if (stepHaltAt is { } sh && now() - sh >= Limits.Cooldown)
+        {
+            stepHaltAt = null; stepHaltMessage = null; stepHaltNow = null;
+            if (tripLog.LastOrDefault(r => r.Kind == "step" && r.ClosedAt == null) is { } r) r.ClosedAt = Protocol.NowUtc();
+        }
+    }
+    /// <summary>Marks the open rate / ops / raced trip closed in the trip log (caller holds the gate).</summary>
+    void CloseTrip() { if (tripLog.LastOrDefault(r => r.Kind != "step" && r.ClosedAt == null) is { } r) r.ClosedAt = Protocol.NowUtc(); }
+    void Trip(string why, IReadOnlyList<SiteRow>? rows = null, string? kind = null)
     {
         if (trippedAt != null) return;
         var wr = rows ?? WindowRows();
+        tripKind = kind ?? (why.Contains("ops in the last minute") && !why.Contains("failed") ? "ops" : "rate");
+        Push(tripLog, new BreakerTripRecord { Kind = tripKind, Reason = why, OpenedAt = Protocol.NowUtc() });
         trippedAt = now(); tripMessage = $"storage breaker OPEN: {why}. Top sites: {Top(wr, 5, true)}. It closes after {Limits.Cooldown.TotalMinutes:0.#} min.";
         Log.Info(tripMessage + "\n" + Stacks(wr, 3));
     }
@@ -285,10 +355,22 @@ public sealed class StoreMeter
     static string Top(IReadOnlyList<SiteRow> rows, int n, bool withExample = false) => string.Join("; ", rows.Take(n).Select(r => $"{r.Site} {r.Op} x{r.Count}" + (!withExample || r.Example == null ? "" : r.Blobs > 1 ? $" ({r.Blobs} blobs, e.g. {r.Example})" : r.Blobs == 1 && r.Count > 1 ? $" (all on one blob: {r.Example})" : $" (e.g. {r.Example})")));
 
     // ------------------------------------------------------------ reports
-    public bool Tripped { get { lock (gate) { Roll(Minute()); if (stepHaltAt is { } sh && now() - sh >= Limits.Cooldown) { stepHaltAt = null; stepHaltMessage = null; } if (stepHaltAt != null) return true; if (trippedAt is { } t && now() - t >= Limits.Cooldown) { trippedAt = null; tripMessage = null; window.Clear(); winOps = winFails = 0; Log.Info($"storage: the breaker closed after {Limits.Cooldown.TotalMinutes:0.#} min"); } return trippedAt != null; } } }
+    /// <summary>Any trip: a step halt, or the failure-rate / ops-per-minute / raced breaker.</summary>
+    public bool Tripped { get { lock (gate) { Roll(Minute()); ExpireHalt(); if (stepHaltAt != null) return true; return RateOpen(); } } }
+    /// <summary>Only the rate, ops-per-minute and raced breakers ("BREAKER OPEN" in status); a step halt is <see cref="StepHalt"/>.</summary>
+    public bool RateTripped { get { lock (gate) { Roll(Minute()); return RateOpen(); } } }
+    /// <summary>The running step halt (stage, ops, limit, until), or null.</summary>
+    public StepHaltInfo? StepHalt { get { lock (gate) { ExpireHalt(); return stepHaltNow; } } }
+    public IReadOnlyList<StepHaltRecord> StepHalts { get { lock (gate) return haltLog.ToList(); } }
+    public IReadOnlyList<BreakerTripRecord> BreakerTrips { get { lock (gate) { ExpireHalt(); return tripLog.Select(r => r.Clone()).ToList(); } } }
+    bool RateOpen() { if (trippedAt is { } t && now() - t >= Limits.Cooldown) { CloseTrip(); trippedAt = null; tripMessage = null; window.Clear(); raced.Clear(); winOps = winFails = 0; Log.Info($"storage: the breaker closed after {Limits.Cooldown.TotalMinutes:0.#} min"); } return trippedAt != null; }
     public string? TripMessage { get { lock (gate) return tripMessage ?? stepHaltMessage; } }
+    /// <summary>"rate", "ops" or "raced" while a rate-type breaker is open.</summary>
+    public string? TripKind { get { lock (gate) return trippedAt != null ? tripKind : null; } }
     public long OpsLastMinute { get { lock (gate) { Roll(Minute()); return winOps; } } }
     public long Total => total.Where(kv => !kv.Key.Op.Contains('!') && !kv.Key.Op.Contains('?')).Sum(kv => kv.Value.Count);   // the "op!404" rows are failures of ops already counted
+    /// <summary>"op!status" and "op?status" to count, over every site (the status line's failures and expected misses by kind).</summary>
+    public Dictionary<string, long> FailedByKind() => total.Where(kv => kv.Key.Op.Contains('!') || kv.Key.Op.Contains('?')).Where(kv => !kv.Key.Op.EndsWith("!304")).GroupBy(kv => kv.Key.Op).ToDictionary(g => g.Key, g => g.Sum(x => x.Value.Count));
     public long TotalFailed => total.Values.Sum(c => c.Failed);
     /// <summary>Conditional reads answered 304: successes, kept out of <see cref="TotalFailed"/> and the failure breaker.</summary>
     public long TotalNotModified => total.Values.Sum(c => c.NotModified);
@@ -300,7 +382,7 @@ public sealed class StoreMeter
     public string TableText(int max = 40)
     {
         var rows = Table(); var sb = new System.Text.StringBuilder();
-        sb.AppendLine($"storage ops: {Total} total, {TotalFailed} failed (404/409/412), {TotalNotModified} not modified (304, a success); {OpsLastMinute} in the last minute{(Tripped ? "; BREAKER OPEN" : "")}");
+        sb.AppendLine($"storage ops: {Total} total, {TotalFailed} failed (unexpected 404/409/412), {TotalRaced} raced (expected 412 and claim-race 409, listed as op?412), {TotalNotModified} not modified (304, a success), {Retried} retried; {OpsLastMinute} in the last minute{(RateTripped ? "; BREAKER OPEN" : "")}{(StepHalt is { } hh ? $"; STEP HALT ({hh.Stage} {hh.Ops}/{hh.Limit}, until {hh.Until})" : "")}");
         sb.AppendLine($"{"count",8} {"failed",7} {"304",7}  {"op",-10} site{"",-0}");
         foreach (var r in rows.Take(max)) sb.AppendLine($"{r.Count,8} {r.Failed,7} {r.NotModified,7}  {r.Op,-10} {r.Site}{(r.Example != null ? "  e.g. " + r.Example : "")}");
         if (rows.Count > max) sb.AppendLine($"  ... {rows.Count - max} more sites");
@@ -308,7 +390,7 @@ public sealed class StoreMeter
     }
 
     /// <summary>Clears the counters and the breaker (tests; a new write-free command).</summary>
-    public void Reset() { lock (gate) { total.Clear(); samples.Clear(); window.Clear(); winOps = winFails = 0; trippedAt = null; tripMessage = null; stepHaltAt = null; stepHaltMessage = null; lastWarnMin = -1; } }
+    public void Reset() { lock (gate) { total.Clear(); samples.Clear(); window.Clear(); winOps = winFails = 0; trippedAt = null; tripMessage = null; stepHaltAt = null; stepHaltMessage = null; stepHaltNow = null; raced.Clear(); racedTotal = 0; haltLog.Clear(); tripLog.Clear(); retried = 0; stepOverflows = 0; lastWarnMin = -1; } }
 
     // ------------------------------------------------------------ the negative cache
     /// <summary>A 404 for a name is remembered until something says the name exists (a listing, a put, a queue line); asking again within <see cref="NegativeTtl"/> is answered "missing" with no request.</summary>
@@ -328,4 +410,24 @@ public sealed class NegativeCache
     /// <summary>A listing saw these names: they exist now.</summary>
     public void ExistAll(IEnumerable<string> names) { foreach (var n in names) missing.TryRemove(n, out _); }
     public void Clear() => missing.Clear();
+}
+
+/// <summary>0.13.212: a step overflow that halts the node: which stage, how many ops against which limit, until when.</summary>
+public sealed class StepHaltInfo
+{
+    public string? Reason { get; set; }
+    public string? Stage { get; set; }
+    public long Ops { get; set; }
+    public int Limit { get; set; }
+    public string? Until { get; set; }
+    /// <summary>"STEP HALT (sample 40/40, until 2026-12-16T07:10:00Z)".</summary>
+    public override string ToString() => $"STEP HALT ({Stage ?? "step"} {Ops}/{Limit}, until {Until})";
+}
+/// <summary>One step halt of the process, for the registry record.</summary>
+public sealed class StepHaltRecord { public string At { get; set; } = ""; public string? Stage { get; set; } public long Ops { get; set; } public int Limit { get; set; } public string? TopSites { get; set; } }
+/// <summary>One breaker opening of the process: kind "rate", "ops", "raced" or "step".</summary>
+public sealed class BreakerTripRecord
+{
+    public string Kind { get; set; } = ""; public string? Reason { get; set; } public string OpenedAt { get; set; } = ""; public string? ClosedAt { get; set; }
+    public BreakerTripRecord Clone() => (BreakerTripRecord)MemberwiseClone();
 }
