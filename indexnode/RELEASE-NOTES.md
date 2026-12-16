@@ -1,3 +1,7 @@
+## 0.13.215
+
+Check server memory, readers. The FrameCodes sync reads its ranges into one reused window buffer per sync (it used up to 8 x 64 MB arrays plus a stitched copy per round), and the clip rerank reads its ranges into a private 16 MiB pool instead of a fresh array per read. Results are identical.
+
 ## 0.13.214
 
 Check server memory. The three sync export routes (the search, clip and actor exports) stream a step in 8 MiB pieces from a private pool instead of building one whole-step array, so a large step no longer needs one large-object-heap allocation: same headers, step sizes, ETag checks and 400/404/412 answers, and a 128 MiB step is now 16 ranged reads instead of 1. A failure after the first piece is recorded in the failure ring (kind `export`). `/v1/health` memory section gains `job-queue.*` and `video-json.*` holders and a `lastFullGc` block (index, heap and large-object-heap size at the last full collection). No change to verdicts or other routes.
