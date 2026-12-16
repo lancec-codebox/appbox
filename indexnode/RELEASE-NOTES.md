@@ -1,3 +1,7 @@
+## 0.13.216
+
+Review tab: the AI holds list is cached on the check server and warmed at start (first load 0.8 s instead of 22 s); the holds route shares the download service's queues instead of loading a second copy. Phone page 0.1.18: Review has To review / Marked AI / Latest indexed; the Recent card moves from Status to Review.
+
 ## 0.13.215
 
 Check server memory, readers. The FrameCodes sync reads its ranges into one reused window buffer per sync (it used up to 8 x 64 MB arrays plus a stitched copy per round), and the clip rerank reads its ranges into a private 16 MiB pool instead of a fresh array per read. Results are identical.
