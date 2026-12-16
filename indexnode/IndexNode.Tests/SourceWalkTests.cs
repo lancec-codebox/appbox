@@ -125,7 +125,7 @@ public class SourceWalkTests
         Assert.Equal((1, 2, 1, 1), (by["ch-A"]["duplicate"], by["ch-B"]["waiting"], by["ch-B"]["ready"], by["ch-H"]["waiting"]));
         // by members: the table's rows for a playlist whose videos were queued under their channels, one never queued, one marked gone
         var t = new FakeMediaTable();
-        foreach (var id in new[] { "a1", "a3", "a4", "a5", "a6", "a7", "b1", "bd", "zz" }) await t.InsertOrMergeAsync("member-pl-X", id, new JsonObject { ["firstSeen"] = At, ["goneAt"] = id == "zz" ? At : "" }, default);
+        foreach (var id in new[] { "a1", "a3", "a4", "a5", "a6", "a7", "b1", "bd", "zz" }) await t.InsertOrMergeAsync("member-pl-X", id, new JsonObject { ["firstSeen"] = At, ["duration"] = 4000, ["goneAt"] = id == "zz" ? At : "" }, default);
         var m = (await SourceAccount.OfMembersAsync(r.Full, r.Proc, t, "pl-X", default))!;
         Assert.Equal((9, 1), (m.Listed, m.Gone)); Assert.Equal(9, m.Account.Values.Sum());
         Assert.Equal("1 notQueued, 1 turnedDown, 2 waiting, 1 ready, 1 heldAi, 1 duplicate, 1 downloaded, 1 processed", SourceAccount.Text(m.Account));

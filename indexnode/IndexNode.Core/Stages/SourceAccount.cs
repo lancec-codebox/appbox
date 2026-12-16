@@ -111,7 +111,7 @@ public static class SourceAccount
         var known = await SourceTable.ReadMembersAsync(table, sourceId, ct); if (known.Count == 0) return null;
         var acc = new SortedDictionary<string, int>(StringComparer.Ordinal);
         var proc = processing.Read(pr => known.Keys.Select(id => (id, Place: pr.Get(id) is { } p ? ProcPlace(p) : null)).Where(x => x.Place != null).ToDictionary(x => x.id, x => x.Place!, StringComparer.Ordinal));
-        full.Read(st => { foreach (var kv in known) { Add(acc, Resolve(st.Get(kv.Key), proc.GetValueOrDefault(kv.Key), kv.Value.IsUnavailable, out var now)); if (now) Add(acc, ProcessedNowUnavailable); } return 0; });
+        full.Read(st => { foreach (var kv in known) { var place = Resolve(st.Get(kv.Key), proc.GetValueOrDefault(kv.Key), kv.Value.IsUnavailable, out var now); if (place is "waiting" or "unknownLength" or "tooShort") place = WaitingPlace(kv.Value.Duration); Add(acc, place); if (now) Add(acc, ProcessedNowUnavailable); } return 0; });   // a waiting sample is judged by the member's row, as the walk does
         return new Members(sourceId, known.Count, known.Values.Count(k => !string.IsNullOrEmpty(k.GoneAt)), acc);
     }
 
