@@ -7,7 +7,7 @@ namespace IndexNode;
 /// <item><b>exact</b>: the source's member rows are in memory (the walk or a listing read them, <c>memberCache</c>): every member not gone and not marked unavailable, with no subject in any queue, by its length
 /// (waiting: at least <see cref="SourceAdmin.MinMinutes"/> minutes; unknownLength; tooShort). As fresh as the member rows in memory (a listing of the source or a mark drops them and the walk reads them again).</item>
 /// <item><b>estimate</b>: the member rows are not in memory: the source row's member count (<c>present</c>, written by its last full listing, read once with the source rows) minus the subjects resident in the queue that record the source.
-/// Not split by length (all of it reads "waiting"), and it counts members marked unavailable that the row count still includes. As fresh as the last listing of the source.</item>
+/// Not split by length (all of it reads "waiting"), and it subtracts the members marked unavailable as of the source's last listing (a later sweep mark is not in it until the next listing). As fresh as the last listing of the source.</item>
 /// </list>
 /// Resident subjects that wait (a lone ready sample: a retry, an upload added by hand) are counted by the queue as before; these counts are the members that have NO subject, added to them.
 /// </summary>
@@ -32,6 +32,6 @@ public static class SourceCounts
         return new Tally(w, u, s, true);
     }
 
-    /// <summary>Estimate: the source row's member count less the resident subjects that record the source (never below 0).</summary>
-    public static Tally Estimate(int present, int resident) => new(Math.Max(0, present - resident), 0, 0, false);
+    /// <summary>Estimate: the source row's member count less its unavailable members (the row's "unavailable", written by its last listing) less the resident subjects that record the source (never below 0).</summary>
+    public static Tally Estimate(int present, int resident, int unavailable = 0) => new(Math.Max(0, present - unavailable - resident), 0, 0, false);
 }

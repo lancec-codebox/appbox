@@ -146,14 +146,7 @@ public static class QueueCommand
             Directory.CreateDirectory(dir); File.WriteAllBytes(Path.Combine(dir, "queue.snapshot.json.gz"), snap); File.WriteAllLines(Path.Combine(dir, "compact-report.txt"), lines);
             Console.WriteLine("local copy of the new snapshot: " + Path.Combine(Path.GetFullPath(dir), "queue.snapshot.json.gz") + " (nothing written to the store)");
         }
-        async Task<string?> Refuse(HashSet<string> going)
-        {
-            var wq = await OpenWorkAsync(store, paths, ct);
-            var held = wq.Read(w => going.Where(id => w.Get(id) is { ClaimBy: not null }).Take(5).ToList());
-            if (held.Count > 0) return $"refused: a downloader holds a claim on {held.Count}+ subject(s) that would leave ({string.Join(", ", held)}); wait until no downloader runs";
-            var run = await FleetCommand.RunningDownloadersAsync(a);
-            return run.Count > 0 ? $"refused: fleet list shows {run.Count} downloader(s) not stopped ({string.Join(", ", run.Take(5))}); drain or stop them first" : null;
-        }
+        async Task<string?> Refuse(HashSet<string> going) => await RefusalAsync(going, await OpenWorkAsync(store, paths, ct), () => FleetCommand.RunningDownloadersAsync(a));
         if (dry)
         {
             string? why = a.Has("no-fleet-check") ? null : await Refuse(leaving);
@@ -164,6 +157,14 @@ public static class QueueCommand
         int n = await q.CompactAsync(QueueCompact.Leaving, Refuse, ct);
         Console.WriteLine($"compacted: {n} subject(s) left the snapshot of segment {q.Segment}; the sealed segments are kept; a running server follows at its next poll, a restart loads the small snapshot; store ops {StoreMeter.Current.Total - ops0}");
         return 0;
+    }
+    /// <summary>Why --yes must not go ahead (null: it may): a downloader holds a claim on a subject that would leave, or the fleet list shows a downloader that is not stopped.</summary>
+    public static async Task<string?> RefusalAsync(HashSet<string> going, JobQueue workQueue, Func<Task<List<string>>> runningDownloaders)
+    {
+        var held = workQueue.Read(w => going.Where(id => w.Get(id) is { ClaimBy: not null }).Take(5).ToList());
+        if (held.Count > 0) return $"refused: a downloader holds a claim on {held.Count}+ subject(s) that would leave ({string.Join(", ", held)}); wait until no downloader runs";
+        var run = await runningDownloaders();
+        return run.Count > 0 ? $"refused: fleet list shows {run.Count} downloader(s) not stopped ({string.Join(", ", run.Take(5))}); drain or stop them first" : null;
     }
     static async Task<JobQueue> OpenWorkAsync(IStore store, Paths paths, CancellationToken ct)
     {

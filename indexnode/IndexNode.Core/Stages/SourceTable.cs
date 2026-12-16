@@ -23,7 +23,7 @@ public static class SourceTable
     /// <summary>The properties of a source row.</summary>
     /// <summary>0.13.134: the settings of a source on its row (every source has a row, listed or not): what the walk from the table orders and limits by. See TableWalk.ConfigOf.</summary>
     public static readonly string[] ConfigFields = ["priority", "url", "ytId", "tabs", "schedule", "trusted", "halted", "haltReason", "subscribers", "lookBack", "maxHeight"];
-    public static readonly string[] SourceFields = ["kind", "name", "lastFullAt", "listed", "present", "added", "missed", "gone", "returned", "shortListing", "lastResult", .. ConfigFields];
+    public static readonly string[] SourceFields = ["kind", "name", "lastFullAt", "listed", "present", "unavailable", "added", "missed", "gone", "returned", "shortListing", "lastResult", .. ConfigFields];
     /// <summary>What a takedown adds to the upload row.</summary>
     public static readonly string[] UploadFields = ["goneAt", "goneFrom", "unavailableAt", "unavailableReason", "unavailableFrom", "availableAgainAt"];
 
@@ -105,11 +105,14 @@ public static class SourceTable
             }
         p.Present = presentBefore + p.New.Count + p.Returned.Count - newlyGone;
         p.GoneTotal = known.Values.Count(k => k.Gone) - p.Returned.Count + newlyGone;
+        // 2026-12-16: members of this source that are marked unavailable and not gone, after this plan (the count estimate subtracts it from "present"; as fresh as this listing)
+        var goneNow = new HashSet<string>(p.Gone, StringComparer.Ordinal); var back = new HashSet<string>(p.BackAvailable, StringComparer.Ordinal);
+        int unavailNow = known.Values.Count(k => !goneNow.Contains(k.Id) && (!k.Gone || p.Returned.Contains(k.Id)) && k.IsUnavailable && !back.Contains(k.Id)) + p.Unavailable.Count(x => !goneNow.Contains(x.Id));
         var s = new JsonObject { ["kind"] = kind, ["name"] = name };
         if (full)
         {
             s["lastFullAt"] = at; if (!p.Short) s["listed"] = p.Listed;   // a short listing keeps the last trustworthy count
-            s["present"] = p.Present; s["added"] = p.New.Count; s["missed"] = p.Missed.Count; s["gone"] = p.GoneTotal; s["returned"] = p.Returned.Count; s["shortListing"] = p.Short;
+            s["present"] = p.Present; s["unavailable"] = unavailNow; s["added"] = p.New.Count; s["missed"] = p.Missed.Count; s["gone"] = p.GoneTotal; s["returned"] = p.Returned.Count; s["shortListing"] = p.Short;
             s["lastResult"] = p.Short ? $"short listing ({p.Listed} vs {previousListed} at the last full listing): nothing marked missing; {p.New.Count} new, {p.Returned.Count} back"
                 : $"{p.Listed} listed: {p.New.Count} new, {p.Missed.Count} missed, {p.Gone.Count} gone, {p.Returned.Count} back";
         }
