@@ -448,6 +448,8 @@ public sealed class ClipSegmentSearch(IStore store, ClipSegmentLayout layout, Fu
     /// <summary>The most one rerank read takes when ranges are merged to fit the step's operations.</summary>
     public int StepMargin { get; init; } = 8;
     public long MaxRangeBytes { get; init; } = 16L << 20;
+    /// <summary>The rerank's range buffers (at most 16 MiB each, 8 kept = ReadParallel); ArrayPool.Shared keeps nothing over 1 MiB.</summary>
+    static readonly System.Buffers.ArrayPool<byte> RerankPool = System.Buffers.ArrayPool<byte>.Create(16 << 20, 8);
     public ClipSegmentIndex Index { get; init; } = new(store, layout);
     public ClipCodesScan Scan { get; init; } = new(store);
     long searches, stale;
@@ -581,16 +583,22 @@ public sealed class ClipSegmentSearch(IStore store, ClipSegmentLayout layout, Fu
             try
             {
                 int len = (int)(x.R.To - x.R.From);
-                var rd = await store.GetRangeAsync(x.R.Seg.Blob, x.R.From, len, null, ct);   // by length, no If-Match: appends do not change the bytes before the length the listing knew
-                Interlocked.Increment(ref reads);
-                if (rd.Data == null || rd.Data.Length != len) { Log.Info($"serve: clip search: {x.R.Seg.Blob} has no bytes at {x.R.From} (+{len}); those candidates are skipped"); return; }
-                Interlocked.Add(ref rerankBytes, len);
-                foreach (var it in x.Items)
+                // 2026-12-16: read into a rented buffer (private pool) instead of a new array per range: the rerank's ranges were LOH garbage at once
+                var rent = RerankPool.Rent(len);
+                try
                 {
-                    var row = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, Half>(rd.Data.AsSpan((int)(it.Off - x.R.From), rowBytes)); float acc = 0;
-                    for (int d = 0; d < Clip.Dim; d++) acc += (float)row[d] * v[d];
-                    exact.Add((it.C, acc));
+                    var rd = await store.GetRangeIntoAsync(x.R.Seg.Blob, x.R.From, rent.AsMemory(0, len), null, ct);   // by length, no If-Match: appends do not change the bytes before the length the listing knew
+                    Interlocked.Increment(ref reads);
+                    if (rd.Count != len) { Log.Info($"serve: clip search: {x.R.Seg.Blob} has no bytes at {x.R.From} (+{len}); those candidates are skipped"); return; }
+                    Interlocked.Add(ref rerankBytes, len);
+                    foreach (var it in x.Items)
+                    {
+                        var row = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, Half>(rent.AsSpan((int)(it.Off - x.R.From), rowBytes)); float acc = 0;
+                        for (int d = 0; d < Clip.Dim; d++) acc += (float)row[d] * v[d];
+                        exact.Add((it.C, acc));
+                    }
                 }
+                finally { RerankPool.Return(rent); }
             }
             finally { gate.Release(); }
         }, ct);

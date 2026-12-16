@@ -550,21 +550,24 @@ public sealed class FrameCodesCache(string root)
         if (Whole()) return;
         var info = await store.GetAppendInfoAsync(name, ct) ?? throw new FileNotFoundException(name); Reads++;
         if (info.Length <= lastOffset) throw new InvalidDataException($"frame codes log {seg}: the part at {lastOffset} is past the end ({info.Length})");
-        var carry = Array.Empty<byte>(); long at = have;
+        // 2026-12-16: one window buffer for the whole sync: every range is read straight into its slice (GetRangeIntoAsync), after the carried partial part, and the parts are written from it. It was one new array per
+        // range (up to 8 x 64 MB, all LOH garbage) plus a stitched copy of the round (up to 512 MB more); now one array, reused by every round and dropped when the sync ends.
+        int carryLen = 0; long at = have;
+        byte[] win = new byte[(int)Math.Min((long)Streams * RangeBytes, info.Length - at) + (4 << 20)];
         while (at < info.Length && !Whole())
         {
-            var ranges = new List<(long Off, int Len)>();
-            for (long o = at; o < info.Length && ranges.Count < Streams; o += RangeBytes) ranges.Add((o, (int)Math.Min(RangeBytes, info.Length - o)));
-            var bufs = new byte[ranges.Count][];
+            var ranges = new List<(long Off, int Len, int Dst)>(); int fill = carryLen;
+            for (long o = at; o < info.Length && ranges.Count < Streams; o += RangeBytes) { int len = (int)Math.Min(RangeBytes, info.Length - o); ranges.Add((o, len, fill)); fill += len; }
+            if (fill > win.Length) { var g = new byte[fill]; Buffer.BlockCopy(win, 0, g, 0, carryLen); win = g; }
+            var w0 = win;
             await Parallel.ForEachAsync(Enumerable.Range(0, ranges.Count), new ParallelOptions { MaxDegreeOfParallelism = Streams, CancellationToken = ct }, async (i, t) =>
             {
-                var r = await store.GetRangeAsync(name, ranges[i].Off, ranges[i].Len, null, t);
-                bufs[i] = r.Data is { } d0 && d0.Length == ranges[i].Len ? d0 : throw new InvalidDataException($"{name}: asked for {ranges[i].Len} bytes at {ranges[i].Off}, got {r.Data?.Length.ToString() ?? "none"}");
+                var rg = ranges[i]; var r = await store.GetRangeIntoAsync(name, rg.Off, w0.AsMemory(rg.Dst, rg.Len), null, t);
+                if (r.Count != rg.Len) throw new InvalidDataException($"{name}: asked for {rg.Len} bytes at {rg.Off}, got {r.Count}");
             });
             long got = ranges.Sum(x => (long)x.Len); Reads += ranges.Count; BytesRead += got; at += got;
-            // whole parts go to the local copy; a part cut at the end of the window is carried into the next
-            var d = new byte[carry.Length + got]; carry.CopyTo(d, 0); long w = carry.Length; foreach (var b in bufs) { b.CopyTo(d, w); w += b.Length; }
-            int used = 0; while (true) { int len = FrameCodes.LengthAt(d.AsSpan(used)); if (len == 0 || used + len > d.Length) break; used += len; }
+            var d = win; int dl = fill;   // the carry, then the ranges
+            int used = 0; while (true) { int len = FrameCodes.LengthAt(d.AsSpan(used, dl - used)); if (len == 0 || used + len > dl) break; used += len; }
             if (used > 0)
             {   // 0.13.88: the parts are appended only where this read began: a file that changed under us is not appended to (the next view fetches again)
                 using var fs = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.Read);
@@ -572,7 +575,7 @@ public sealed class FrameCodesCache(string root)
                 fs.Write(d, 0, used); fs.Flush(); have += used;
             }
             if (used > 0 && mirror != null) await MirrorAppendAsync(mirror, mrel, path, have - used, d.AsMemory(0, used), ct);   // 0.13.91
-            carry = d[used..];
+            carryLen = dl - used; Buffer.BlockCopy(d, used, d, 0, carryLen);
         }
         if (!Whole()) throw new InvalidDataException($"frame codes log {seg}: the part at {lastOffset} is not whole at the end ({info.Length})");
     }
