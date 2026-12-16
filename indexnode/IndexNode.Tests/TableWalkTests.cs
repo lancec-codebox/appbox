@@ -285,6 +285,30 @@ public class TableWalkTests
     }
 
     [Fact]
+    public async Task Recount_dry_run_writes_nothing_and_yes_writes_the_four_fields_on_each_source_row_with_totals_that_match()
+    {
+        var noSrc = (string id) => QLine.Add(id, "sample", new JobDescriptor { Stage = "sample", JobId = id, AddedAt = At }, At, 0, At, "done");
+        var r = await Rig.Make(Src("ch-A", 100), Src("ch-B", 100), Src("ch-C", 100), noSrc("a1"), noSrc("a2"), noSrc("b1"));
+        await r.Listed("ch-A", Enumerable.Range(1, 5).Select(i => ("a" + i, MemberAt(i, 80))).ToArray());   // a1, a2 have subjects (no source recorded): 3 wait
+        await r.Listed("ch-B", Enumerable.Range(1, 3).Select(i => ("b" + i, MemberAt(i, 80))).Append(("bs", MemberAt(9, 1))).ToArray());   // b1 has a subject; bs is under the floor: 2 wait, 1 short
+        await r.Listed("ch-C", Enumerable.Range(1, 2).Select(i => ("c" + i, MemberAt(i, 80))).ToArray());   // 2 wait
+        foreach (var id in new[] { "ch-A", "ch-B", "ch-C" }) await r.T.InsertOrMergeAsync(SourceTable.SourcePartition, id, new JsonObject { ["present"] = 5 }, default);
+        var say = new List<string>();
+        var dry = await SourceRecount.RunAsync(r.T, r.Full, r.Proc, r.Work, false, null, false, null, say.Add, At, default);
+        Assert.Equal((3, 0, 7L, 1L), (dry.Counted, dry.Failed, dry.Waiting, dry.TooShort)); Assert.False(dry.Wrote);
+        foreach (var id in new[] { "ch-A", "ch-B", "ch-C" }) Assert.Null(r.T.Props("source", id)!["cWaiting"]);   // nothing written
+        var yes = await SourceRecount.RunAsync(r.T, r.Full, r.Proc, r.Work, true, null, false, null, say.Add, At, default);
+        Assert.Equal((7L, 1L, 0L), (yes.Waiting, yes.TooShort, yes.UnknownLength)); Assert.Equal(dry.Ops + 3, yes.Ops);   // one merge more per source
+        Assert.Equal((3, 0, 0), ((int)r.T.Props("source", "ch-A")!["cWaiting"]!, (int)r.T.Props("source", "ch-A")!["cUnknown"]!, (int)r.T.Props("source", "ch-A")!["cShort"]!));
+        Assert.Equal((2, 1), ((int)r.T.Props("source", "ch-B")!["cWaiting"]!, (int)r.T.Props("source", "ch-B")!["cShort"]!)); Assert.Equal(2, (int)r.T.Props("source", "ch-C")!["cWaiting"]!);
+        Assert.Equal(At, (string?)r.T.Props("source", "ch-C")!["countsAt"]);
+        // the estimate (5 present, none resident by a recorded source) would have said 15: the drop is visible
+        Assert.Equal(15, yes.OldEstimate); Assert.Contains(SourceRecount.Lines(yes), l => l.Contains("the drop is 8"));
+        // --only-missing skips the rows that have a count now
+        Assert.Equal(0, (await SourceRecount.RunAsync(r.T, r.Full, r.Proc, r.Work, true, null, true, null, say.Add, At, default)).Counted);
+    }
+
+    [Fact]
     public async Task The_estimate_of_a_source_without_member_rows_in_memory_takes_off_its_unavailable_members()
     {
         Assert.Equal(new SourceCounts.Tally(90, 0, 0, false), SourceCounts.Estimate(100, 4, 6));

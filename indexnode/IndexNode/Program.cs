@@ -11,7 +11,7 @@ public sealed class Args
     public Dictionary<string, string?> Options { get; } = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>0.13.32: every value of a repeated option (--set a=1 --set b=2).</summary>
     public Dictionary<string, List<string>> Multi { get; } = new(StringComparer.OrdinalIgnoreCase);
-    private static readonly HashSet<string> Flags = new(StringComparer.OrdinalIgnoreCase) { "ids", "shadow-records-to-check", "once", "keep-sample", "exclude-self", "help", "gpu", "follow-channels", "dry", "qr", "no-sas", "local-analyzer", "force", "json", "delete-loose", "split", "fp32", "download", "shadow", "repair-only", "no-table", "warm", "download-service", "people-lookup", "again", "from-scratch", "rows", "capture-searches", "all" };
+    private static readonly HashSet<string> Flags = new(StringComparer.OrdinalIgnoreCase) { "ids", "shadow-records-to-check", "once", "only-missing", "keep-sample", "exclude-self", "help", "gpu", "follow-channels", "dry", "qr", "no-sas", "local-analyzer", "force", "json", "delete-loose", "split", "fp32", "download", "shadow", "repair-only", "no-table", "warm", "download-service", "people-lookup", "again", "from-scratch", "rows", "capture-searches", "all" };
 
     public static Args Parse(IEnumerable<string> argv)
     {
@@ -560,6 +560,7 @@ public static class Commands
         int priority = PriorityTool.ParseOption(a.Get("priority"));
         var sub = a.Positional.FirstOrDefault();
         var (cfg, store, paths, http) = Open(a);
+        if (sub == "recount") return await SourceRecountCommand.RunAsync(a, store, paths);   // opens the queues read-only itself
         var queue = await JobQueue.OpenAsync(store, paths, "cli", true, default);   // 0.13.26: sources live in the full download queue
         int maxHeight = a.Get("max-height") is { } h ? int.Parse(h) : 480;
         var every = a.Get("every") ?? a.Get("schedule"); // null: "once" (a lookup on add, then nothing unless scheduled)
