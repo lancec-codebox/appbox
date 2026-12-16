@@ -19,6 +19,8 @@ public sealed class BrokenSampleException(string id, string why) : Exception($"t
 public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue processing, Func<string, CancellationToken, Task<JsonObject?>> check, int workMax = QueueSplit.DefaultWorkMax, IStore? store = null)
 {
     public int WorkMax { get; } = Math.Max(2, workMax);
+    /// <summary>2026-12-16: the two queues in memory, for read-only views (the Recent list names an upload's source from them).</summary>
+    public JobQueue FullQueue => full; public JobQueue ProcessingQueue => processing;
     public const int ClassifyBatch = 400;
     public static readonly TimeSpan ClassifyIdle = TimeSpan.FromMinutes(10);
     static bool IsRun(string stage) => stage is "refresh" or "classify" or "availability";

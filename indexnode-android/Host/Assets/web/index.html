@@ -68,6 +68,11 @@
  /* sources (page 0.1.9) */
  .src .trow{display:flex;gap:10px;align-items:center;padding:10px 12px 2px} .src .trow img{flex:0 0 auto;width:96px;height:54px;border-radius:6px;object-fit:cover;background:var(--chip)} .src .trow .t{flex:1;min-width:0;font-weight:600;font-size:15px;overflow-wrap:anywhere}
  .src>.head{flex-wrap:wrap;padding-top:4px}
+   /* recent: one dense line per upload, no cards */
+   .rc .l{display:flex;gap:6px;align-items:baseline;padding:5px 12px;border-top:1px solid var(--line);font-size:12px;line-height:1.3} .rc .l:first-child{border-top:0}
+   .rc .w{flex:0 0 7.2em;color:var(--mute);font-variant-numeric:tabular-nums} .rc .n{flex:0 0 3.2em;text-align:right;font-weight:700} .rc .m{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+   .rc .m small{color:var(--mute)} .rc .k{flex:0 0 auto;color:var(--mute)} .rc .k.cp{color:var(--warn)} .rc .k.ho{color:var(--bad);font-weight:700} .rc .o{flex:0 0 0;overflow:hidden}
+   .rc button{font:inherit;font-size:11px;font-weight:600;border:1px solid var(--line);background:none;color:var(--bad);border-radius:6px;padding:2px 7px;min-height:26px;flex:0 0 auto} .rc button:disabled{opacity:.45}
  /* nodes (page 0.1.13: fleet control) */
  .nd{display:flex;gap:8px;align-items:center;padding:6px 10px;border-top:1px solid var(--line)} .nd input{width:20px;height:20px;flex:0 0 20px;accent-color:var(--accent)} .nd .nm{flex:1;min-width:0;font-weight:600;overflow-wrap:anywhere} .nd .nm small{display:block;font-weight:400;color:var(--mute);font-size:12px}
  .nd .more{font:inherit;font-size:18px;border:0;background:none;color:var(--mute);min-width:32px;min-height:32px} .nd.ro .nm{color:var(--mute)} .ndg{font-size:12px;letter-spacing:.05em;text-transform:uppercase;color:var(--mute);padding:9px 10px 3px;border-top:1px solid var(--line);display:flex;gap:8px;align-items:center}
@@ -103,7 +108,13 @@
   <div id="plpoint" style="color:var(--mute);font-size:12px;min-height:16px"></div>
   <div class="msg" id="plmsg"></div></div>
   <div id="pltable"></div></div>
- <div class="card"><h2>Ready to run</h2><div id="checks"></div></div>
+ <div class="card" id="rccard"><h2>Recent: entering the index</h2><div class="pad">
+    <div id="rcsum" style="color:var(--mute)">Open this tab to load the newest uploads that entered the search index.</div>
+    <div class="seg" style="margin-top:8px"><button class="b on" id="rcnew">Newest</button><button class="b" id="rcby">By source</button><button class="b" id="rc1d">24 h</button><button class="b" id="rcload">Refresh</button></div>
+    <div class="msg" id="rcmsg"></div></div>
+    <div id="rclist" class="rc"></div>
+    <div class="pad"><button class="b" id="rcmore" style="display:none;width:100%">Show more</button></div></div>
+   <div class="card"><h2>Ready to run</h2><div id="checks"></div></div>
  <div class="card"><h2>Last run</h2><div id="last"></div></div>
  <div class="card"><h2>This phone</h2><div id="phone"></div></div>
  <!-- 0.1.10: the log of the old Activity tab (owner 2026-12-01: "it could just go at the bottom of the status page") -->
@@ -232,7 +243,7 @@ const mb=b=>b>0?(b/1048576).toFixed(0)+' MB':'';
 
 // ---- tabs ----
 let tab='status';
-function show(t){tab=t;for(const b of document.querySelectorAll('nav button'))b.classList.toggle('on',b.dataset.t===t);for(const d of document.querySelectorAll('.tab'))d.classList.toggle('on',d.id==='t-'+t);if(location.hash!=='#'+t)location.hash=t;if(t==='status'){log();plOpen();}if(t==='settings')diag();if(t==='review')rvOpen();if(t==='sources')srOpen();if(t==='nodes')ndLoad();}
+function show(t){tab=t;for(const b of document.querySelectorAll('nav button'))b.classList.toggle('on',b.dataset.t===t);for(const d of document.querySelectorAll('.tab'))d.classList.toggle('on',d.id==='t-'+t);if(location.hash!=='#'+t)location.hash=t;if(t==='status'){log();plOpen();rcOpen();}if(t==='settings')diag();if(t==='review')rvOpen();if(t==='sources')srOpen();if(t==='nodes')ndLoad();}
 for(const b of document.querySelectorAll('nav button'))b.onclick=()=>show(b.dataset.t);
 window.onhashchange=()=>{let t=location.hash.slice(1);if(t==='activity')t='status';if(['status','search','review','sources','nodes','setup','settings'].includes(t)&&t!==tab)show(t);};
 
@@ -413,7 +424,39 @@ $('plload').onclick=plLoad;
 for(const b of document.querySelectorAll('#plcard .seg button[data-h]'))b.onclick=()=>{plHours=+b.dataset.h;for(const o of document.querySelectorAll('#plcard .seg button[data-h]'))o.classList.toggle('on',o===b);plLoad();};
 $('pltable').onclick=e=>{const r=e.target.closest('.plrow');if(!r)return;plKey=r.dataset.k;for(const o of document.querySelectorAll('#pltable .plrow'))o.classList.toggle('on',o===r);plChart();$('plcard').scrollIntoView({block:'start',behavior:'smooth'});};
 
-// ---- sources (page 0.1.9; needs IndexNode 0.13.124 on the service): priority, trusted, halt ----
+// ---- recent (needs IndexNode 0.13.211 on the service): what is entering the index; GET /v1/index/recent, halt = POST /v1/sources/<id> {halted:true} ----
+  // The service keeps the published catalog of the current index version in memory; this only asks it (never the store). One line per upload; "Halt" on a row halts its source after a second tap.
+  let RC=null, rcMode='new', rcShown=0, rcDay=false, rcLoading=false, RCHALT={}; const RCPAGE=50;
+  const rcAt=t=>t?String(t).slice(5,16).replace('T',' '):'?';
+  const rcMin=s=>s==null?'?':Math.round(s/60)+'m';
+  const rcReal=id=>id&&!String(id).startsWith('channel:')?id:null;
+  const rcHalt=(id,halted,name)=>rcReal(id)?(halted?'<span class="k ho">halted</span>':'<button data-a="rchalt" data-id="'+esc(id)+'" data-name="'+esc(name||id)+'">Halt</button>'):'';
+  const rcRow=r=>'<div class="l"><span class="w">'+esc(rcAt(r.enteredAt))+'</span><span class="k'+(r.newDrama?'':' cp')+'">'+(r.newDrama?'new':'copy')+'</span>'
+   +'<span class="m"><b>'+esc(r.title||r.id)+'</b> <small>'+esc([r.sourceName||r.channel||'?',r.sourcePriority==null?'':'p'+r.sourcePriority,r.sourceKind==='playlist'&&r.channel?'ch '+r.channel:'',rcMin(r.durationSeconds),r.published?String(r.published).slice(0,10):'',r.aiScore==null?'':'ai '+r.aiScore.toFixed(2),'v'+(r.versionExact?'':'\u2264')+r.indexVersion,r.id].filter(Boolean).join(' \u00b7 '))+'</small></span>'
+   +(r.aiHeld?'<span class="k ho">AI</span>':'')+'<span class="o" data-orientation="'+esc(r.orientation||'')+'"></span>'+rcHalt(r.sourceId,RCHALT[r.sourceId],r.sourceName)+'</div>';
+  const rcSrc=s=>'<div class="l"><span class="n">'+s.count+'</span><span class="m"><b>'+esc(s.name||s.sourceId||'(no source)')+'</b> <small>'+esc([s.kind||'',s.priority==null?'':'p'+s.priority,s.newDramas+' new',s.copies+' copies','newest '+rcAt(s.newestAt)].filter(Boolean).join(' \u00b7 '))+'<br>'+esc(s.sampleTitle||'')+'</small></span>'+rcHalt(s.sourceId,RCHALT[s.sourceId]||s.halted,s.name)+'</div>';
+  function rcDraw(more){const l=(rcMode==='by'?(RC&&RC.sources)||[]:(RC&&RC.rows)||[]);if(!more){rcShown=0;$('rclist').innerHTML='';}
+   const next=l.slice(rcShown,rcShown+RCPAGE);rcShown+=next.length;$('rclist').insertAdjacentHTML('beforeend',next.map(rcMode==='by'?rcSrc:rcRow).join(''));
+   if(!l.length)$('rclist').innerHTML='<div class="empty">'+(RC?'Nothing entered in this span.':'')+'</div>';
+   $('rcmore').style.display=l.length>rcShown?'':'none';$('rcmore').textContent='Show more ('+(l.length-rcShown)+' left)';
+   if(RC)$('rcsum').textContent='Index v'+RC.version+' \u00b7 '+RC.indexed+' uploads \u00b7 '+(rcMode==='by'?(RC.sources||[]).length+' sources feeding the newest '+RC.count:'the newest '+RC.count+(RC.rows?' \u00b7 '+RC.rows.filter(r=>r.newDrama).length+' new dramas, '+RC.rows.filter(r=>!r.newDrama).length+' copies':''))+(rcDay?' in the last 24 h':'')+' \u00b7 time = when it was processed';}
+  async function rcLoad(){if(rcLoading)return;rcLoading=true;$('rcmsg').className='msg';$('rcmsg').textContent='Loading\u2026';
+   try{const q='?top='+(rcDay?1000:100)+(rcMode==='by'?'&by=source':'')+(rcDay?'&since='+encodeURIComponent(new Date(Date.now()-864e5).toISOString()):'');RC=await api('GET','/v1/index/recent'+q);
+    if(RC.sources)for(const s of RC.sources)if(s.sourceId&&s.halted)RCHALT[s.sourceId]=true;
+    $('rcmsg').textContent='';rcDraw();}
+   catch(e){$('rcmsg').className='msg bad';$('rcmsg').textContent=e.message.replace(/^[A-Za-z]+Exception: /,'');}rcLoading=false;}
+  function rcOpen(){if(!RC)rcLoad();}
+  for(const [id,mode] of [['rcnew','new'],['rcby','by']])$(id).onclick=()=>{rcMode=mode;RC=null;$('rcnew').classList.toggle('on',mode==='new');$('rcby').classList.toggle('on',mode==='by');rcLoad();};
+  $('rc1d').onclick=()=>{rcDay=!rcDay;$('rc1d').classList.toggle('on',rcDay);RC=null;rcLoad();};
+  $('rcload').onclick=()=>{RC=null;rcLoad();}; $('rcmore').onclick=()=>rcDraw(true);
+  $('rclist').onclick=async e=>{const b=e.target.closest('button[data-a="rchalt"]');if(!b)return;const id=b.dataset.id;
+   if(b.dataset.sure!=='1'){b.dataset.sure='1';b.textContent='Halt '+b.dataset.name.slice(0,18)+'?';setTimeout(()=>{if(b.isConnected&&b.dataset.sure==='1'){b.dataset.sure='';b.textContent='Halt';}},4000);return;}
+   b.disabled=true;$('rcmsg').className='msg';$('rcmsg').textContent='Halting\u2026';
+   try{const r=await api('POST','/v1/sources/'+encodeURIComponent(id),{json:{halted:true,reason:'halted from Recent: not the content we want',by:(S&&S.nodeName)||''}});RCHALT[id]=true;
+    $('rcmsg').textContent=((r.changes||[]).join('. ')||'Halted')+'.';if(SR){const x=SR.find(y=>y.id===id);if(x)x.halted=true;}rcDraw();}
+   catch(err){b.disabled=false;$('rcmsg').className='msg bad';$('rcmsg').textContent=err.message.replace(/^[A-Za-z]+Exception: /,'');}};
+
+  // ---- sources (page 0.1.9; needs IndexNode 0.13.124 on the service): priority, trusted, halt ----
 // The list and every change go through the service (GET /v1/sources, POST /v1/sources/<id>); nothing is decided on the phone.
 let SR=null, SRWALK=null, srMode='all', srShown=0, srLoading=false; const SRPAGE=30;
 const srList=()=>{const q=$('srq').value.trim().toLowerCase();let l=(SR||[]).filter(x=>srMode==='work'?(x.waiting+x.ready+x.unclassified)>0:srMode==='trusted'?x.trusted:srMode==='halted'?x.halted:true);

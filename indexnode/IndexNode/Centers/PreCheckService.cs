@@ -172,6 +172,8 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
     static string StepText(Dictionary<string, double> d) => string.Join(" ", StepKeys.Where(k => d.GetValueOrDefault(k) >= 0.05 || k == "total").Select(k => k + " " + d[k].ToString("0.0"))) + (d.GetValueOrDefault("vectorsFromNode") > 0 ? "; vectors from node" : "; vectors computed here");
     /// <summary>0.13.26: the download service (serve --download-service): set, the two /v1/download endpoints answer; otherwise 404.</summary>
     public DownloadService? Downloads { get; set; }
+    /// <summary>2026-12-16: the catalog and groups of the current index version for GET /v1/index/recent (head.yaml looked at most every 5 minutes, the two files read once per version).</summary>
+    readonly RecentCache recent = new(TimeSpan.FromMinutes(5));
     /// <summary>0.13.158: fleet control (the download service host sets it).</summary>
     public FleetController? Fleet { get; set; }
     /// <summary>Where the downloaders' work queue lives: the container URL (no SAS, no credential) and the path.</summary>
@@ -431,6 +433,25 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
                 return Results.Json(new JsonObject { ["at"] = Protocol.NowUtc(), ["order"] = new JsonArray(QueueStats.Keys.Select(k => (JsonNode?)JsonValue.Create(k)).ToArray()), ["counts"] = new JsonObject(counts.Select(kv => new KeyValuePair<string, JsonNode?>(kv.Key, JsonValue.Create(kv.Value)))), ["hours"] = hours, ["history"] = new JsonArray(hist.Select(o => (JsonNode?)o).ToArray()) });
             }
             catch (Exception e) { Interlocked.Increment(ref failures); Log.Info("serve: stats failed: " + Redact.Sas(e.ToString())); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 500); }
+        });
+        // 2026-12-16 (owner 2026-12-15: "what things are entering the index over time"): the newest uploads that entered the search index, newest first, from the published catalog kept in memory per index version
+        // (IndexRecent); ?top=100 (max 1000), ?since=<date>, ?by=source for the rows grouped by source. The serve token only. Halting a source from a row uses POST /v1/sources/{id} {halted:true}.
+        app.MapGet("/v1/index/recent", async (HttpContext c) =>
+        {
+            if (!TokenOk(c)) return Results.Json(new { error = "unauthorized" }, statusCode: 401);
+            if (Downloads == null) return Results.Json(new { error = "this serve does not run the download service" }, statusCode: 404);
+            try
+            {
+                int top = int.TryParse(c.Request.Query["top"], out var tp) ? Math.Clamp(tp, 0, 1000) : 100; string? since;
+                try { since = IndexRecent.ParseSince(c.Request.Query["since"]); } catch (ArgumentException e) { return Results.Json(new { error = e.Message }, statusCode: 400); }
+                var snap = await recent.GetAsync(store, paths, c.RequestAborted); if (snap == null) return Results.Json(new { error = "no search index published" }, statusCode: 404);
+                await Downloads.FullQueue.PollAsync(c.RequestAborted); await Downloads.ProcessingQueue.PollAsync(c.RequestAborted);
+                var (rows, info) = await IndexRecent.OfAsync(snap, Downloads.FullQueue, Downloads.ProcessingQueue, MediaTables.For(store), recent.Memo, since, top, c.RequestAborted);
+                var opt = new System.Text.Json.JsonSerializerOptions { PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase };
+                int indexed = snap.Catalog.Uploads.Count(u => u.State == Catalog.Processed);
+                return c.Request.Query["by"] == "source" ? Results.Json(new { version = snap.Catalog.Version, indexed, since, count = rows.Count, sources = IndexRecent.BySource(rows, info) }, opt) : Results.Json(new { version = snap.Catalog.Version, indexed, since, count = rows.Count, rows }, opt);
+            }
+            catch (Exception e) { Interlocked.Increment(ref failures); Log.Info("serve: index recent failed: " + Redact.Sas(e.ToString())); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 500); }
         });
         FleetRoutes.Map(app, FleetCall);   // 0.13.158 (owner 2026-12-06: run, drain and abort the T4s and downloaders from the phone); the serve token only
         // 0.13.124 (owner 2026-12-01: managing sources from the phone): the sources with what waits for each, and one change request (priority, trusted, halt / resume). The serve token only.

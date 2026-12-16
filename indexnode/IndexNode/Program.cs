@@ -245,6 +245,7 @@ public static class Program
                 "browser" => await Commands.BrowserAsync(a),
                 "tools" => await Commands.ToolsAsync(a),
                 "sources" => await Commands.SourcesAsync(a),
+                "index" => await IndexRecentCommand.RunAsync(a),
                 "priority" => await Commands.PriorityAsync(a),
                 "ai" => a.Positional.FirstOrDefault() == "faces" ? await SampleFaces.RunAsync(a) : a.Positional.FirstOrDefault() == "score" ? await CentersCommands.AiScoreAsync(a) : a.Positional.FirstOrDefault() == "set" ? await Commands.AiSetAsync(a) : a.Positional.FirstOrDefault() == "release-below" ? await Commands.AiReleaseBelowAsync(a) : a.Positional.FirstOrDefault() == "review" ? await Commands.AiReviewAsync(a) : a.Positional.FirstOrDefault() == "rule-holds" ? await Commands.AiRuleHoldsAsync(a) : await Commands.AiAsync(a),
                 "publish" => await SiteCommands.PublishAsync(a),
