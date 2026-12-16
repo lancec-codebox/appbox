@@ -8,7 +8,7 @@ namespace IndexNode;
 /// (the source rows all, since the table cannot sort; the members of the sources at the head of the walk) and, when a node asks for work, walks the sources in priority order and takes the members
 /// no stage was ever started on, newest first. An upload enters the queue at that moment, not before. A source with no full listing is seen in the same walk: it is listed first.</para>
 /// <para>What is taken of a source: a playlist's members all; a channel's newest <c>lookBack</c> (100 unless the source says more), so a channel's back catalogue does not become work,
-/// and, beyond the look-back, the members already queued as waiting samples (2026-12-15: "you can hand out all queued members"; a member in no queue is never made a job by the walk).
+/// (2026-12-16: the full queue holds only active work. A member with no subject in the queue IS a waiting member; the walk makes its subject when a node takes it. The look-back no longer limits the walk: since 2026-12-06 every listed member is to be queued, so nothing keeps a member beyond it out.)
 /// Of those, the ones still on YouTube and at least <see cref="SourceAdmin.MinMinutes"/> minutes long (a member with no length is left until a listing gives one).
 /// Pacing is unchanged: the window is <see cref="SourceWalk.Window"/> items, and an item reaches the work queue only when a node claims it (DownloadService.HandOutSampleAsync).</para>
 /// </summary>
@@ -20,13 +20,20 @@ public static class TableWalk
         public bool NeverListed => string.IsNullOrEmpty(LastFullAt);
     }
 
-    /// <summary>One upload the walk would hand out next: <paramref name="NewJob"/> is set when the queue does not know it yet (its entry is made when it is handed out).</summary>
+    /// <summary>One upload the walk would hand out next: <paramref name="NewJob"/> is the entry to make when the queue has none (it is made when the upload is handed out; an existing entry is used as it is).</summary>
     public sealed record Item(string Id, string Source, SourceWalk.Key Key, string? Pub, JobDescriptor? NewJob, int Priority);
     public sealed record SourceStep(Src Source, int Members, int Eligible, int Open, bool Read);
     public sealed record Window(List<Item> Items, List<SourceStep> Steps, SourceWalk.Key? Reach, bool All, int Reads);
 
-    /// <summary>What the queues say about a member: nothing known, a sample that waits untouched (it is used as it is), or a stage was started (done, running, held, turned down: not the walk's any more).</summary>
-    public enum State { New, Waiting, Started }
+    /// <summary>What the queues say about a member (2026-12-16): <see cref="Waiting"/> = no subject in the full queue (it is made when a node takes the member), or a lone pending sample that is ready (a retry; used as it is);
+    /// <see cref="Started"/> = a stage was started (done, running, held, turned down, a retry not due yet: not the walk's now).</summary>
+    public enum State { Waiting, Started }
+
+    /// <summary>The state of a member from its subject in the full queue (null: none). <paramref name="elsewhere"/>: the work or processing queue has it. <paramref name="now"/>: a storage time.</summary>
+    public static State StateOf(QSubject? sub, bool elsewhere, string now) =>
+        elsewhere ? State.Started
+        : sub == null ? State.Waiting
+        : sub.ClaimBy == null && sub.Entries.Count == 1 && sub.Entries.GetValueOrDefault("sample") is { State: "pending", Hold: null } sm && string.CompareOrdinal(sm.Due, now) <= 0 ? State.Waiting : State.Started;
 
     /// <summary>Do the row's settings differ from the wanted ones in any property the wanted ones name?</summary>
     public static bool Differs(JsonObject want, JsonObject have) => want.Any(kv => (kv.Value?.ToJsonString() ?? "null") != (have[kv.Key]?.ToJsonString() ?? "null"));
@@ -69,24 +76,11 @@ public static class TableWalk
     public static bool LongEnough(double? duration) => duration is { } d && d >= SourceAdmin.MinMinutes * 60;
 
     /// <summary>
-    /// The members of a source the walk takes, newest first: not gone, long enough (a member with no length is left until a listing gives one), and either within the look-back or, beyond it,
-    /// already a waiting sample in the queue (<paramref name="state"/> says <see cref="State.Waiting"/>; owner, 2026-12-15: "you can hand out all queued members"). A member beyond the look-back that is in no queue
-    /// (<see cref="State.New"/>) stays out: the look-back still limits what a listing queues, and the walk never makes jobs for the back catalogue. Without <paramref name="state"/> nothing beyond the look-back is taken.
+    /// The members of a source the walk takes, newest first: not gone, not marked unavailable, long enough (a member with no length is left until a listing gives one). 2026-12-16: no look-back any more
+    /// (see the class summary); <paramref name="state"/> is kept for callers and is not consulted.
     /// </summary>
-    public static List<SourceTable.Known> Eligible(Src s, IEnumerable<SourceTable.Known> members, Func<string, State>? state = null)
-    {
-        // the look-back counts the newest members as they are listed (gone or short ones included), as before
-        var ordered = members.OrderByDescending(k => k.Pub ?? "", StringComparer.Ordinal).ThenBy(k => k.Id, StringComparer.Ordinal).ToList();
-        var res = new List<SourceTable.Known>();
-        for (int i = 0; i < ordered.Count; i++)
-        {
-            var k = ordered[i];
-            if (k.Gone || !LongEnough(k.Duration)) continue;
-            if (s.LookBack > 0 && i >= s.LookBack && (state == null || state(k.Id) != State.Waiting)) continue;
-            res.Add(k);
-        }
-        return res;
-    }
+    public static List<SourceTable.Known> Eligible(Src s, IEnumerable<SourceTable.Known> members, Func<string, State>? state = null) =>
+        members.Where(k => !k.Gone && !k.IsUnavailable && LongEnough(k.Duration)).OrderByDescending(k => k.Pub ?? "", StringComparer.Ordinal).ThenBy(k => k.Id, StringComparer.Ordinal).ToList();
 
     public static JobDescriptor JobOf(Src s, SourceTable.Known k, string at)
     {
@@ -125,7 +119,7 @@ public static class TableWalk
             {
                 var st = state(k.Id); if (st == State.Started) continue;
                 open++;
-                if (items.Count < size) items.Add(new Item(k.Id, s.Id, s.Key, k.Pub, st == State.New ? JobOf(s, k, at) : null, s.Priority));
+                if (items.Count < size) items.Add(new Item(k.Id, s.Id, s.Key, k.Pub, JobOf(s, k, at), s.Priority));   // the entry to make if the queue has none (HandOutSampleAsync)
             }
             if (open > 0 || read) steps.Add(new SourceStep(s, mem.Count, el.Count, open, read));
             if (reads >= maxReads && items.Count < size) { all = false; break; }

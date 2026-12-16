@@ -182,33 +182,12 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
             known = await SourceTable.ReadMembersAsync(table, id, ct);
             var prevListed = (await table.GetAsync(SourceTable.SourcePartition, id, ["listed"], ct))?.Num("listed") is double pl ? (int?)(int)pl : null;
             plan = SourceTable.Compute(known, res.Listed!, true, job.Kind ?? "", job.Name ?? id, at, prevListed);
-            bool lookup = job.LastRun == "lookup", firstLook = lookup || known.Count == 0, playlist = job.Kind == "playlist";
-            var listed = res.Listed!.GroupBy(x => x.Id, StringComparer.Ordinal).Select(g => g.First()).ToList();
-            // 0.13.156 (owner 2026-12-06): every listed upload that neither queue knows is queued, not only the new ones or the newest 100 (backfill is the depth of a channel lookup's listing and no longer limits this);
-            // the unavailable ones (by the listing, or marked on their member row) are skipped and marked instead
-            var markedUnavailable = known.Values.Where(k => k.IsUnavailable && !plan.BackAvailable.Contains(k.Id)).Select(k => k.Id).ToHashSet(StringComparer.Ordinal);
-            foreach (var x in listed)
-            {
-                if (markedUnavailable.Contains(x.Id) || SourceTable.Dead(x, out _)) continue;
-                if (full.Read(st => st.Get(x.Id) != null) || processing.Read(pr => pr.Get(x.Id) != null)) continue;
-                var d = JobDescriptor.NewDownload($"https://www.youtube.com/watch?v={x.Id}", job.MaxHeight ?? 480, null);
-                d.Source = id; d.Sources = [id]; d.AddedAt = at; d.Priority = job.Priority;
-                d.Title = x.Title; d.Duration = x.Duration; d.Availability = x.Availability;
-                if (x.Pub != null) { d.Pub = x.Pub; d.PubSource = x.PubSource; }
-                d.ChannelId = x.ChannelId ?? (job.Kind == "channel" ? job.Id : null); d.ChannelName = x.ChannelName ?? (job.Kind == "channel" ? job.Name : null);
-                fresh.Add(d);
-            }
-            // the source's member rows that were never queued, even when this listing did not reach them (never gone, never unavailable)
-            var inListing = listed.Select(x => x.Id).ToHashSet(StringComparer.Ordinal); var newlyGone = plan.Gone.ToHashSet(StringComparer.Ordinal);
-            foreach (var k in known.Values.OrderByDescending(k => k.Pub ?? "", StringComparer.Ordinal).ThenBy(k => k.Id, StringComparer.Ordinal))
-            {
-                if (inListing.Contains(k.Id) || k.Gone || newlyGone.Contains(k.Id) || k.IsUnavailable || NeverQueuedKnown(k.Id) == false) continue;
-                fresh.Add(MemberJob(k, id, job.Kind, job.Kind == "channel" ? job.Id : null, job.MaxHeight ?? 480, job.Priority, at));
-            }
+            // 2026-12-16 (owner: "the whole point of the walk was that we don't need this massive queue"): a listing makes member rows and nothing else. A member with no subject in the queue is a waiting member;
+            // its subject is made when a node takes it (HandOutSampleAsync). The unavailable ones (by the listing, or marked on their member row) are marked, below.
         }
         else
         {
-            // an older node: its videos are the new ones; they are members and subjects, and nothing is marked missing
+            // an older node: its videos are the new ones; they are members (no subjects: the walk makes them), and nothing is marked missing
             fresh = (res.Videos ?? []).Where(d => d.JobId.Length > 0).GroupBy(d => d.JobId, StringComparer.Ordinal).Select(g => g.First()).ToList();
             if (table != null)
             {
@@ -218,19 +197,7 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
             }
             else if (fullListing) Log.Info($"download service: the refresh of {id} is a full listing but there is no media table: its members are not recorded this time");
         }
-        fresh = fresh.GroupBy(d => d.JobId, StringComparer.Ordinal).Select(g => g.First()).ToList();
-        int added = 0;
-        foreach (var chunk in JobQueue.Chunks(fresh, d => d.ToBytes().Length))
-        {
-            int inChunk = 0;
-            await full.AppendLinesAsync(st =>
-            {
-                var lines = chunk.Where(d => st.Get(d.JobId) == null && processing.Read(p => p.Get(d.JobId)) == null).Select(d => { d.Stage = "sample"; d.AddedAt = d.AddedAt.Length > 0 ? d.AddedAt : at; return QLine.Add(d.JobId, "sample", d, d.AddedAt, d.Priority, d.AddedAt); }).ToList();
-                inChunk = lines.Count;
-                return lines.Count == 0 ? null : lines;
-            }, ct);
-            added += inChunk;
-        }
+        int added = plan?.New.Count ?? 0;   // new members (2026-12-16: no subject is made for them; the walk makes it when a node takes the member)
         if (table != null && plan != null)
         {
             if (res.Subscribers is { } sc)
@@ -241,6 +208,7 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
             }   // 0.13.134: the count goes to the source's row with the listing that brought it
             int ops = await SourceTable.ApplyAsync(table, id, plan, ct);
             memberCache.TryRemove(id, out _);
+            if (plan.Source["present"] is { } prs) srcPresent[id] = (int)prs;
             if ((string?)plan.Source["lastFullAt"] is { Length: > 0 } lf) { srcLastFull[id] = lf; await tableGate.WaitAsync(ct); try { srcOrdered = null; } finally { tableGate.Release(); } }   // 0.13.134: what the service keeps of the table follows its own write
             if (job.Kind == "channel" && (plan.Gone.Count > 0 || plan.Returned.Count > 0)) await SourceTable.MarkUploadsAsync(table, id, plan.Gone, plan.Returned, at, ct);
             // 0.13.156: unavailable by the listing (and, for a channel, gone from it) closes the waiting entries and marks the upload row and the other sources' member rows; back available opens them again
@@ -248,8 +216,7 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
             if (job.Kind == "channel") dead.AddRange(plan.Gone.Select(g => (g, "missing from two full listings in a row", Unavailable.FromGone)));
             if (dead.Count > 0) await MarkUnavailableAsync(dead, id, at, ct);
             if (plan.BackAvailable.Count > 0) await ReopenAsync(plan.BackAvailable, id, at, ct);
-            membersDone.TryRemove(id, out _);
-            Log.Info($"download service: {id} {plan.Source["lastResult"]}; {added} sample(s) added, {ops} table request(s) for the changes");
+            Log.Info($"download service: {id} {plan.Source["lastResult"]}; {added} new member(s) (no queue entries made), {ops} table request(s) for the changes");
         }
         if (res.Follow is { Count: > 0 } follow) await Sources.AddBatchAsync(full, follow, ct);
         var body = Sources.Clone(job); body.Result = null; if (res.Modified != null) body.LastModified = res.Modified;
@@ -271,18 +238,6 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
     }
 
     // ---------------------------------------------------------------- 0.13.156: unavailable uploads
-    readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> membersDone = new(StringComparer.Ordinal);   // sources whose member rows were all queued by the walk's pass (dropped when a listing of the source is folded)
-    /// <summary>The upload is in neither queue (never queued, as far as the queues know).</summary>
-    bool NeverQueuedKnown(string id) => !full.Read(st => st.Get(id) != null) && !processing.Read(pr => pr.Get(id) != null);
-    static JobDescriptor MemberJob(SourceTable.Known k, string sourceId, string? kind, string? channelYtId, int maxHeight, int priority, string at)
-    {
-        var d = JobDescriptor.NewDownload("https://www.youtube.com/watch?v=" + k.Id, maxHeight, null);
-        d.Source = sourceId; d.Sources = [sourceId]; d.AddedAt = at; d.Priority = priority; d.Title = k.Title; d.Duration = k.Duration;
-        if (k.Pub != null) { d.Pub = k.Pub; d.PubSource = k.PubSource; }
-        d.ChannelId = k.ChannelId ?? (kind == "channel" ? channelYtId : null);
-        return d;
-    }
-
     /// <summary>
     /// An upload found unavailable (<paramref name="from"/>: listing, sample, download, sweep, gone-from-listing): its waiting sample, check and download entries are closed with the final error "unavailable: reason" (not retried),
     /// and its upload row and the member rows of every source that records it are marked. <paramref name="skipSource"/>: the source whose member row the caller's own plan already marks. Returns the table requests made.
@@ -513,7 +468,6 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
             {   // 0.13.134: nothing is put on the work queue ahead of time; the window is in memory and an upload is added when it is handed out (NextAsync)
                 tableWindow = await TableWindowAsync(tbl, now, ct); walkReach = tableWindow.All || tableWindow.Reach == null ? (default, true) : (tableWindow.Reach.Value, false);
                 addedWalk = await TopUpOwnAsync(now, ct);
-                addedWalk += await QueueMembersAsync(tbl, now, ct);
             }
             else { tableWindow = null; addedWalk = await TopUpWalkAsync(now, ct); }
             if (first && walkReach != null) addedRuns += await TopUpRunsAsync(now, ct);   // the first look: how far the walk reaches is known only now, and the listings of the sources it has reached go out with it
@@ -625,7 +579,7 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
         if (srcConfig == null)
         {
             var rows = await table.QueryAsync($"PartitionKey eq '{SourceTable.SourcePartition}'", null, ct);
-            foreach (var r in rows) srcLastFull[r.RowKey] = r.Str("lastFullAt");
+            foreach (var r in rows) { srcLastFull[r.RowKey] = r.Str("lastFullAt"); if ((r.Num("present") ?? r.Num("listed")) is { } pr) srcPresent[r.RowKey] = (int)pr; }
             srcConfig = rows.ToDictionary(r => r.RowKey, r => TableWalk.ConfigOf(r), StringComparer.Ordinal); srcOrdered = null;
         }
         var want = full.Read(st => st.Subjects.Values.Where(s => s.Entries.ContainsKey("refresh")).Select(s => (s.Id, Config: TableWalk.ConfigOf(s.Id, s.Entries["refresh"]))).ToList());
@@ -653,10 +607,9 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
         var listable = full.Read(st => st.Subjects.Values.Where(s => s.Entries.GetValueOrDefault("refresh") is { } e && e.State != "failed" && e.Hold == null && string.CompareOrdinal(e.Job?.LastPolled ?? "", notSince) < 0).Select(s => s.Id).ToHashSet(StringComparer.Ordinal));
         TableWalk.State StateOf(string id)
         {
-            if (onWork.Contains(id) || handing.ContainsKey(id)) return TableWalk.State.Started;   // on the work queue: a node has it, or it is a candidate there already
-            if (processing.Read(p => p.Get(id) != null)) return TableWalk.State.Started;
-            return full.Read(st => st.Get(id) is not { } s ? TableWalk.State.New
-                : s.ClaimBy == null && s.Entries.Count == 1 && s.Entries.GetValueOrDefault("sample") is { State: "pending", Hold: null } sm && Ready(sm, now) ? TableWalk.State.Waiting : TableWalk.State.Started);
+            // 2026-12-16: a member with no subject in the full queue is a waiting member (the queue holds only active work); see TableWalk.StateOf
+            bool elsewhere = onWork.Contains(id) || handing.ContainsKey(id) || processing.Read(p => p.Get(id) != null);   // on the work queue: a node has it, or it is a candidate there already; or in processing
+            return full.Read(st => TableWalk.StateOf(st.Get(id), elsewhere, now));
         }
         return await TableWalk.NextAsync(ordered, async s => memberCache.TryGetValue(s.Id, out var m) ? (m, false) : (memberCache[s.Id] = (await SourceTable.ReadMembersAsync(table, s.Id, ct)).Values, true),
             StateOf, now, SourceWalk.Window, MemberReadsPerPass, SourceWalk.ListingsAhead, s => listable.Contains(s.Id));
@@ -676,38 +629,6 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
             return h == null ? null : new Claimed(it.Id, "sample", h.Epoch, h.Lease, work.Paths.Active(it.Id));
         }
         finally { handing.TryRemove(it.Id, out _); }
-    }
-
-    /// <summary>How many sources one pass of the walk queues the never-queued members of (one member query each, then one append per chunk).</summary>
-    public const int MemberQueueSourcesPerPass = 3;
-
-    /// <summary>
-    /// 0.13.156 (owner 2026-12-06: "it can be part of that process, that the things that currently haven't been queued end up getting queued"): the walk goes over the sources in priority order and queues each one's never-queued members from its
-    /// member rows (no YouTube call) as sample entries at the source's priority. A few sources a pass; a source whose members are all in a queue (or unavailable, or gone) is done until its next listing; running again queues nothing twice.
-    /// </summary>
-    async Task<int> QueueMembersAsync(IMediaTable table, string now, CancellationToken ct)
-    {
-        List<TableWalk.Src> ordered;
-        await tableGate.WaitAsync(ct);
-        try { ordered = srcOrdered ??= TableWalk.Order(srcConfig!.Select(kv => TableWalk.SrcOf(kv.Key, kv.Value, srcLastFull.GetValueOrDefault(kv.Key)))); } finally { tableGate.Release(); }
-        int added = 0, looked = 0;
-        foreach (var s in ordered)
-        {
-            if (looked >= MemberQueueSourcesPerPass) break;
-            if (s.NeverListed || membersDone.ContainsKey(s.Id)) continue;
-            looked++;
-            var members = memberCache.TryGetValue(s.Id, out var m) ? m : memberCache[s.Id] = (await SourceTable.ReadMembersAsync(table, s.Id, ct)).Values;
-            var todo = WalkInspect.ToQueue(members, id => !NeverQueuedKnown(id)).Select(k => MemberJob(k, s.Id, s.Kind, s.YtId, s.MaxHeight, s.Priority, now)).ToList();
-            foreach (var chunk in JobQueue.Chunks(todo, d => d.ToBytes().Length))
-                await full.AppendLinesAsync(st =>
-                {
-                    var lines = chunk.Where(d => st.Get(d.JobId) == null && processing.Read(p => p.Get(d.JobId)) == null).Select(d => { d.Stage = "sample"; return QLine.Add(d.JobId, "sample", d, now, d.Priority, now); }).ToList();
-                    added += lines.Count; return lines.Count == 0 ? null : lines;
-                }, ct);
-            membersDone[s.Id] = 0;
-        }
-        if (added > 0) Log.Info($"download service: the walk queued {added} never-queued member(s) of {looked} source(s)");
-        return added;
     }
 
     /// <summary>The table walk leaves one kind of waiting sample to the queue: an upload added by hand (its own priority, or a priority set on it) belongs to no source's members. Those go on the work queue as before.</summary>
@@ -770,7 +691,15 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
     // ---------------------------------------------------------------- 0.13.126: the pipeline's counts for the phone (see QueueStats)
     string? statsKey;
     /// <summary>The counts now. Both queues are polled first (ranged reads of their logs' tails).</summary>
-    public async Task<SortedDictionary<string, int>> StatsAsync(CancellationToken ct) { await full.PollAsync(ct); await processing.PollAsync(ct); await work.PollAsync(ct); return QueueStats.ForWalk(QueueStats.Count(full, processing, full.NowUtc(), work), tableWindow?.Steps.Sum(x => x.Open)); }
+    public async Task<SortedDictionary<string, int>> StatsAsync(CancellationToken ct) { await full.PollAsync(ct); await processing.PollAsync(ct); await work.PollAsync(ct); 
+        var counts = QueueStats.Count(full, processing, full.NowUtc(), work);
+        var srcResident = full.Read(st => st.Subjects.Values.Where(s => !s.Entries.ContainsKey("refresh")).SelectMany(SourceWalk.SourcesOf).GroupBy(x => x, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.Count(), StringComparer.Ordinal));
+        if (!walk || srcConfig == null) return counts;
+        // 2026-12-16: what waits for a sample = the members with no subject (from the member rows in memory, or the source rows' counts: SourceCounts; no table read here) + the resident ready samples (retries, uploads added by hand), halted sources left out
+        int noSubject = full.Read(st => st.Subjects.Values.Where(s => s.Entries.ContainsKey("refresh") && !SourceWalk.IsHalted(s.Entries["refresh"])).Select(s => (s.Id, Resident: 0)).ToList())
+            .Sum(x => NoSubject(x.Id, srcResident.GetValueOrDefault(x.Id))?.Waiting ?? 0);
+        return QueueStats.ForWalk(counts, counts.GetValueOrDefault("sampleWaiting") + noSubject);
+    }
     /// <summary>Once per quarter hour (and at the first pass after a start): the counts go into the media table for the graph. A failure is logged and tried again at the next pass.</summary>
     public async Task RecordStatsAsync(CancellationToken ct)
     {
@@ -798,10 +727,18 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
         await full.PollAsync(ct); await processing.PollAsync(ct);
         var table = store == null ? null : MediaTables.For(store);
         var lengths = await SourceAdmin.LengthsAsync(full, table, id => memberCache.TryGetValue(id, out var m) ? m : null, false, ct);   // 2026-12-15: the counts judge a member by its row, as the walk does
-        var rows = await SourceAdmin.WithListingsAsync(SourceAdmin.List(full, lengths), table, ct);
+                var rows = await SourceAdmin.WithListingsAsync(SourceAdmin.List(full, lengths, NoSubject), table, ct);   // 2026-12-16: waiting counts the members with no subject (SourceCounts)
         var acc = SourceAccount.ByRecordedSource(full, processing, lengths);   // 0.13.132: where every upload that records the source stands
         return rows.Select(r => r with { Account = acc.GetValueOrDefault(r.Id) ?? new(StringComparer.Ordinal) }).ToList();
     }
+    /// <summary>2026-12-16: the members of a source with no subject in either queue (see <see cref="SourceCounts"/>): exact when its member rows are in memory, else the member count the source row holds less the resident uploads. Null: no row for it.</summary>
+    SourceCounts.Tally? NoSubject(string sourceId, int resident)
+    {
+        if (memberCache.TryGetValue(sourceId, out var members)) return SourceCounts.FromMembers(members, id => full.Read(st => st.Get(id) != null) || processing.Read(p => p.Get(id) != null) || work.Read(w => w.Get(id) != null));
+        return srcPresent.TryGetValue(sourceId, out var n) ? SourceCounts.Estimate(n, resident) : null;
+    }
+    readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> srcPresent = new(StringComparer.Ordinal);   // source id -> its row's member count (present), read with the source rows and written by a listing
+
     // ---------------------------------------------------------------- 0.13.135: a source added from the phone (owner, 2026-12-02)
     public sealed record AddedSource(string Id, string Kind, string Name, bool Added, int Priority);
 

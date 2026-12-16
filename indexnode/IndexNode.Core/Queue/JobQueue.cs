@@ -383,6 +383,44 @@ public sealed class JobQueue
     }
 
     /// <summary>
+    /// 2026-12-16 (queue compact): a rollover whose snapshot leaves out the subjects <paramref name="choose"/> names. The protocol of <see cref="RollOverCoreAsync"/>: (1) seal the live segment at the length this node has read (it fails when someone appended first: read and look again);
+    /// (2) the next segment is created (PollCore); (3) the snapshot without those subjects is written conditional on the snapshot ETag this node last saw, so a server that rolled the queue over first wins and this tries again on the next segment.
+    /// A running server follows at its next poll (a sealed segment moves it to the next one); a node that starts loads the small snapshot. Sealed segments are kept: the old entries stay in the log. <paramref name="refuse"/> sees the subjects that would leave and may return a reason to stop before anything is written.
+    /// </summary>
+    public async Task<int> CompactAsync(Func<QueueState, HashSet<string>> choose, Func<HashSet<string>, Task<string?>>? refuse, CancellationToken ct)
+    {
+        if (ReadOnly) throw new InvalidOperationException("a read-only queue cannot be compacted");
+        await gate.WaitAsync(ct);
+        try
+        {
+            for (int attempt = 0; attempt < 6; attempt++)
+            {
+                await PollCoreAsync(ct);
+                var leaving = Read(choose);
+                if (refuse != null && await refuse(leaving) is { } why) throw new InvalidOperationException(why);
+                int old = seg;
+                var sealedOk = await store.SealAppendBlobAsync(paths.QueueSegment(old), off, ct);
+                if (sealedOk == null) throw new InvalidDataException("the segment to seal is gone");
+                if (sealedOk != true) continue;   // someone appended before the seal: read it and look again
+                await PollCoreAsync(ct);
+                if (seg == old) throw new InvalidDataException("the sealed segment did not move the queue on");
+                byte[] data; lock (stateLock) data = QueueCompact.SnapshotWithout(state, leaving, seg, off, blocks, NowUtc(), clock(), paths.IsLegacyLayout ? 1 : 2);
+                if (await store.PutIfMatchAsync(paths.QueueSnapshotGz, data, snapEtag, ct))
+                {
+                    snapSeg = seg; snapEtag = (await store.HeadAsync(paths.QueueSnapshotGz, ct))?.ETag;
+                    lock (stateLock) foreach (var id in leaving) state.Subjects.Remove(id);
+                    Log.Info($"queue: compacted: {leaving.Count} subject(s) left the snapshot of segment {seg}");
+                    return leaving.Count;
+                }
+                var cur = await store.GetAsync(paths.QueueSnapshotGz, ct);   // a server rolled over first and wrote its snapshot: go on from that one, on the next segment
+                if (cur != null) { snapEtag = cur.ETag; snapSeg = QueueState.FromSnapshot(cur.Data).Doc.Seg; }
+            }
+            throw new IOException("queue: the log kept changing during the compaction; nothing was lost, run it again");
+        }
+        finally { gate.Release(); }
+    }
+
+    /// <summary>
     /// The snapshot is written only when the log has moved to a new segment that the snapshot does not point at yet: it holds the state through the sealed segment (plus the lines read so far of the new one, at the offset it names),
     /// conditional on the ETag of the snapshot this node last saw (If-None-Match: * when there was none). One lands; a node that lost reads the winner's and goes on. Idempotent.
     /// </summary>

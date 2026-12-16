@@ -3,8 +3,8 @@ using System.Text.Json.Nodes;
 namespace IndexNode;
 
 /// <summary>
-/// 0.13.156: what the walk's queueing of never-queued members would do, without doing it (`indexnode sources walk --dry-run`). The real queueing is the download service's periodic work
-/// (DownloadService.QueueMembersAsync, owner: no special command); this only reads the queues (in memory) and the source and member rows, and writes nothing to the store or the queue.
+/// 0.13.156: what the walk's queueing of never-queued members would do, without doing it (`indexnode sources walk --dry-run`). 2026-12-16: the download service no longer queues members (a member with no subject IS waiting;
+/// its subject is made at hand-out), so "wouldQueue" is what a hand-out would make subjects for, not a periodic queueing; this only reads the queues (in memory) and the source and member rows, and writes nothing to the store or the queue.
 /// </summary>
 public static class WalkInspect
 {

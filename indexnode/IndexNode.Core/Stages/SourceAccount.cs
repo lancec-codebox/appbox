@@ -4,7 +4,7 @@ namespace IndexNode;
 /// 0.13.132 where every upload of a source stands (owner, 2026-12-02: "even though the top playlist says that there are 25 things listed, it doesn't account for all of those 25"):
 /// each upload is put in exactly ONE place, from the two queues as they are in memory, so the places of a source add up to its uploads.
 /// <para>Two views: every upload whose queue entries record the source (<see cref="ByRecordedSource"/>: the whole list of sources, no table read), and the source's members from the media table
-/// (<see cref="OfMembersAsync"/>: one source, its member rows). The second also covers a playlist whose videos were queued under their channels, and says which members were never queued.</para>
+/// (<see cref="OfMembersAsync"/>: one source, its member rows). The second also covers a playlist whose videos were queued under their channels, and counts the members with no queue subject as waiting (2026-12-16: they are not queued by design).</para>
 /// </summary>
 public static class SourceAccount
 {
@@ -111,7 +111,7 @@ public static class SourceAccount
         var known = await SourceTable.ReadMembersAsync(table, sourceId, ct); if (known.Count == 0) return null;
         var acc = new SortedDictionary<string, int>(StringComparer.Ordinal);
         var proc = processing.Read(pr => known.Keys.Select(id => (id, Place: pr.Get(id) is { } p ? ProcPlace(p) : null)).Where(x => x.Place != null).ToDictionary(x => x.id, x => x.Place!, StringComparer.Ordinal));
-        full.Read(st => { foreach (var kv in known) { var place = Resolve(st.Get(kv.Key), proc.GetValueOrDefault(kv.Key), kv.Value.IsUnavailable, out var now); if (place is "waiting" or "unknownLength" or "tooShort") place = WaitingPlace(kv.Value.Duration); Add(acc, place); if (now) Add(acc, ProcessedNowUnavailable); } return 0; });   // a waiting sample is judged by the member's row, as the walk does
+        full.Read(st => { foreach (var kv in known) { var place = Resolve(st.Get(kv.Key), proc.GetValueOrDefault(kv.Key), kv.Value.IsUnavailable, out var now); if (place == "notQueued" && !kv.Value.Gone) place = "waiting"; if (place is "waiting" or "unknownLength" or "tooShort") place = WaitingPlace(kv.Value.Duration); Add(acc, place); if (now) Add(acc, ProcessedNowUnavailable); } return 0; });   // a waiting sample is judged by the member's row, as the walk does; 2026-12-16: a member with no subject IS waiting (TableWalk.StateOf)
         return new Members(sourceId, known.Count, known.Values.Count(k => !string.IsNullOrEmpty(k.GoneAt)), acc);
     }
 

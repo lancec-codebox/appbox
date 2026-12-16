@@ -58,11 +58,11 @@ public class UnavailableQueueTests
         Assert.Equal(acc.Listed, SourceAccount.Total(acc.Account));
         Assert.Equal(3, acc.Account["unavailable"]);       // u1 (queue), m1 (member row), n2 (gone)
         Assert.Equal(1, acc.Account["processed"]); Assert.Equal(1, acc.Account[SourceAccount.ProcessedNowUnavailable]);   // p1 keeps its place
-        Assert.Equal(1, acc.Account["failed"]); Assert.Equal(1, acc.Account["waiting"]); Assert.Equal(1, acc.Account["notQueued"]);
+        Assert.Equal(1, acc.Account["failed"]); Assert.Equal(2, acc.Account["waiting"]); Assert.False(acc.Account.ContainsKey("notQueued"));   // w1 (its sample) and n1 (no subject: waiting)
     }
 
     [Fact]
-    public async Task A_fold_queues_old_never_queued_members_and_skips_unavailable_ones()
+    public async Task A_fold_makes_member_rows_only_and_marks_the_unavailable_ones()
     {
         var r = await Rig.Make(Src("ch-A", 200));
         await r.Listed("ch-A", ("old10000000", Member("2025-01-01")), ("old20000000", Member("2025-01-02")), ("dead0000000", Member("2025-01-03", unavailable: "listed as private")), ("gone0000000", Member("2025-01-04", gone: true)));
@@ -72,10 +72,8 @@ public class UnavailableQueueTests
             new ListedEntry { Id = "old10000000", Title = "t", Duration = 3600, Pub = "2025-01-01T00:00:00Z", PubSource = PubTime.Listing },
         ] };
         await r.Svc.FoldDirectListingAsync("ch-A", listing, "phone-1", default);
-        var q = r.Queued();
-        Assert.Contains("new10000000", q); Assert.Contains("old10000000", q); Assert.Contains("old20000000", q);   // old2 was not in this listing: a member never queued
-        Assert.DoesNotContain("dead0000000", q); Assert.DoesNotContain("gone0000000", q);
-        Assert.True(r.Full.Read(f => f.Get("priv0000000")) is null || Unavailable.QueueReason(r.Full.Read(f => f.Get("priv0000000"))) != null);   // never a waiting sample
+        Assert.Empty(r.Queued());   // 2026-12-16: a listing queues nothing; every member waits with no subject
+        Assert.NotNull(r.T.Props(SourceTable.MemberPartition("ch-A"), "new10000000"));
         Assert.NotEqual("", r.T.Props(SourceTable.MemberPartition("ch-A"), "priv0000000")!["unavailableAt"]!.GetValue<string>());
     }
 
@@ -95,22 +93,18 @@ public class UnavailableQueueTests
     }
 
     [Fact]
-    public async Task The_walk_queues_never_queued_members_in_priority_order_and_a_second_pass_queues_nothing()
+    public async Task The_walk_queues_no_member_and_takes_them_in_priority_order_at_hand_out()
     {
         var r = await Rig.Make(Src("ch-L", 100), Src("ch-H", 300), Src("ch-M", 200), Src("ch-X", 50), Add("h2000000000", "sample", "ch-H"));
         await r.Listed("ch-L", ("l1000000000", Member("2026-11-01")));
         await r.Listed("ch-H", ("h1000000000", Member("2026-11-01")), ("h2000000000", Member("2026-11-02")), ("hd000000000", Member("2026-11-03", unavailable: "listed as private")));
         await r.Listed("ch-M", ("m1000000000", Member("2026-11-01")));
         await r.Listed("ch-X", ("x1000000000", Member("2026-11-01")));
-        await r.Svc.TopUpAsync(default);
-        var q = r.Queued();
-        Assert.Equal(["h1000000000", "h2000000000", "l1000000000", "m1000000000"], q);   // the three highest sources this pass (MemberQueueSourcesPerPass); ch-X (50) waits for the next; h2 was already queued, hd is unavailable
+        for (int i = 0; i < 3; i++) await r.Svc.TopUpAsync(default);
+        Assert.Equal(["h2000000000"], r.Queued());   // 2026-12-16: nothing is queued ahead (only h2's own entry from before); the unavailable hd is no work
+        var order = new List<string>(); while (await r.Svc.NextAsync("n1", ["sample"], default) is { } c) { order.Add(c.Subject); await r.Svc.TopUpAsync(default); }
+        Assert.Equal(["h2000000000", "h1000000000", "m1000000000", "l1000000000", "x1000000000"], order);   // by source priority, newest first within a source; hd never
         Assert.Equal(300, r.Full.Read(f => f.Entry("h1000000000", "sample"))!.Priority);
-        await r.Svc.TopUpAsync(default);
-        Assert.Contains("x1000000000", r.Queued());
-        var lines = r.Full.Read(f => f.Subjects.Count);
-        await r.Svc.TopUpAsync(default); await r.Svc.TopUpAsync(default);
-        Assert.Equal(lines, r.Full.Read(f => f.Subjects.Count));   // idempotent: nothing queued twice
         Assert.Equal(1, r.Full.Read(f => f.Get("h1000000000")!.Entries.Count));
     }
 

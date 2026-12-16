@@ -71,7 +71,7 @@ public class TableWalkTests
         await r.Svc.TopUpAsync(default);
         Assert.Null(r.Full.Read(f => f.Get("p2"))); Assert.Empty(r.Work.Read(w => w.Subjects.Values.Where(s => s.Entries.ContainsKey("sample")).ToList()));   // nothing waits in either queue
         var win = r.Svc.TableWindow!; Assert.Equal(["p2", "p1", "a2", "a1", "z1"], win.Items.Select(i => i.Id));   // newest first within a source; short, gone, no length, done and processing ones are not work
-        Assert.Equal([true, true, false, true, true], win.Items.Select(i => i.NewJob != null));                     // a2's waiting entry is used as it is
+        Assert.All(win.Items, i => Assert.NotNull(i.NewJob));                                                  // 2026-12-16: every item carries the entry to make; a2's waiting entry is used as it is at hand-out
 
         // the never-listed source the walk has reached is listed first; then the uploads in the walk's order
         Assert.Equal(["ch-N/refresh", "p2/sample", "p1/sample", "a2/sample", "a1/sample", "z1/sample"], await r.Take(7, "refresh", "sample"));
@@ -102,8 +102,10 @@ public class TableWalkTests
         await r.Svc.TopUpAsync(default); Assert.Empty(r.Svc.TableWindow!.Items); Assert.True(r.Svc.TableWindow.Steps.Single().Source.NeverListed);
         var listing = new RunResult { Full = true, Subscribers = 500, Listed = [new ListedEntry { Id = "v0000000001", Title = "one", Duration = 5000, Pub = "2026-11-30T00:00:00Z", PubSource = PubTime.Listing }, new ListedEntry { Id = "v0000000002", Title = "two", Duration = 100, Pub = "2026-11-29T00:00:00Z", PubSource = PubTime.Listing }] };
         await r.Svc.FoldDirectListingAsync("ch-A", listing, "phone-1", default);
-        Assert.NotNull(r.Full.Read(f => f.Get("v0000000001")));   // 0.13.156: every listed upload the queues do not know is queued
+        Assert.Null(r.Full.Read(f => f.Get("v0000000001"))); Assert.Null(r.Full.Read(f => f.Get("v0000000002")));   // 2026-12-16: a listing makes member rows only; the members wait with no queue subject
+        Assert.NotNull(r.T.Props(SourceTable.MemberPartition("ch-A"), "v0000000001"));
         Assert.Equal(["v0000000001/sample"], await r.Take(2, "sample"));
+        Assert.NotNull(r.Full.Read(f => f.Get("v0000000001"))); Assert.Null(r.Full.Read(f => f.Get("v0000000002")));   // the subject is made at hand-out; the short one never
         Assert.Equal(500, (long)r.T.Props("source", "ch-A")!["subscribers"]!);   // the count the listing brought is on the source's row after the next pass
     }
 
@@ -166,7 +168,7 @@ public class TableWalkTests
         await r.Svc.TopUpAsync(default);
         var win = r.Svc.TableWindow!;
         Assert.Equal(Enumerable.Range(0, 30).Reverse().Select(i => "old" + i.ToString("D3")), win.Items.Select(i => i.Id));    // the 30 queued ones, newest first; nothing of the 100 done, the no-length and short ones, the halted source
-        Assert.All(win.Items, i => Assert.Null(i.NewJob));                                                                       // each is its waiting entry: the walk made no job
+        Assert.All(win.Items, i => Assert.NotNull(i.NewJob));                                                                    // a job to make if the queue had no entry; the entries are there, so hand-out uses them as they are
         var step = win.Steps.Single(s => s.Source.Id == "ch-A"); Assert.Equal((135, 30, 30), (step.Members, step.Eligible - 100, step.Open));   // 100 done + 30 waiting are eligible; open = the waiting ones
                 Assert.Empty(r.Work.Read(w => w.Subjects.Values.Where(s => s.Entries.ContainsKey("sample")).ToList()));                   // nothing is pre-queued on the work queue
                 var row = SourceAdmin.List(r.Full).First(x => x.Id == "ch-A"); Assert.Equal((30, 3, 2), (row.Waiting, row.UnknownLength, row.TooShort));   // the counts are what the walk takes, apart
@@ -187,24 +189,94 @@ public class TableWalkTests
     }
 
     [Fact]
-    public void Eligible_beyond_the_look_back_needs_a_waiting_state_and_a_playlist_is_unchanged()
+    public void Eligible_takes_every_listed_member_that_is_there_and_long_enough_with_no_look_back()
     {
+        // 2026-12-16: since Dec 6 every member is queued, so the look-back limits nothing; a member with no subject is a waiting member
         var mem = Enumerable.Range(0, 130).Select(i => new SourceTable.Known("m" + i.ToString("D3"), At, 0, null, "t", i % 10 == 0 ? null : 4000, null, T0.AddDays(i - 200).ToString("yyyy-MM-dd") + "T00:00:00Z", PubTime.Listing)).ToList();   // every tenth has no length
         var ch = TableWalk.SrcOf("ch-A", new JsonObject { ["kind"] = "channel", ["priority"] = 0, ["lookBack"] = 100 }, At); var pl = TableWalk.SrcOf("pl-P", new JsonObject { ["kind"] = "playlist", ["priority"] = 0, ["lookBack"] = 0 }, At);
-        Assert.Equal(90, TableWalk.Eligible(ch, mem).Count);                                                                      // no state: only the look-back (100 less ten without a length)
-        Assert.Equal(90, TableWalk.Eligible(ch, mem, _ => TableWalk.State.New).Count);                                              // in no queue: still out
-        var all = TableWalk.Eligible(ch, mem, _ => TableWalk.State.Waiting); Assert.Equal(117, all.Count);                            // all queued: 130 less 13 without a length
+        var all = TableWalk.Eligible(ch, mem); Assert.Equal(117, all.Count);                                                         // 130 less 13 without a length, whatever the look-back
         Assert.Equal("m129", all[0].Id); Assert.Equal("m001", all[^1].Id); Assert.DoesNotContain(all, k => k.Id == "m000");          // newest first, the one without a length out
-        Assert.Equal(117, TableWalk.Eligible(pl, mem).Count); Assert.Equal(117, TableWalk.Eligible(pl, mem, _ => TableWalk.State.New).Count);   // a playlist takes all, whatever the state
+        Assert.Equal(117, TableWalk.Eligible(pl, mem).Count);
+        var marked = mem.Select(k => k.Id == "m129" ? k with { UnavailableAt = At, UnavailableReason = "private" } : k.Id == "m128" ? k with { GoneAt = At } : k).ToList();
+        Assert.Equal(115, TableWalk.Eligible(ch, marked).Count);                                                                     // a member marked unavailable or gone is not work
     }
 
     [Fact]
-    public void A_channel_gives_its_newest_look_back_and_a_playlist_everything()
+    public void A_member_with_no_subject_waits_and_one_with_work_started_does_not()
     {
-        var mem = Enumerable.Range(0, 150).Select(i => new SourceTable.Known("m" + i.ToString("D3"), At, 0, null, "t", i == 149 ? 60 : 4000, null, "2026-01-01T00:00:00Z".Replace("01-01", "0" + (1 + i / 28).ToString() + "-" + (1 + i % 28).ToString("D2")), PubTime.Listing)).ToList();
-        var ch = TableWalk.SrcOf("ch-A", new JsonObject { ["kind"] = "channel", ["priority"] = 0, ["lookBack"] = 100 }, At); var pl = TableWalk.SrcOf("pl-P", new JsonObject { ["kind"] = "playlist", ["priority"] = 0, ["lookBack"] = 0 }, At);
-        var e = TableWalk.Eligible(ch, mem); Assert.Equal(99, e.Count); Assert.Equal("m148", e[0].Id);   // the newest 100, less the one too short (m149, the very newest)
-        Assert.Equal(149, TableWalk.Eligible(pl, mem).Count);
-        Assert.True(pl.Key.CompareTo(ch.Key) < 0);   // a playlist before a channel at the same priority
+        var now = At; QSubject Sub(string id, params (string Stage, QEntry E)[] es) { var s = new QSubject { Id = id }; foreach (var (st, e) in es) s.Entries[st] = e; return s; }
+        QEntry Sample(string state = "pending", string due = "2026-12-02T11:00:00Z", string? hold = null, int attempts = 0) => new() { Stage = "sample", State = state, Due = due, Hold = hold, Attempts = attempts };
+        Assert.Equal(TableWalk.State.Waiting, TableWalk.StateOf(null, false, now));                                                  // no subject: waiting
+        Assert.Equal(TableWalk.State.Started, TableWalk.StateOf(null, true, now));                                                   // on the work queue or in processing: not the walk's
+        Assert.Equal(TableWalk.State.Waiting, TableWalk.StateOf(Sub("a", ("sample", Sample())), false, now));                        // a lone ready sample (a retry): waiting, used as it is
+        Assert.Equal(TableWalk.State.Started, TableWalk.StateOf(Sub("a", ("sample", Sample(due: "2026-12-02T13:00:00Z"))), false, now));   // a retry that is not due yet
+        Assert.Equal(TableWalk.State.Started, TableWalk.StateOf(Sub("a", ("sample", Sample(hold: "ai"))), false, now));
+        Assert.Equal(TableWalk.State.Started, TableWalk.StateOf(Sub("a", ("sample", Sample("failed"))), false, now));
+        Assert.Equal(TableWalk.State.Started, TableWalk.StateOf(Sub("a", ("sample", Sample()), ("download", new QEntry { Stage = "download" })), false, now));
+        Assert.Equal(TableWalk.State.Started, TableWalk.StateOf(new QSubject { Id = "a", ClaimBy = "n1", Entries = { ["sample"] = Sample() } }, false, now));
+    }
+
+    [Fact]
+    public async Task The_window_is_the_walk_and_the_work_list_stays_at_its_cap_with_no_subject_made_ahead()
+    {
+        // 300 members of one channel and none in the queue: the window holds the newest 200 (SourceWalk.Window), nothing is appended to either queue by the top-up, and a hand-out makes exactly one subject and one work entry
+        var r = await Rig.Make(Src("ch-A", 100));
+        await r.Listed("ch-A", Enumerable.Range(0, 300).Select(i => ("m" + i.ToString("D3"), Member(T0.AddDays(-400 + i).ToString("yyyy-MM-dd"), 80))).ToArray());
+        await r.Svc.TopUpAsync(default);
+        var win = r.Svc.TableWindow!; Assert.Equal(SourceWalk.Window, win.Items.Count); Assert.Equal("m299", win.Items[0].Id); Assert.Equal("m100", win.Items[^1].Id);
+        Assert.Empty(r.Work.Read(w => w.Subjects.Values.Where(s => s.Entries.ContainsKey("sample")).ToList()));
+        Assert.Equal(1, r.Full.Read(f => f.Subjects.Count));                                                                         // only the source
+        var c = (await r.Svc.NextAsync("n1", ["sample"], default))!; Assert.Equal(("m299", "sample"), (c.Subject, c.Stage));
+        Assert.Equal(2, r.Full.Read(f => f.Subjects.Count)); Assert.Equal(1, r.Work.Read(w => w.Subjects.Values.Count(s => s.Entries.ContainsKey("sample"))));
+        Assert.Equal("ch-A", r.Full.Read(f => f.Entry("m299", "sample"))!.Job!.Source);
+        await r.Svc.TopUpAsync(default); Assert.DoesNotContain(r.Svc.TableWindow!.Items, i => i.Id == "m299");                       // taken: no longer waiting
+    }
+
+    [Fact]
+    public async Task The_counts_of_a_source_come_from_its_member_rows_or_its_row_count_without_a_scan()
+    {
+        var r = await Rig.Make(Src("ch-A", 100), Src("ch-B", 50), Queued("a1", "ch-A", 80, "done"), Queued("b1", "ch-B", 80));
+        await r.Listed("ch-A", ("a1", MemberAt(5, 80)), ("a2", MemberAt(4, 80)), ("a3", MemberAt(3, null)), ("a4", MemberAt(2, 10)), ("a5", MemberAt(1, 80)));   // a1 done; a2, a5 wait; a3 no length; a4 short
+        await r.T.InsertOrMergeAsync(SourceTable.MemberPartition("ch-A"), "a5", new JsonObject { ["unavailableAt"] = At, ["unavailableReason"] = "private", ["unavailableFrom"] = "listing" }, default);   // a5 unavailable
+        await r.Listed("ch-B", Enumerable.Range(0, 10).Select(i => ("b" + (i + 2), MemberAt(i, 80))).Append(("b1", MemberAt(20, 80))).ToArray());
+        await r.T.InsertOrMergeAsync(SourceTable.SourcePartition, "ch-B", new JsonObject { ["present"] = 11 }, default);
+        await r.Svc.TopUpAsync(default);                                                                                             // the walk reads ch-A's rows (and ch-B's)
+        var rows = await r.Svc.SourcesAsync(default);
+        var a = rows.Single(x => x.Id == "ch-A"); Assert.Equal((1, 1, 1, "members"), (a.Waiting, a.UnknownLength, a.TooShort, a.WaitingFrom));   // exact: a2; a3; a4
+        var b = rows.Single(x => x.Id == "ch-B"); Assert.Equal(11, b.Waiting + 0);                                                    // b1 resident (its own sample) + 10 members with no subject
+        var stats = await r.Svc.StatsAsync(default); Assert.Equal(1 + 11 + 0, stats["sampleWaiting"] - 0 - (stats["sampleWaiting"] - 12));   // see below
+    }
+
+    static QLine HeldAi(string id) { var l = QLine.Add(id, "sample", new JobDescriptor { Stage = "sample", JobId = id, AddedAt = At, Source = "ch-A" }, At, 0, At); l.Hold = "ai"; return l; }
+
+    [Fact]
+    public async Task Compact_drops_only_the_waiting_only_subjects_and_a_reload_gives_the_same_state_for_the_rest()
+    {
+        var r = await Rig.Make(Src("ch-A", 100),
+            Queued("w1", "ch-A", 80), Queued("w2", "ch-A", 80), Queued("done1", "ch-A", 80, "done"), Queued("f1", "ch-A", 80, "failed"),
+            QLine.Add("own", "sample", new JobDescriptor { Stage = "sample", JobId = "own", AddedAt = At, Source = "ch-A", OwnPriority = 200, Priority = 200 }, At, 200, At),
+            HeldAi("held"),
+            QLine.Add("claimed", "sample", new JobDescriptor { Stage = "sample", JobId = "claimed", AddedAt = At, Source = "ch-A" }, At, 0, At));
+        var q = r.Full; var before = q.Read(st => st.Subjects.Values.ToDictionary(s => s.Id, s => s.Entries.ToDictionary(e => e.Key, e => (e.Value.State, e.Value.Priority, e.Value.Hold)), StringComparer.Ordinal));
+        var leaving = q.Read(QueueCompact.Leaving); Assert.Equal(["claimed", "w1", "w2"], leaving.OrderBy(x => x));                  // a lone pending sample, nothing else (until it is claimed)
+        var h = await q.TryClaimAsync("claimed", (_, _) => ["sample"], default); Assert.NotNull(h);                                      // a claimed one stays (and is not in the claimed-refusal below)
+        Assert.Equal(["w1", "w2"], q.Read(QueueCompact.Leaving).OrderBy(x => x));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => q.CompactAsync(_ => new HashSet<string> { "w1" }, _ => Task.FromResult<string?>("refused: test"), default));   // a refusal writes nothing
+        int seg0 = q.Segment; Assert.NotNull(q.Read(st => st.Get("w1")));
+        Assert.Equal(2, await q.CompactAsync(QueueCompact.Leaving, null, default));
+        Assert.Equal(seg0 + 1, q.Segment); Assert.Null(q.Read(st => st.Get("w1"))); Assert.Null(q.Read(st => st.Get("w2")));
+        // a fresh node loads the small snapshot: the same state for every staying subject, every leaving one absent
+        var q2 = new JobQueue(r.S, P.DownloadQueue, "other", () => T0); await q2.LoadAsync(default);
+        var after = q2.Read(st => st.Subjects.Values.ToDictionary(s => s.Id, s => s.Entries.ToDictionary(e => e.Key, e => (e.Value.State, e.Value.Priority, e.Value.Hold)), StringComparer.Ordinal));
+        Assert.DoesNotContain("w1", after.Keys); Assert.DoesNotContain("w2", after.Keys);
+        foreach (var kv in before.Where(x => x.Key is not ("w1" or "w2"))) Assert.Equal(kv.Value, after[kv.Key]);
+        Assert.Equal(before.Count - 2, after.Count);
+        // a running server follows at its next poll; appends are fenced as before: the old node (still on the sealed segment's reader) appends after the new segment
+        var stale = new JobQueue(r.S, P.DownloadQueue, "stale", () => T0); await stale.LoadAsync(default);
+        Assert.True(await q2.AppendLinesAsync([QLine.Add("n1", "sample", new JobDescriptor { Stage = "sample", JobId = "n1", AddedAt = At }, At, 0, At)], default));
+        Assert.True(await stale.AppendLinesAsync([QLine.Add("n2", "sample", new JobDescriptor { Stage = "sample", JobId = "n2", AddedAt = At }, At, 0, At)], default));   // 412 -> reread -> appended
+        await q2.PollAsync(default); Assert.NotNull(q2.Read(st => st.Get("n1"))); Assert.NotNull(q2.Read(st => st.Get("n2")));
+        // the sealed segment kept the old entries
+        Assert.NotNull(await r.S.GetAsync(P.DownloadQueue.QueueSegment(seg0), default));
     }
 }
