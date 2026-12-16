@@ -54,7 +54,7 @@ public sealed class ActorExport(IStore store, Paths paths)
             var f = await store.GetRangeIntoAsync(p.Blob, p.From + done, dest, p.ETag.Length == 0 ? null : p.ETag, t);
             if (f.Mismatch) throw new ClipExport.Moved($"{p.Blob} changed while it was read");
             return f.Count;
-        }));
+        }, p.Blob, "actor"));
     }
     async Task<Plan> PlanAsync(string set, int v, string name, long from, int max, string? etag, CancellationToken ct)
     {

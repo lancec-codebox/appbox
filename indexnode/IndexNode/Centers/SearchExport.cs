@@ -115,7 +115,7 @@ public sealed class SearchExport(Func<CancellationToken, Task<SearchData?>> load
     public async Task<(CodesPlan Plan, StreamedBody Body)> StreamedCodesAsync(int seg, long from, int max, CancellationToken ct)
     {
         var p = await CodesPlanAsync(seg, from, max, ct);
-        return (p, new StreamedBody(p.End - p.From, (done, dest, t) => { ReadLocal(p, done, dest.Span); return Task.FromResult(dest.Length); }));
+        return (p, new StreamedBody(p.End - p.From, (done, dest, t) => { ReadLocal(p, done, dest.Span); return Task.FromResult(dest.Length); }, "codes-seg" + seg, "codes"));
     }
     async Task<CodesPlan> CodesPlanAsync(int seg, long from, int max, CancellationToken ct)
     {

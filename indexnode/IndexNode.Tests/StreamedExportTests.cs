@@ -75,4 +75,32 @@ public class StreamedExportTests
         Assert.Equal(data, all.ToArray());
         await Assert.ThrowsAsync<ClipExport.Moved>(() => ex.StreamedFileAsync("actors", 850, "vec.f16", 0, 10, "\"other\"", default));
     }
+
+    [Fact]
+    public async Task Search_codes_streamed_equals_buffered_for_every_step_and_refuses_the_same()
+    {
+        var (f, idx, _) = await FrameCodesTests.SeedFor(4);
+        Assert.Equal(4, await FrameCodes.FillAsync(f, new Paths("index/"), idx, 60, 0, _ => { }, default));
+        var dir = Path.Combine(Path.GetTempPath(), "se-" + Guid.NewGuid().ToString("N")[..8]);
+        try
+        {
+            var ex = new SearchExport(_ => Task.FromResult<SearchData?>(idx), new FrameCodesCache(dir), f, new Paths("index/"));
+            var st = await ex.StateAsync(default); var log = ((System.Text.Json.Nodes.JsonArray)st["logs"]!).OfType<System.Text.Json.Nodes.JsonObject>().First();
+            int seg = (int)log["seg"]!; long len = (long)log["length"]!; int max = (int)(len / 3) + 1; long from = 0; int steps = 0; var all = new MemoryStream();
+            while (from < len)
+            {
+                var buf = await ex.CodesAsync(seg, from, max, default);
+                var (p, body) = await ex.StreamedCodesAsync(seg, from, max, default);
+                var ms = new MemoryStream(); await StreamedBody.CopyAsync(body.Length, (done, dest, ct) => { using var fh = File.OpenHandle(p.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete); return Task.FromResult(RandomAccess.Read(fh, dest.Span, p.From + done)); }, ms, default);
+                Assert.Equal(buf.Data, ms.ToArray()); Assert.Equal(buf.Next, p.End); Assert.Equal(buf.LogLength, p.LogLength); all.Write(buf.Data); from = buf.Next; steps++;
+            }
+            Assert.True(steps >= 2); Assert.Equal(len, all.Length);
+            await Assert.ThrowsAsync<ArgumentException>(() => ex.StreamedCodesAsync(seg, 1, 1 << 20, default));      // not a part start
+            await Assert.ThrowsAsync<ArgumentException>(() => ex.StreamedCodesAsync(seg, 0, 10, default));           // max smaller than one part
+            await Assert.ThrowsAsync<FileNotFoundException>(() => ex.StreamedCodesAsync(999, 0, 1 << 20, default)); // no such segment
+            var (pe, be) = await ex.StreamedCodesAsync(seg, len, 100, default); Assert.Equal(0, be.Length); Assert.Equal(len, pe.End);
+            await Assert.ThrowsAsync<ArgumentException>(() => ex.StreamedCodesAsync(seg, len + 1, 100, default));
+        }
+        finally { try { Directory.Delete(dir, true); } catch { } }
+    }
 }

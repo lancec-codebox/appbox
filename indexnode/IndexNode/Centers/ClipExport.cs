@@ -78,7 +78,7 @@ public sealed class ClipExport(IStore store, ClipSegmentLayout layout)
             var f = await store.GetRangeIntoAsync(p.Blob, p.From + done, dest, p.ETag.Length == 0 ? null : p.ETag, t);
             if (f.Mismatch) throw new Moved($"{p.Blob} changed while it was read");
             return f.Count;
-        }));
+        }, p.Blob, "clip"));
     }
     async Task<Plan> PlanAsync(string blob, long from, int max, string? etag, CancellationToken ct)
     {
