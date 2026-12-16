@@ -1,9 +1,0 @@
-Failed IndexNode.Tests.ChildLimitsTests.Renewals_that_keep_failing_for_a_lease_period_count_as_lost_and_stop_the_job_and_its_child(fails: True) [19 s]
-Failed IndexNode.Tests.ChildLimitsTests.Renewals_that_keep_failing_for_a_lease_period_count_as_lost_and_stop_the_job_and_its_child(fails: False) [19 s]
-Failed IndexNode.Tests.SourceMembershipTests.A_result_from_an_older_node_adds_its_videos_and_never_marks_anything_missing [11 ms]
-Failed IndexNode.Tests.SourceMembershipTests.A_listing_handed_straight_to_the_service_is_folded_with_no_queue_item [3 ms]
-Failed IndexNode.Tests.SourceMembershipTests.The_first_look_keeps_the_sources_limit_but_every_listed_video_is_a_member [3 ms]
-Failed IndexNode.Tests.SourceMembershipTests.A_member_is_new_then_missing_once_then_gone_after_two_misses_then_back [1 ms]
-Failed IndexNode.Tests.DownloadRunsTests.A_finished_refresh_adds_sample_ready_subjects_follows_channels_and_sets_the_next_due_time [10 ms]
-Failed IndexNode.Tests.DownloadRunsTests.A_large_refresh_result_goes_by_a_blob_that_is_read_and_deleted [3 ms]
-Failed!  - Failed:     8, Passed:  1815, Skipped:    10, Total:  1833, Duration: 7 m 47 s - IndexNode.Tests.dll (net10.0)
