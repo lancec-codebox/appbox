@@ -145,6 +145,47 @@ public class TableWalkTests
         Assert.Equal(0, await svc.ReleaseDeadClaimsAsync(default));                                   // held again
     }
 
+    static JsonObject MemberAt(int day, double? minutes) => Member(T0.AddDays(-400 + day).ToString("yyyy-MM-dd"), minutes);   // a higher day is newer
+    static QLine Queued(string id, string source, double? minutes, string state = "pending") =>
+        QLine.Add(id, "sample", new JobDescriptor { Stage = "sample", JobId = id, Url = "https://www.youtube.com/watch?v=" + id, AddedAt = At, Source = source, Sources = [source], Duration = minutes * 60 }, At, 0, At, state);
+
+    [Fact]
+    public async Task A_channel_hands_out_its_queued_members_beyond_the_look_back_in_order()
+    {
+        // 2026-12-15: ch-A lists 100 recent members (all done), then 30 older ones waiting in the queue, 3 waiting without a length, 2 waiting under the floor
+        var lines = new List<QLine> { Src("ch-A", 400), Src("ch-H", 300) };
+        var members = new List<(string, JsonObject)>(); var halted = new List<(string, JsonObject)>();
+        for (int i = 0; i < 100; i++) { var id = "new" + i.ToString("D3"); members.Add((id, MemberAt(200 + i, 80))); lines.Add(Queued(id, "ch-A", 80, "done")); }
+        for (int i = 0; i < 30; i++) { var id = "old" + i.ToString("D3"); members.Add((id, MemberAt(100 + i, 80))); lines.Add(Queued(id, "ch-A", 80)); }      // waiting
+                for (int i = 0; i < 3; i++) { var id = "nolen" + i; members.Add((id, MemberAt(20 + i, null))); lines.Add(Queued(id, "ch-A", null)); }
+        for (int i = 0; i < 2; i++) { var id = "short" + i; members.Add((id, MemberAt(30 + i, 12))); lines.Add(Queued(id, "ch-A", 12)); }
+        for (int i = 0; i < 5; i++) { var id = "h" + i; halted.Add((id, MemberAt(i, 80))); lines.Add(Queued(id, "ch-H", 80)); }
+        lines.Add(new QLine { T = "failed", S = "ch-H", Stage = "refresh", State = "failed", Error = SourceHalt.Error("ch-H", "not dramas"), Permanent = true, At = At });
+        var r = await Rig.Make(lines.ToArray());
+        await r.Listed("ch-A", members.ToArray()); await r.Listed("ch-H", halted.ToArray());
+        await r.Svc.TopUpAsync(default);
+        var win = r.Svc.TableWindow!;
+        Assert.Equal(Enumerable.Range(0, 30).Reverse().Select(i => "old" + i.ToString("D3")), win.Items.Select(i => i.Id));    // the 30 queued ones, newest first; nothing of the 100 done, the no-length and short ones, the halted source
+        Assert.All(win.Items, i => Assert.Null(i.NewJob));                                                                       // each is its waiting entry: the walk made no job
+        var step = win.Steps.Single(s => s.Source.Id == "ch-A"); Assert.Equal((135, 30, 30), (step.Members, step.Eligible - 100, step.Open));   // 100 done + 30 waiting are eligible; open = the waiting ones
+                Assert.Empty(r.Work.Read(w => w.Subjects.Values.Where(s => s.Entries.ContainsKey("sample")).ToList()));                   // nothing is pre-queued on the work queue
+                var row = SourceAdmin.List(r.Full).First(x => x.Id == "ch-A"); Assert.Equal((30, 3, 2), (row.Waiting, row.UnknownLength, row.TooShort));   // the counts are what the walk takes, apart
+        Assert.Equal(["old029/sample"], await r.Take(1, "sample"));                                                              // handed out only when a node claims
+        Assert.Equal(1, r.Work.Read(w => w.Subjects.Values.Count(s => s.Entries.ContainsKey("sample"))));
+    }
+
+    [Fact]
+    public void Eligible_beyond_the_look_back_needs_a_waiting_state_and_a_playlist_is_unchanged()
+    {
+        var mem = Enumerable.Range(0, 130).Select(i => new SourceTable.Known("m" + i.ToString("D3"), At, 0, null, "t", i % 10 == 0 ? null : 4000, null, T0.AddDays(i - 200).ToString("yyyy-MM-dd") + "T00:00:00Z", PubTime.Listing)).ToList();   // every tenth has no length
+        var ch = TableWalk.SrcOf("ch-A", new JsonObject { ["kind"] = "channel", ["priority"] = 0, ["lookBack"] = 100 }, At); var pl = TableWalk.SrcOf("pl-P", new JsonObject { ["kind"] = "playlist", ["priority"] = 0, ["lookBack"] = 0 }, At);
+        Assert.Equal(90, TableWalk.Eligible(ch, mem).Count);                                                                      // no state: only the look-back (100 less ten without a length)
+        Assert.Equal(90, TableWalk.Eligible(ch, mem, _ => TableWalk.State.New).Count);                                              // in no queue: still out
+        var all = TableWalk.Eligible(ch, mem, _ => TableWalk.State.Waiting); Assert.Equal(117, all.Count);                            // all queued: 130 less 13 without a length
+        Assert.Equal("m129", all[0].Id); Assert.Equal("m001", all[^1].Id); Assert.DoesNotContain(all, k => k.Id == "m000");          // newest first, the one without a length out
+        Assert.Equal(117, TableWalk.Eligible(pl, mem).Count); Assert.Equal(117, TableWalk.Eligible(pl, mem, _ => TableWalk.State.New).Count);   // a playlist takes all, whatever the state
+    }
+
     [Fact]
     public void A_channel_gives_its_newest_look_back_and_a_playlist_everything()
     {

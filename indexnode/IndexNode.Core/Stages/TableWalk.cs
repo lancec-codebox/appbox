@@ -7,8 +7,10 @@ namespace IndexNode;
 /// <para>Every source has a row in partition <c>source</c> (its settings beside the counts of its last full listing); its videos are its member rows. The download service keeps both in memory
 /// (the source rows all, since the table cannot sort; the members of the sources at the head of the walk) and, when a node asks for work, walks the sources in priority order and takes the members
 /// no stage was ever started on, newest first. An upload enters the queue at that moment, not before. A source with no full listing is seen in the same walk: it is listed first.</para>
-/// <para>What is taken of a source: a playlist's members all; a channel's newest <c>lookBack</c> (100 unless the source says more), so a channel's back catalogue does not become work.
-/// Of those, the ones still on YouTube and at least <see cref="SourceAdmin.MinMinutes"/> minutes long (a member with no length is left until a listing gives one).</para>
+/// <para>What is taken of a source: a playlist's members all; a channel's newest <c>lookBack</c> (100 unless the source says more), so a channel's back catalogue does not become work,
+/// and, beyond the look-back, the members already queued as waiting samples (2026-12-15: "you can hand out all queued members"; a member in no queue is never made a job by the walk).
+/// Of those, the ones still on YouTube and at least <see cref="SourceAdmin.MinMinutes"/> minutes long (a member with no length is left until a listing gives one).
+/// Pacing is unchanged: the window is <see cref="SourceWalk.Window"/> items, and an item reaches the work queue only when a node claims it (DownloadService.HandOutSampleAsync).</para>
 /// </summary>
 public static class TableWalk
 {
@@ -63,12 +65,27 @@ public static class TableWalk
     /// <summary>The sources in walk order (halted ones left out).</summary>
     public static List<Src> Order(IEnumerable<Src> sources) => sources.Where(s => !s.Halted).OrderBy(s => s.Key).ToList();
 
-    /// <summary>The members of a source the walk takes, newest first: within the look-back, still on YouTube, long enough.</summary>
-    public static List<SourceTable.Known> Eligible(Src s, IEnumerable<SourceTable.Known> members)
+    /// <summary>Is the length one the walk takes (known, at least <see cref="SourceAdmin.MinMinutes"/> minutes)?</summary>
+    public static bool LongEnough(double? duration) => duration is { } d && d >= SourceAdmin.MinMinutes * 60;
+
+    /// <summary>
+    /// The members of a source the walk takes, newest first: not gone, long enough (a member with no length is left until a listing gives one), and either within the look-back or, beyond it,
+    /// already a waiting sample in the queue (<paramref name="state"/> says <see cref="State.Waiting"/>; owner, 2026-12-15: "you can hand out all queued members"). A member beyond the look-back that is in no queue
+    /// (<see cref="State.New"/>) stays out: the look-back still limits what a listing queues, and the walk never makes jobs for the back catalogue. Without <paramref name="state"/> nothing beyond the look-back is taken.
+    /// </summary>
+    public static List<SourceTable.Known> Eligible(Src s, IEnumerable<SourceTable.Known> members, Func<string, State>? state = null)
     {
-        IEnumerable<SourceTable.Known> l = members.OrderByDescending(k => k.Pub ?? "", StringComparer.Ordinal).ThenBy(k => k.Id, StringComparer.Ordinal);
-        if (s.LookBack > 0) l = l.Take(s.LookBack);
-        return l.Where(k => !k.Gone && k.Duration is { } d && d >= SourceAdmin.MinMinutes * 60).ToList();
+        // the look-back counts the newest members as they are listed (gone or short ones included), as before
+        var ordered = members.OrderByDescending(k => k.Pub ?? "", StringComparer.Ordinal).ThenBy(k => k.Id, StringComparer.Ordinal).ToList();
+        var res = new List<SourceTable.Known>();
+        for (int i = 0; i < ordered.Count; i++)
+        {
+            var k = ordered[i];
+            if (k.Gone || !LongEnough(k.Duration)) continue;
+            if (s.LookBack > 0 && i >= s.LookBack && (state == null || state(k.Id) != State.Waiting)) continue;
+            res.Add(k);
+        }
+        return res;
     }
 
     public static JobDescriptor JobOf(Src s, SourceTable.Known k, string at)
@@ -103,7 +120,7 @@ public static class TableWalk
                 continue;
             }
             var (mem, read) = await members(s); if (read) reads++;
-            var el = Eligible(s, mem); int open = 0;
+            var el = Eligible(s, mem, state); int open = 0;
             foreach (var k in el)
             {
                 var st = state(k.Id); if (st == State.Started) continue;

@@ -10,7 +10,7 @@ public class SourceWalkTests
     static readonly DateTimeOffset T0 = DateTimeOffset.Parse("2026-12-02T12:00:00Z");
     static string At => Protocol.Utc(T0);
     static QLine Src(string id, int pri = 0, long? subs = null, bool listed = true, string? polled = null) => QLine.Add(id, "refresh", new JobDescriptor { Stage = "refresh", JobId = id, Kind = id.StartsWith("pl-") ? "playlist" : "channel", Id = id[3..], Name = id, Schedule = "once", AddedAt = At, Priority = pri, Subscribers = subs, ListedFull = listed ? At : null, LastPolled = polled, Run = "refresh" }, At, pri, At, "done");
-    static QLine Up(string id, string? source, string day, int pri = 0, string stage = "sample", string? state = null, int? own = null) => QLine.Add(id, stage, new JobDescriptor { Stage = stage, JobId = id, Url = "https://www.youtube.com/watch?v=" + id, AddedAt = At, Pub = day + "T00:00:00Z", Source = source, Sources = source == null ? null : [source], Priority = pri, OwnPriority = own }, At, pri, At, state);
+    static QLine Up(string id, string? source, string day, int pri = 0, string stage = "sample", string? state = null, int? own = null) => QLine.Add(id, stage, new JobDescriptor { Stage = stage, JobId = id, Url = "https://www.youtube.com/watch?v=" + id, AddedAt = At, Pub = day + "T00:00:00Z", Source = source, Sources = source == null ? null : [source], Priority = pri, OwnPriority = own, Duration = 4000 }, At, pri, At, state);
 
     /// <summary>ch-H is the owner's pick (200); at 0: one video added by hand, a playlist, ch-B (5,000 subscribers), ch-A (100). "none" records no source and keeps its stamped 50; x1's only source is halted.</summary>
     static QLine[] Lines() =>

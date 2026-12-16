@@ -16,7 +16,7 @@ public class UnavailableQueueTests
         if (unavailable != null) foreach (var kv in Unavailable.Props(unavailable, Unavailable.FromListing, At)) o[kv.Key] = kv.Value?.DeepClone();
         return o;
     }
-    static QLine Add(string id, string stage, string src) => QLine.Add(id, stage, new JobDescriptor { Stage = stage, JobId = id, AddedAt = At, Source = src, Sources = [src] }, At, 0, At);
+    static QLine Add(string id, string stage, string src) => QLine.Add(id, stage, new JobDescriptor { Stage = stage, JobId = id, AddedAt = At, Source = src, Sources = [src], Duration = 4000 }, At, 0, At);
 
     sealed class Rig
     {

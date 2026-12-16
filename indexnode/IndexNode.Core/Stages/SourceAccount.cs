@@ -11,7 +11,7 @@ public static class SourceAccount
     /// <summary>The places, in the order of the pipeline.</summary>
     public static readonly string[] Places =
     [
-        "notQueued", "unavailable", "unclassified", "turnedDown", "waiting", "checking", "ready", "heldAi", "duplicate", "downloaded", "processing", "processed", "failed", "halted",
+        "notQueued", "unavailable", "unclassified", "turnedDown", "waiting", "unknownLength", "tooShort", "checking", "ready", "heldAi", "duplicate", "downloaded", "processing", "processed", "failed", "halted",
     ];
     /// <summary>0.13.156: the key of the separate count of processed (or duplicate) uploads that went away since; it is not a place and is not part of the sum of the places.</summary>
     public const string ProcessedNowUnavailable = "processedNowUnavailable";
@@ -44,6 +44,9 @@ public static class SourceAccount
         return p.Data == "full" && p.Entries.GetValueOrDefault("download") is { State: "done" } ? (p.ClaimBy != null ? "processing" : "downloaded") : null;   // handed over, no process line yet
     }
 
+    /// <summary>2026-12-15: a waiting sample is "waiting" only when the walk will take it (a length of at least <see cref="SourceAdmin.MinMinutes"/> minutes); with no recorded length it is "unknownLength", under the floor "tooShort".</summary>
+    public static string WaitingPlace(QEntry sample) => sample.Job?.Duration is not { } d || d <= 0 ? "unknownLength" : TableWalk.LongEnough(d) ? "waiting" : "tooShort";
+
     /// <summary>The place the download queue gives an upload.</summary>
     public static string DownPlace(QSubject? d)
     {
@@ -57,7 +60,7 @@ public static class SourceAccount
             return dl.Hold == "ai" ? "heldAi" : "ready";
         }
         if (d.Entries.Values.Any(Halted)) return "halted";
-        if (d.Entries.TryGetValue("sample", out var sm) && !sm.Final) return "waiting";
+        if (d.Entries.TryGetValue("sample", out var sm) && !sm.Final) return WaitingPlace(sm);
         if (d.Entries.Values.Any(e => e.State == "failed")) return "failed";
         return d.Entries.ContainsKey("sample") || d.Entries.ContainsKey("check") ? "checking" : "notQueued";   // sampled, its check has not decided yet
     }
