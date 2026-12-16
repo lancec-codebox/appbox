@@ -34,6 +34,8 @@ public sealed class FramesListing
         Load(fp, await store.ListAsync(fp, false, true, ct));
     }
 
+    /// <summary>2026-12-16: the listed files (an estimate of 400 B each: the name, the props and their metadata map).</summary>
+    public MemoryHolder MemoryHolder() { int n; lock (gate) n = files.Count; return new MemoryHolder("frames-listing", n * 400L, n, false); }
     public BlobProps? Get(string blob) { lock (gate) return files.TryGetValue(blob, out var p) ? p : null; }
     public void Set(string blob, BlobProps p) { lock (gate) files[blob] = p; }
     public void Forget(string blob) { lock (gate) files.Remove(blob); }

@@ -18,6 +18,9 @@ public sealed class ClipFrames(IStore store)
     // Lazy: GetOrAdd may run its factory twice under a race; Lazy makes sure only one HEAD/hydrate/directory read runs per drama.
     readonly System.Collections.Concurrent.ConcurrentDictionary<string, Lazy<Task<Dictionary<string, long>>>> zipDirs = new();
 
+    /// <summary>2026-12-16: the zip directories kept (an estimate of 120 B an entry, about 300 entries a drama).</summary>
+    public MemoryHolder MemoryHolder() => new("clip-frames.zip-directories", zipDirs.Count * 36_000L, zipDirs.Count, false);
+
     string RawUrl(string blob) { var i = RawSas!.IndexOf('?'); return RawSas[..i].TrimEnd('/') + "/" + blob + RawSas[i..]; }
     static async Task<byte[]> RangeAsync(string url, long off, long len, CancellationToken ct)
     {

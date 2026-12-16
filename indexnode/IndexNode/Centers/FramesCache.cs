@@ -43,6 +43,8 @@ public sealed class FramesCache(string dir, long maxBytes)
     /// <summary>0.13.152: when this process last handed each file out (file name -> Environment.TickCount64). A search opens about 90 files in parallel; an eviction that had listed the folder before a parallel reader's touch judged that file by its old time and deleted it under the reader (FileNotFoundException: a 500 from the search service once its cache was full). A hand-out takes the read side of <see cref="useGate"/>, each delete the write side, so no file is deleted between a reader's check and its mark.</summary>
     readonly ConcurrentDictionary<string, long> used = new(StringComparer.Ordinal);
     readonly ReaderWriterLockSlim useGate = new();
+    /// <summary>2026-12-16: the bookkeeping in memory (the files themselves are on disk): the use times and the downloads in flight, an estimate of 120 B each.</summary>
+    public MemoryHolder MemoryHolder() => new("frames-cache.bookkeeping", (used.Count + inflight.Count) * 120L, used.Count + inflight.Count, false);
     void Mark(string path) => used[Path.GetFileName(path)] = Environment.TickCount64;
     bool InUse(string name) => ProtectSeconds > 0 && used.TryGetValue(name, out var t) && Environment.TickCount64 - t < ProtectSeconds * 1000L;
     /// <summary>True when the file is here: it is marked as in use (eviction leaves it alone for <see cref="ProtectSeconds"/>) and its time is refreshed for the LRU order.</summary>

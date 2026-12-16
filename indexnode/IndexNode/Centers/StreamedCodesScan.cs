@@ -53,6 +53,8 @@ public sealed class StreamedCodesScan(IStore store, Paths paths)
 
     public int Waiting => Loop.Waiting;
     public JsonObject Health() => Loop.Health();
+    /// <summary>2026-12-16: the scan's buffers and batch state (see <see cref="BatchedBlobScan{TReq,TRes}.MemoryHolders"/>).</summary>
+    public IEnumerable<MemoryHolder> MemoryHolders() { lock (gate) { if (loop == null) return []; } return Loop.MemoryHolders(); }
 
     /// <summary>The <paramref name="k"/> nearest frames of each query code, from the next scan. <paramref name="exclude"/>: an upload index left out; <paramref name="skip"/>: upload ids left out.</summary>
     public async Task<(List<CodeHit>[] Hits, CodesScanInfo Info)> NearestAsync(SearchData idx, IReadOnlyList<ulong[]> qs, int k, CancellationToken ct, int exclude = -1, Func<string, bool>? skip = null)
@@ -78,6 +80,18 @@ public sealed class StreamedCodesScan(IStore store, Paths paths)
         readonly List<(int Req, int Upload)> items = [];   // a record's tag: which request's which upload
         int parts;
         public IReadOnlyList<ScanBlob> Blobs { get; }
+        /// <summary>An estimate: per worker, request and query the candidate list's capacity (8 B a slot) and its hits (a CodeHit is 40 B), the flags and the planned records (16 B each).</summary>
+        public (long Bytes, long Items) State
+        {
+            get
+            {
+                long b = 0, items = 0;
+                foreach (var worker in lanes) foreach (var l in worker) foreach (var m in l.Mine) { b += 24 + 8L * m.Capacity + 40L * m.Count; items += m.Count; }
+                foreach (var f in found) b += f.Length; foreach (var sk in skipped) b += sk.Length;
+                foreach (var bl in Blobs) { b += 16L * bl.Records.Count; items += bl.Records.Count; }
+                return (b + 24L * this.items.Count, items);
+            }
+        }
         public int HeaderBytes => FrameCodes.Fixed;
         public int MaxRecordBytes => MaxPartBytes;
         public int RecordLength(ReadOnlySpan<byte> at) => FrameCodes.LengthAt(at);

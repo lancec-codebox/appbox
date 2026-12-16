@@ -18,6 +18,8 @@ public sealed class SearchExclusions
     readonly SemaphoreSlim gate = new(1, 1);
     int loadedFor = int.MinValue;
     public int Queries { get; private set; }
+    /// <summary>2026-12-16: the excluded ids (an estimate of 90 B each).</summary>
+    public MemoryHolder MemoryHolder() => new("search-exclusions", set.Count * 90L, set.Count, false);
 
     /// <summary>The set for this index version: one query the first time a version is seen (a failed query is retried at the next call; until one succeeds the set is what it was). No table: empty.</summary>
     public async Task RefreshAsync(IStore store, int version, CancellationToken ct)

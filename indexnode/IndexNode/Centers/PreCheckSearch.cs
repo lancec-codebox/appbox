@@ -30,6 +30,8 @@ public sealed class BlockCache(long maxBytes)
     }
     public void Clear() { lock (gate) { map.Clear(); lru.Clear(); bytes = 0; } }
     public (int Entries, long Bytes, long Hits, long Misses, long MaxBytes) Stats() { lock (gate) return (map.Count, bytes, hits, misses, maxBytes); }
+    /// <summary>2026-12-16: the vectors and times held (the cache's own byte counter, which counts each entry's arrays and 64 B).</summary>
+    public MemoryHolder MemoryHolder() { var s = Stats(); return new MemoryHolder("block-cache", s.Bytes, s.Entries); }
 }
 
 /// <summary>The pre-check lookup: many query frames against the global search table (0.11.0 SearchData/frames files), with member blocks read once per (upload, center) and cached for the whole pre-check.</summary>

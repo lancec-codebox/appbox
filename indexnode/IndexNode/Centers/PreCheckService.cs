@@ -26,8 +26,12 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
     static SemaphoreSlim Share(PreCheckAnalyzer a, int n) { var g = new SemaphoreSlim(Math.Max(1, n)); a.CpuGate ??= g; return a.CpuGate; }
     readonly DateTimeOffset started = DateTimeOffset.UtcNow;
     int indexVersion = -1; long requests, failures, searches;
+    /// <summary>2026-12-16: where the failures are kept for /v1/health (failureRing) and logged as "serve: FAILURE" lines; the process's ring unless a test gives its own.</summary>
+    public FailureRing Ring { get; init; } = FailureRing.Shared;
+    /// <summary>2026-12-16: every increment of the failures counter goes through here: the counter, and a ring entry (type name, redacted message) for the route.</summary>
+    void NoteFailure(string where, Exception e) { Interlocked.Increment(ref failures); Ring.Record(where, e); }
     /// <summary>0.13.208: every increment of the failures counter writes one log line (the route and the error class, never the message: it can carry a URL), so the counter is always explainable from the log. The routes' answers are unchanged.</summary>
-    void CountFailure(string route, Exception e) { Interlocked.Increment(ref failures); Log.Info($"serve: {route} answered {(e is ArgumentException or JsonException or InvalidDataException or BadHttpRequestException or FormatException or OverflowException ? "400" : e is StorageBudgetExceeded ? "503" : e is InvalidOperationException ? "404/422" : "error")}: {e.GetType().Name}"); }
+    void CountFailure(string route, Exception e) { NoteFailure(route, e); Log.Info($"serve: {route} answered {(e is ArgumentException or JsonException or InvalidDataException or BadHttpRequestException or FormatException or OverflowException ? "400" : e is StorageBudgetExceeded ? "503" : e is InvalidOperationException ? "404/422" : "error")}: {e.GetType().Name}"); }
     /// <summary>0.13.55: when the published search index this serve looks things up in was built (its own cache: head.yaml is looked at every few minutes).</summary>
     public async Task<DateTimeOffset?> IndexBuiltAtAsync(CancellationToken ct) => (await index.GetAsync(store, paths, ct))?.BuiltAt;
 
@@ -90,7 +94,7 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
             OperationCanceledException => Results.StatusCode(499),
             _ => LogFail(e),
         };
-        IResult LogFail(Exception e) { Interlocked.Increment(ref failures); Log.Info("serve: clip failed: " + Redact.Sas(e.ToString())); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 500); }
+        IResult LogFail(Exception e) { NoteFailure("clip", e); Log.Info("serve: clip failed: " + Redact.Sas(e.ToString())); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 500); }
         bool QueryOk(HttpContext c) => c.Request.Query["token"].ToString() is { Length: > 0 } qt && QueryTokenOk(qt);
         foreach (var pre in new[] { "", "/api" })
         {   // the owner's page is hexad local app "clip", whose api/... hexad forwards here without the Authorization header: the same routes under /api, the token as ?token=
@@ -186,7 +190,7 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
         try { return await f(Fleet); }
         catch (Exception e) when (e is ArgumentException or System.Text.Json.JsonException or InvalidOperationException) { return Results.BadRequest(new { error = e.Message }); }
         catch (OperationCanceledException) { return Results.StatusCode(499); }
-        catch (Exception e) { Interlocked.Increment(ref failures); Log.Info("serve: fleet failed: " + Redact.Sas(e.ToString())); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 500); }
+        catch (Exception e) { NoteFailure("fleet", e); Log.Info("serve: fleet failed: " + Redact.Sas(e.ToString())); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 500); }
     }
     bool TokenOk(HttpContext c)
     {
@@ -252,6 +256,27 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
     /// <summary>0.13.181: what a request saw of its streamed codes scan (null: the local copy).</summary>
     public static JsonObject? ScanJson(CodesScanInfo? s) => s == null ? null : new JsonObject { ["scan"] = s.Scan, ["queueMs"] = Math.Round(s.QueueMs, 1), ["scanMs"] = Math.Round(s.ScanMs, 1), ["batch"] = s.Batch, ["reads"] = s.Reads, ["bytes"] = s.Bytes, ["length"] = s.Length, ["parts"] = s.Parts, ["missing"] = s.Missing, ["readWaitMs"] = Math.Round(s.ReadWaitMs, 1), ["compareMs"] = Math.Round(s.CompareMs, 1), ["copyMs"] = Math.Round(s.CopyMs, 1) };
 
+    /// <summary>2026-12-16: every big in-process holder this server can name, for health.memory: { name, bytes, items, exact } each; see <see cref="MemoryReport"/>.</summary>
+    public IEnumerable<MemoryHolder> MemoryHolders()
+    {
+        var all = new List<MemoryHolder>(); void Add(Func<IEnumerable<MemoryHolder>> f) { try { all.AddRange(f()); } catch (Exception e) when (e is InvalidOperationException or NullReferenceException) { } }
+        Add(() => StreamedCodesScan.Current?.MemoryHolders() ?? []);
+        Add(() => index.Loaded?.MemoryHolders() ?? []);
+        Add(() => [blocks.MemoryHolder()]);
+        Add(() => [FramesListing.For(store).MemoryHolder()]);
+        if (FramesCache.Current is { } fc) Add(() => [fc.MemoryHolder()]);
+        Add(() => [Codes.MemoryHolder()]);
+        Add(() => [Excluded.MemoryHolder()]);
+        Add(() => [recent.MemoryHolder()]);
+        if (Look != null) Add(() => Look.MemoryHolders());
+        if (Capture != null) Add(() => [Capture.MemoryHolder()]);
+        if (ClipText != null) Add(() => [ClipText.Index.MemoryHolder()]);
+        if (ClipFrameReader != null) Add(() => [ClipFrameReader.MemoryHolder()]);
+        if (Downloads != null) Add(() => { var m = Downloads.MemberCacheSize(); return [new MemoryHolder("download-service.member-cache", m.Bytes, m.Items, false)]; });
+        return all;
+    }
+    JsonObject MemoryBlock() => MemoryReport.Build(MemoryHolders());
+
     public JsonObject Health()
 
     {
@@ -262,6 +287,7 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
             ["ok"] = true, ["name"] = "indexnode", ["version"] = version, ["pid"] = Environment.ProcessId, ["indexVersion"] = indexVersion < 0 ? null : indexVersion, ["models"] = new JsonArray(analyzer.Loaded.Select(m => (JsonNode?)m).ToArray()),
             ["uptimeSeconds"] = Math.Round((DateTimeOffset.UtcNow - started).TotalSeconds, 1), ["threads"] = threads, ["requests"] = Interlocked.Read(ref requests), ["searches"] = Interlocked.Read(ref searches), ["failures"] = Interlocked.Read(ref failures),
             ["framesCache"] = FramesCache.Current?.Stats(), ["codesScan"] = StreamedCodesScan.Current?.Health(), ["checkSteps"] = StepMeans(), ["clip"] = ClipText?.Counters(), ["captures"] = Capture?.Counters(), ["export"] = export?.Counters(), ["clipExport"] = ClipOut?.Counters(), ["actorExport"] = ActorOut?.Counters(),
+            ["failureRing"] = Ring.ToJson(), ["memory"] = MemoryBlock(),
             ["workingSetMB"] = Process.GetCurrentProcess().WorkingSet64 / (1024 * 1024), ["disk"] = DiskCommand.CachedJson(),
             ["blockCache"] = new JsonObject { ["entries"] = b.Entries, ["mb"] = b.Bytes / (1024 * 1024), ["maxMb"] = b.MaxBytes / (1024 * 1024), ["hits"] = b.Hits, ["misses"] = b.Misses },
         };
@@ -419,7 +445,7 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
             }
             catch (Exception e) when (e is ArgumentException or JsonException or InvalidDataException or BadHttpRequestException) { CountFailure("/v1/precheck", e); return Results.BadRequest(new { error = e.Message }); }
             catch (OperationCanceledException) { return Results.StatusCode(499); }
-            catch (Exception e) { Interlocked.Increment(ref failures); Log.Info("serve: request failed: " + Redact.Sas(e.ToString())); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 500); }
+            catch (Exception e) { NoteFailure("request", e); Log.Info("serve: request failed: " + Redact.Sas(e.ToString())); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 500); }
         });
         // 0.13.126 (owner 2026-12-01: the stage counts in the phone app, as a table and as a graph over time): the counts now, and one row per quarter hour of the last N hours. The serve token only.
         app.MapGet("/v1/stats", async (HttpContext c) =>
@@ -432,7 +458,7 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
                 var counts = await Downloads.StatsAsync(c.RequestAborted); var hist = hours > 0 ? await Downloads.StatsHistoryAsync(hours, c.RequestAborted) : [];
                 return Results.Json(new JsonObject { ["at"] = Protocol.NowUtc(), ["order"] = new JsonArray(QueueStats.Keys.Select(k => (JsonNode?)JsonValue.Create(k)).ToArray()), ["counts"] = new JsonObject(counts.Select(kv => new KeyValuePair<string, JsonNode?>(kv.Key, JsonValue.Create(kv.Value)))), ["hours"] = hours, ["history"] = new JsonArray(hist.Select(o => (JsonNode?)o).ToArray()) });
             }
-            catch (Exception e) { Interlocked.Increment(ref failures); Log.Info("serve: stats failed: " + Redact.Sas(e.ToString())); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 500); }
+            catch (Exception e) { NoteFailure("stats", e); Log.Info("serve: stats failed: " + Redact.Sas(e.ToString())); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 500); }
         });
         // 2026-12-16 (owner 2026-12-15: "what things are entering the index over time"): the newest uploads that entered the search index, newest first, from the published catalog kept in memory per index version
         // (IndexRecent); ?top=100 (max 1000), ?since=<date>, ?by=source for the rows grouped by source. The serve token only. Halting a source from a row uses POST /v1/sources/{id} {halted:true}.
@@ -451,7 +477,7 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
                 int indexed = snap.Catalog.Uploads.Count(u => u.State == Catalog.Processed);
                 return c.Request.Query["by"] == "source" ? Results.Json(new { version = snap.Catalog.Version, indexed, since, count = rows.Count, sources = IndexRecent.BySource(rows, info) }, opt) : Results.Json(new { version = snap.Catalog.Version, indexed, since, count = rows.Count, rows }, opt);
             }
-            catch (Exception e) { Interlocked.Increment(ref failures); Log.Info("serve: index recent failed: " + Redact.Sas(e.ToString())); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 500); }
+            catch (Exception e) { NoteFailure("index recent", e); Log.Info("serve: index recent failed: " + Redact.Sas(e.ToString())); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 500); }
         });
         FleetRoutes.Map(app, FleetCall);   // 0.13.158 (owner 2026-12-06: run, drain and abort the T4s and downloaders from the phone); the serve token only
         // 0.13.124 (owner 2026-12-01: managing sources from the phone): the sources with what waits for each, and one change request (priority, trusted, halt / resume). The serve token only.
@@ -460,7 +486,7 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
             if (!TokenOk(c)) return Results.Json(new { error = "unauthorized" }, statusCode: 401);
             if (Downloads == null) return Results.Json(new { error = "this serve does not run the download service" }, statusCode: 404);
             try { var rows = await Downloads.SourcesAsync(c.RequestAborted); return Results.Json(new { count = rows.Count, walk = Downloads.WalkOn, sources = rows }, new System.Text.Json.JsonSerializerOptions { PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase }); }
-            catch (Exception e) { Interlocked.Increment(ref failures); Log.Info("serve: sources failed: " + Redact.Sas(e.ToString())); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 500); }
+            catch (Exception e) { NoteFailure("sources", e); Log.Info("serve: sources failed: " + Redact.Sas(e.ToString())); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 500); }
         });
         // 0.13.135 (owner 2026-12-02: "the ability to add a source in the mobile app"): { url, kind?, ytId?, name?, priority?, by? }; see DownloadService.AddSourceAsync
         app.MapPost("/v1/sources", async (HttpContext c) =>
@@ -476,7 +502,7 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
                 return Results.Json(new { id = r.Id, kind = r.Kind, name = r.Name, added = r.Added, priority = r.Priority });
             }
             catch (Exception e) when (e is ArgumentException or ArgumentOutOfRangeException) { return Results.Json(new { error = e.Message }, statusCode: 400); }
-            catch (Exception e) { Interlocked.Increment(ref failures); Log.Info("serve: add source failed: " + Redact.Sas(e.ToString())); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 500); }
+            catch (Exception e) { NoteFailure("add source", e); Log.Info("serve: add source failed: " + Redact.Sas(e.ToString())); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 500); }
         });
         // 0.13.140 (owner 2026-12-03: "add videos from a source without adding a source"): { videos: [{ id, title?, duration?, channelId?, channelName?, availability? }], priority?, by?, from? }
         // the lister (the phone through Medusa, a node) listed them; each becomes an unclassified download entry at that priority. No source is made.
@@ -495,7 +521,7 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
                 return Results.Json(new { videos = r.Videos, added = r.Added, existed = r.Existed, priority = pri });
             }
             catch (Exception e) when (e is ArgumentException or ArgumentOutOfRangeException or System.Text.Json.JsonException) { return Results.Json(new { error = e.Message }, statusCode: 400); }
-            catch (Exception e) { Interlocked.Increment(ref failures); Log.Info("serve: add videos failed: " + Redact.Sas(e.ToString())); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 500); }
+            catch (Exception e) { NoteFailure("add videos", e); Log.Info("serve: add videos failed: " + Redact.Sas(e.ToString())); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 500); }
         });
         // 0.13.133 the direct listing (owner 2026-12-02): GET = what to list, POST = the whole listing, folded at once (member rows, the source's row). No queue item.
         app.MapGet("/v1/sources/{id}/listing", async (HttpContext c, string id) =>
@@ -504,7 +530,7 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
             if (Downloads == null) return Results.Json(new { error = "this serve does not run the download service" }, statusCode: 404);
             try { var j = await Downloads.ListingSpecAsync(id, c.RequestAborted); return j == null ? Results.Json(new { error = "no source " + id }, statusCode: 404) : Results.Json(new { id, kind = j.Kind, ytId = j.Id, name = j.Name, tabs = j.Tabs ?? [] }); }
             catch (ArgumentException e) { return Results.Json(new { error = e.Message }, statusCode: 400); }
-            catch (Exception e) { Interlocked.Increment(ref failures); Log.Info("serve: listing spec failed: " + Redact.Sas(e.ToString())); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 500); }
+            catch (Exception e) { NoteFailure("listing spec", e); Log.Info("serve: listing spec failed: " + Redact.Sas(e.ToString())); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 500); }
         });
         app.MapPost("/v1/sources/{id}/listing", async (HttpContext c, string id) =>
         {
@@ -521,7 +547,7 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
             }
             catch (ArgumentException e) { return Results.Json(new { error = e.Message }, statusCode: 400); }
             catch (InvalidOperationException e) { return Results.Json(new { error = e.Message }, statusCode: 409); }
-            catch (Exception e) { Interlocked.Increment(ref failures); Log.Info("serve: direct listing failed: " + Redact.Sas(e.ToString())); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 500); }
+            catch (Exception e) { NoteFailure("direct listing", e); Log.Info("serve: direct listing failed: " + Redact.Sas(e.ToString())); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 500); }
         });
         // 0.13.132: every member of one source (its rows in the media table) in its one place, so the places add up to what was listed
         app.MapGet("/v1/sources/{id}/account", async (HttpContext c, string id) =>
@@ -533,7 +559,7 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
                 var m = await Downloads.SourceAccountAsync(id, c.RequestAborted);
                 return m == null ? Results.Json(new { id, listed = 0, account = (object?)null, note = "no member rows: the source was never listed in full" }) : Results.Json(new { id, listed = m.Listed, gone = m.Gone, account = m.Account, order = SourceAccount.Places });
             }
-            catch (Exception e) { Interlocked.Increment(ref failures); Log.Info("serve: source account failed: " + Redact.Sas(e.ToString())); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 500); }
+            catch (Exception e) { NoteFailure("source account", e); Log.Info("serve: source account failed: " + Redact.Sas(e.ToString())); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 500); }
         });
         app.MapPost("/v1/sources/{id}", async (HttpContext c, string id) =>
         {
@@ -551,7 +577,7 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
                 return Results.Json(new { id, changes = said, source = row }, new System.Text.Json.JsonSerializerOptions { PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase });
             }
             catch (ArgumentException e) { return Results.Json(new { error = e.Message }, statusCode: 400); }
-            catch (Exception e) { Interlocked.Increment(ref failures); Log.Info("serve: source change failed: " + Redact.Sas(e.ToString())); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 500); }
+            catch (Exception e) { NoteFailure("source change", e); Log.Info("serve: source change failed: " + Redact.Sas(e.ToString())); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 500); }
         });
         app.MapGet("/v1/download/queue", (HttpContext c) =>
         {
@@ -607,7 +633,7 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
             catch (OperationCanceledException) { return Results.StatusCode(499); }
             catch (StorageBudgetExceeded e) { CountFailure("/v1/check", e); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 503); }
             catch (InvalidOperationException e) when (e.Message.StartsWith("pre-check could not run", StringComparison.Ordinal)) { CountFailure("/v1/check", e); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: e.Message.Contains("no sample.json", StringComparison.Ordinal) ? 404 : 422); }
-            catch (Exception e) { Interlocked.Increment(ref failures); Log.Info("serve: check failed: " + Redact.Sas(e.ToString())); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 500); }
+            catch (Exception e) { NoteFailure("check", e); Log.Info("serve: check failed: " + Redact.Sas(e.ToString())); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 500); }
         });
         app.MapPost("/v1/records", async (HttpContext c) =>
         {   // 2026-12-10 (owner): the record writes of nodes that hold no table key (runner sample/download nodes), written with this server's table
@@ -623,7 +649,7 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
             catch (Exception e) when (e is ArgumentException or JsonException) { return Results.BadRequest(new { error = e.Message }); }
             catch (OperationCanceledException) { return Results.StatusCode(499); }
             catch (StorageBudgetExceeded e) { return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 503); }
-            catch (Exception e) { Interlocked.Increment(ref failures); Log.Info("serve: records failed: " + Redact.Sas(e.ToString())); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 500); }
+            catch (Exception e) { NoteFailure("records", e); Log.Info("serve: records failed: " + Redact.Sas(e.ToString())); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 500); }
         });
         app.MapPost("/v1/search", async (HttpContext c) =>
         {
@@ -647,7 +673,7 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
             catch (Exception e) when (e is ArgumentException or FormatException or OverflowException or InvalidDataException or BadHttpRequestException) { CountFailure("/v1/search", e); return Results.BadRequest(new { error = e.Message }); }
             catch (OperationCanceledException) { return Results.StatusCode(499); }
             catch (StorageBudgetExceeded e) { CountFailure("/v1/search", e); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 503); }
-            catch (Exception e) { Interlocked.Increment(ref failures); Log.Info("serve: search failed: " + Redact.Sas(e.ToString())); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 500); }
+            catch (Exception e) { NoteFailure("search", e); Log.Info("serve: search failed: " + Redact.Sas(e.ToString())); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 500); }
         });
         app.Use(async (c, next) =>
         {   // CORS on the clip routes only (the owner's test page, a hexad local app on another origin)

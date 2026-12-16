@@ -31,6 +31,8 @@ public interface IScanPass<TRes>
     int RecordLength(ReadOnlySpan<byte> at);
     void Scan(byte[] buf, IReadOnlyList<RecordAt> records);
     TRes Result(int request, ScanInfo info);
+    /// <summary>2026-12-16: an estimate of what this pass holds (candidate lists, per-request flags, the records to read), for /v1/health's memory block; (bytes, items).</summary>
+    (long Bytes, long Items) State => (0, 0);
 }
 
 /// <summary>
@@ -48,6 +50,8 @@ public sealed class BatchedBlobScan<TReq, TRes>(IStore store, string flavor, Fun
     public Func<long, Task>? OnScanStart { get; init; }
     /// <summary>2026-12-13 (owner): reads only, the flavor's compare is never called (results empty): the read rate of the store alone. Tests and the bench.</summary>
     public bool CompareOff { get; init; }
+    /// <summary>2026-12-16: where a failed scan is recorded (health's failureRing and one "serve: FAILURE" log line); the process's ring unless a test gives its own.</summary>
+    public FailureRing Ring { get; init; } = FailureRing.Shared;
 
     sealed class Request(TReq value)
     {
@@ -59,9 +63,19 @@ public sealed class BatchedBlobScan<TReq, TRes>(IStore store, string flavor, Fun
     readonly object gate = new();
     List<Request> pending = [];
     bool running;
-    long started, completed, failed, scanned, reads, bytes, peakWs; double lastScanSeconds = double.NaN, lastWaitMs, lastCompareMs, lastCopyMs, lastReadMs, lastReadMBps; int peakBatch;
+    long started, completed, failed, scanned, reads, bytes, peakWs, rented, pooled, rentedBytes, pooledBytes, curScanBytes; volatile IScanPass<TRes>? current; double lastScanSeconds = double.NaN, lastWaitMs, lastCompareMs, lastCopyMs, lastReadMs, lastReadMBps; int peakBatch;
 
     public int Waiting { get { lock (gate) return pending.Count; } }
+
+    /// <summary>2026-12-16: the memory this scan holds, for /v1/health: the chunk buffers handed out (in flight, being compared) and kept in the pool (exact: counted when they are rented and returned, times the buffer size),
+    /// and the running batch's own state (an estimate: its candidate lists and request flags).</summary>
+    public IEnumerable<MemoryHolder> MemoryHolders()
+    {
+        yield return new MemoryHolder(flavor + "-scan.chunks-in-use", Interlocked.Read(ref rentedBytes), Interlocked.Read(ref rented));
+        yield return new MemoryHolder(flavor + "-scan.chunk-pool", Interlocked.Read(ref pooledBytes), Interlocked.Read(ref pooled));
+        var st = current?.State ?? (0, 0);
+        yield return new MemoryHolder(flavor + "-scan.batch-state", st.Bytes, st.Items, false);
+    }
 
     public JsonObject Health()
     {
@@ -99,21 +113,38 @@ public sealed class BatchedBlobScan<TReq, TRes>(IStore store, string flavor, Fun
             List<Request> batch;
             lock (gate)
             {
-                if (pending.Count == 0) { running = false; return; }
+                if (pending.Count == 0) { running = false; TrimPool(); return; }
                 batch = pending; pending = [];
             }
             batch.RemoveAll(r => r.Done.Task.IsCompleted);   // cancelled while waiting
             if (batch.Count == 0) continue;
             long no = Interlocked.Increment(ref started);
             try { if (OnScanStart != null) await OnScanStart(no); await ScanAsync(no, batch); }
-            catch (Exception e) { Interlocked.Increment(ref failed); foreach (var r in batch) r.Done.TrySetException(e); Log.Info($"{flavor} scan {no}: failed for its {batch.Count} request(s): {e.Message}"); }
+            catch (Exception e)
+            {
+                Interlocked.Increment(ref failed);
+                // 2026-12-16: every failed scan (a read that failed after its retries, "changed under the scan", an OutOfMemoryException ...) is kept in the failure ring with its number, batch and the MB read so far; before the requests are told, so a caller that sees the failure finds the entry
+                Ring.Record("scan", e, no, batch.Count, Interlocked.Read(ref curScanBytes));
+                foreach (var r in batch) r.Done.TrySetException(e); Log.Info($"{flavor} scan {no}: failed for its {batch.Count} request(s): {e.Message}");
+            }
+            finally { current = null; }
         }
     }
 
     void Peak() { long w = Environment.WorkingSet, p; while (w > (p = Interlocked.Read(ref peakWs)) && Interlocked.CompareExchange(ref peakWs, w, p) != p) { } }
 
     readonly System.Collections.Concurrent.ConcurrentBag<byte[]> pool = new();
-    byte[] Rent(int size) => pool.TryTake(out var b) && b.Length == size ? b : GC.AllocateUninitializedArray<byte>(size);
+    /// <summary>2026-12-16: a pooled buffer is used when it is big enough (it used to be only when its size was exactly the wanted one, so after a scan that needed another size every pooled buffer was let go and a new one allocated).
+    /// The counters give /v1/health's chunk figures exactly (in use and pooled, in bytes).</summary>
+    byte[] Rent(int size)
+    {
+        byte[]? b = null;
+        while (pool.TryTake(out var p)) { Interlocked.Decrement(ref pooled); Interlocked.Add(ref pooledBytes, -p.Length); if (p.Length >= size) { b = p; break; } }   // a buffer too small is let go
+        b ??= GC.AllocateUninitializedArray<byte>(size);
+        Interlocked.Increment(ref rented); Interlocked.Add(ref rentedBytes, b.Length); return b;
+    }
+    /// <summary>2026-12-16: the pooled buffers (up to InFlight + 2 of ChunkBytes: 640 MB at 64 MB x 8, in the large object heap) used to stay for ever between scans. When the loop has nothing waiting they are let go, so an idle process does not carry them; under load the pool is reused as before.</summary>
+    void TrimPool() { while (pool.TryTake(out var p)) { Interlocked.Decrement(ref pooled); Interlocked.Add(ref pooledBytes, -p.Length); } }
     static double Ms(long ticks) => ticks * 1000.0 / Stopwatch.Frequency;
 
     sealed class Chunk(int blob, ScanRange range, byte[] buf)
@@ -166,7 +197,8 @@ public sealed class BatchedBlobScan<TReq, TRes>(IStore store, string flavor, Fun
     {
         var sw = Stopwatch.StartNew();
         var waitMs = batch.Select(r => r.Waited.Elapsed.TotalMilliseconds).ToArray();
-        var pass = plan(batch.Select(r => r.Value).ToList());
+        Interlocked.Exchange(ref curScanBytes, 0); Interlocked.Exchange(ref rented, 0); Interlocked.Exchange(ref rentedBytes, 0); current = null;   // a failed scan's unconsumed chunks are never returned: the count starts again here
+        var pass = plan(batch.Select(r => r.Value).ToList()); current = pass;
         int scanReads = 0; long scanBytes = 0, length = 0, waitT = 0, cmpT = 0, cpyT = 0;
         var blobs = pass.Blobs.Where(x => x.Records.Count > 0).ToList();
         foreach (var bl in blobs) bl.Records.Sort((x, y) => x.Off != y.Off ? x.Off.CompareTo(y.Off) : x.Tag.CompareTo(y.Tag));
@@ -178,13 +210,14 @@ public sealed class BatchedBlobScan<TReq, TRes>(IStore store, string flavor, Fun
             foreach (var r in PlanRanges(blobs[i].Records, lens[i].Length, ChunkBytes, pass.MaxRecordBytes, GapBytes)) ranges.Add((i, r));
         }
 
-        int bufSize = Math.Max(ChunkBytes, pass.MaxRecordBytes);
+        // 2026-12-16: no buffer bigger than this scan's biggest read (a scan of a few small ranges used to rent buffers of the full chunk size)
+        int bufSize = ranges.Count == 0 ? 0 : ranges.Max(x => (int)x.R.Len);
         using var cts = new CancellationTokenSource();
         var ct = cts.Token;
         var slots = new SemaphoreSlim(Math.Max(1, InFlight) + 2);
         var readGate = new SemaphoreSlim(Math.Max(1, InFlight));
         var ch = System.Threading.Channels.Channel.CreateUnbounded<Chunk>(new System.Threading.Channels.UnboundedChannelOptions { SingleReader = true });
-        void Release(Chunk c) { pool.Add(c.Buf); slots.Release(); }
+        void Release(Chunk c) { Interlocked.Decrement(ref rented); Interlocked.Add(ref rentedBytes, -c.Buf.Length); Interlocked.Increment(ref pooled); Interlocked.Add(ref pooledBytes, c.Buf.Length); pool.Add(c.Buf); slots.Release(); }
 
         async Task ProduceAsync()
         {
@@ -194,7 +227,10 @@ public sealed class BatchedBlobScan<TReq, TRes>(IStore store, string flavor, Fun
                 {
                     await slots.WaitAsync(ct);
                     await readGate.WaitAsync(ct);
-                    var chunk = new Chunk(bi, r, Rent(bufSize)); var name = blobs[bi].Name;
+                    Chunk chunk;
+                    try { chunk = new Chunk(bi, r, Rent(bufSize)); }
+                    catch (Exception e) when (e is not OperationCanceledException) { ch.Writer.TryWrite(new Chunk(bi, r, []) { Error = e }); return; }   // 2026-12-16: a failed allocation (OutOfMemoryException) used to end this task unseen and leave the scan waiting for a chunk that never came; now the scan fails with it
+                    var name = blobs[bi].Name;
                     _ = Task.Run(async () =>
                     {
                         ReadStart();
@@ -221,7 +257,7 @@ public sealed class BatchedBlobScan<TReq, TRes>(IStore store, string flavor, Fun
                 var c = await ch.Reader.ReadAsync();
                 waitT += Stopwatch.GetTimestamp() - t0;
                 if (c.Error != null) throw c.Error;
-                scanReads++; scanBytes += c.Range.Len;
+                scanReads++; scanBytes += c.Range.Len; Interlocked.Exchange(ref curScanBytes, scanBytes);
                 long tl = Stopwatch.GetTimestamp();
                 var list = blobs[c.Blob].Records; var rg = c.Range; var blobName = blobs[c.Blob].Name;
                 here.Clear(); long lastOff = -1; int rl = -1;

@@ -599,6 +599,8 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
     IMediaTable? WalkTable => walk && store != null ? MediaTables.For(store) : null;
     Dictionary<string, System.Text.Json.Nodes.JsonObject>? srcConfig;                         // source id -> its settings as its row holds them; null: the rows were not read yet
     readonly System.Collections.Concurrent.ConcurrentDictionary<string, string?> srcLastFull = new(StringComparer.Ordinal);           // source id -> its row's last full listing
+    /// <summary>2026-12-16: the member rows read so far (an estimate of 260 B a row: the id, the title, the dates).</summary>
+    public (long Bytes, long Items, long Sources) MemberCacheSize() { long n = 0; foreach (var m in memberCache.Values) n += m.Count; return (n * 260, n, memberCache.Count); }
     readonly System.Collections.Concurrent.ConcurrentDictionary<string, IReadOnlyCollection<SourceTable.Known>> memberCache = new(StringComparer.Ordinal);   // the member rows read so far; a source's are dropped when a listing of it is folded
     /// <summary>0.13.136: nodes ask for work at the same moment and the service's own pass runs beside them. The settings map and the ordered list are read and changed only under this gate
     /// (on 2026-12-02 a pass failed with "Collection was modified" while a request rebuilt the order from a map another one was writing).</summary>

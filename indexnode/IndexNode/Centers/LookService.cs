@@ -39,6 +39,23 @@ public sealed class LookServer(IStore store, Paths paths, Tools tools, HttpClien
     /// <summary>The whole vector file is kept in memory up to this size (120 MB at 2,400 uploads); past it a face is routed by bit code and re-checked by ranged reads, as the actors stage does.</summary>
     public static long MaxVecBytes = 1L << 30;
     long frameCalls, actorSearches, shotCalls;
+    /// <summary>2026-12-16: the actor index (codes, vectors, the unit tables) and the people index (r50 vectors, identities), and the lookup's own centre table: exact for the arrays, an estimate for the unit tables.</summary>
+    public IEnumerable<MemoryHolder> MemoryHolders()
+    {
+        var a = actors; var p = people; var c = centres;
+        if (a != null)
+        {
+            yield return new MemoryHolder("actors-index.codes+vec+r50", MemoryReport.Bytes(a.Codes) + MemoryReport.Bytes(a.Vec) + MemoryReport.Bytes(a.R50Vec) + MemoryReport.Bytes(a.Mean), a.Count);
+            yield return new MemoryHolder("actors-index.tables", a.Uploads.Sum(u => 120L + 120L * u.Units.Count) + 8L * a.RowUpload.Length, a.Uploads.Count, false);
+        }
+        yield return new MemoryHolder("actors-lookup.centres", MemoryReport.Bytes(c), centreOf.Length);
+        if (p != null)
+        {
+            yield return new MemoryHolder("people-index.r50", MemoryReport.Bytes(p.Vec), p.Count);
+            yield return new MemoryHolder("people-index.tables", p.Uploads.Sum(u => 120L + 80L * u.People.Count) + p.Reg.ById.Count * 300L, p.Uploads.Count, false);
+        }
+        yield return new MemoryHolder("lookup.titles", titles.Count * 160L, titles.Count, false);
+    }
     public JsonObject Counters() => new() { ["frames"] = Interlocked.Read(ref frameCalls), ["actorSearches"] = Interlocked.Read(ref actorSearches), ["shots"] = Interlocked.Read(ref shotCalls), ["actorIndex"] = actors?.Version, ["peopleIndex"] = people?.Version };
 
     static void CheckId(string id) { if (!System.Text.RegularExpressions.Regex.IsMatch(id, "^[A-Za-z0-9_-]{6,40}$")) throw new ArgumentException("not a video id"); }

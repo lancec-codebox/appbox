@@ -121,6 +121,8 @@ public sealed class RecentCache(TimeSpan recheck, Func<DateTimeOffset>? clock = 
     readonly Func<DateTimeOffset> now = clock ?? (() => DateTimeOffset.UtcNow); readonly SemaphoreSlim gate = new(1, 1);
     DateTimeOffset checkedAt = DateTimeOffset.MinValue; string? headEtag; Catalog? cat; GroupSet? groups; readonly Dictionary<string, int> firstSeen = new(StringComparer.Ordinal);
     public int Reads { get; private set; }
+    /// <summary>2026-12-16: the catalog, the group set and the first-seen and sources maps (estimates: a typical size per record).</summary>
+    public MemoryHolder MemoryHolder() { var c = cat; return new MemoryHolder("recent-cache.catalog+groups+memo", (c?.Uploads.Count ?? 0) * 300L + (groups?.Groups.Sum(g => 100L + 80L * g.Members.Count) ?? 0) + firstSeen.Count * 90L + Memo.Count * 300L, c?.Uploads.Count ?? 0, false); }
     /// <summary>Per upload: its sources and publish time, once asked (see <see cref="IndexRecent.OfAsync"/>).</summary>
     public readonly System.Collections.Concurrent.ConcurrentDictionary<string, IndexRecent.Where> Memo = new(StringComparer.Ordinal);
     public sealed record Snapshot(Catalog Catalog, GroupSet? Groups, Func<string, int?> SeenIn);

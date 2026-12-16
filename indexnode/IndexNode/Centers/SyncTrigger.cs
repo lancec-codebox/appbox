@@ -17,6 +17,8 @@ public sealed class SyncTrigger(HttpClient http, string? url, string? key)
 {
     readonly SemaphoreSlim gate = new(1, 1);
     long steps, failures;
+    /// <summary>2026-12-16: failed steps are kept in the failure ring too (where "sync"; the message is the status or the exception class, never the Worker's text).</summary>
+    public FailureRing Ring { get; init; } = FailureRing.Shared;
     public bool Configured => !string.IsNullOrWhiteSpace(key) && Uri.TryCreate(url, UriKind.Absolute, out var u) && (u.Scheme == "https" || (u.Scheme == "http" && u.IsLoopback));
     public JsonObject Counters() => new() { ["steps"] = Interlocked.Read(ref steps), ["failures"] = Interlocked.Read(ref failures) };
 
@@ -35,12 +37,12 @@ public sealed class SyncTrigger(HttpClient http, string? url, string? key)
             var text = await resp.Content.ReadAsStringAsync(ct);
             JsonObject? o = null; try { o = JsonNode.Parse(text) as JsonObject; } catch (System.Text.Json.JsonException) { }
             if (!status) Interlocked.Increment(ref steps);
-            if (!resp.IsSuccessStatusCode || o == null) { Interlocked.Increment(ref failures); Log.Info($"serve: sync answered 502: the Worker's answer was {(int)resp.StatusCode}{(o == null ? " (not a JSON object)" : "")}"); return (502, new JsonObject { ["error"] = o?["error"]?.GetValue<string>() ?? $"the sync Worker answered {(int)resp.StatusCode}" }); }
+            if (!resp.IsSuccessStatusCode || o == null) { Interlocked.Increment(ref failures); Ring.Record("sync", "SyncWorkerAnswer", $"the Worker answered {(int)resp.StatusCode}{(o == null ? " (not a JSON object)" : "")}"); Log.Info($"serve: sync answered 502: the Worker's answer was {(int)resp.StatusCode}{(o == null ? " (not a JSON object)" : "")}"); return (502, new JsonObject { ["error"] = o?["error"]?.GetValue<string>() ?? $"the sync Worker answered {(int)resp.StatusCode}" }); }
             return (200, o);
         }
         catch (Exception e) when (e is HttpRequestException or TaskCanceledException && !ct.IsCancellationRequested)
         {
-            Interlocked.Increment(ref failures); Log.Info("serve: sync answered 502: " + e.GetType().Name); return (502, new JsonObject { ["error"] = "the sync Worker could not be reached" });
+            Interlocked.Increment(ref failures); Ring.Record("sync", e.GetType().Name, "the sync Worker could not be reached"); Log.Info("serve: sync answered 502: " + e.GetType().Name); return (502, new JsonObject { ["error"] = "the sync Worker could not be reached" });
         }
         finally { gate.Release(); }
     }

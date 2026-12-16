@@ -13,7 +13,9 @@ namespace IndexNode;
 /// </summary>
 public sealed class SearchCapture(IStore store, Paths paths, string version)
 {
-    long saved, failed;
+    long saved, failed, pendingBytes, pending;
+    /// <summary>2026-12-16: the pictures whose two writes have not finished (exact: their lengths). Nothing else is kept in memory.</summary>
+    public MemoryHolder MemoryHolder() => new("search-capture.pending-images", Interlocked.Read(ref pendingBytes), Interlocked.Read(ref pending));
     public JsonObject Counters() => new() { ["saved"] = Interlocked.Read(ref saved), ["failed"] = Interlocked.Read(ref failed) };
     public static string Dir(Paths p) => p.Prefix + "captures/";
     /// <summary>The write of the last capture (tests wait for it).</summary>
@@ -23,10 +25,12 @@ public sealed class SearchCapture(IStore store, Paths paths, string version)
     public void Save(string route, byte[] image, string? fileName, JsonObject fields, JsonObject answer)
     {
         var at = DateTimeOffset.UtcNow; var copy = Strip(answer);
+        Interlocked.Add(ref pendingBytes, image.Length); Interlocked.Increment(ref pending);
         Last = Task.Run(async () =>
         {
             try { await SaveAsync(route, image, fileName, fields, copy, at, CancellationToken.None); Interlocked.Increment(ref saved); }
             catch (Exception e) { Interlocked.Increment(ref failed); Log.Info("serve: capture not saved: " + Redact.Sas(e.Message)); }
+            finally { Interlocked.Add(ref pendingBytes, -image.Length); Interlocked.Decrement(ref pending); }
         });
     }
 

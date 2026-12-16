@@ -372,6 +372,8 @@ public sealed class FrameCodesCache(string root)
     FrameCodesView? view;
     readonly Dictionary<(int Mv, int Seg), MappedLog> maps = new();
     readonly Dictionary<(int Mv, int Seg), int> gens = new();
+    /// <summary>2026-12-16: the memory-mapped codes logs (exact: their lengths). File-backed pages, not heap: they count in the process's working set (and a container's memory figure) as the scan touches them, and the OS can drop them under pressure.</summary>
+    public MemoryHolder MemoryHolder() { long n = 0; int c; MappedLog[] ms; try { ms = maps.Values.ToArray(); } catch (InvalidOperationException) { ms = []; } c = ms.Length; foreach (var m in ms) n += m.Length; return new MemoryHolder("frame-codes.mapped-logs(file-backed)", n, c); }
     public int Reads { get; private set; }
     public long BytesRead { get; private set; }
 

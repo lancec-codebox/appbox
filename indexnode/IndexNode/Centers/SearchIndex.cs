@@ -36,6 +36,19 @@ public sealed class SearchData
     /// <summary>0.13.69: how many of the uploads have no frame codes yet (uploads.yaml codesMissing); -1 when the version predates them.</summary>
     public int CodesMissing { get; set; } = -1;
 
+    long? uploadsBytes;
+    /// <summary>2026-12-16: what this index holds, for /v1/health. The arrays are exact (their lengths). The uploads table, the others and the catalog are estimates: the strings' lengths of the uploads (counted once per index, when first asked)
+    /// and a typical size per record for the rest.</summary>
+    public IEnumerable<MemoryHolder> MemoryHolders()
+    {
+        yield return new MemoryHolder("search-index.arrays(bits+refs+mean)", MemoryReport.Bytes(Bits) + MemoryReport.Bytes(RefUpload) + MemoryReport.Bytes(RefCenter) + MemoryReport.Bytes(Mean), Count);
+        uploadsBytes ??= Uploads.Sum(u => 160L + S(u.Id) + S(u.Sha) + S(u.ETag) + S(u.SpeechLanguage) + S(u.Group) + S(u.File) + S(u.VideoEtag) + S(u.GroupRec) + S(u.Codes));
+        yield return new MemoryHolder("search-index.uploads", uploadsBytes.Value, Uploads.Count, false);
+        yield return new MemoryHolder("search-index.others", Others.Count * 200L, Others.Count, false);
+        if (Catalog is { } c) yield return new MemoryHolder("search-index.catalog", c.Uploads.Count * 300L + c.Groups.Sum(g => 64L + 8L * g.Members.Count) + c.NotCataloged.Count * 100L, c.Uploads.Count, false);
+        static long S(string? s) => s == null ? 0 : 22 + 2L * s.Length;
+    }
+
     /// <summary>Bit d of a code (byte d/8, bit d%8, least significant first) is 1 when center[d] - mean[d] &gt; 0.</summary>
     public static void Code(ReadOnlySpan<float> center, ReadOnlySpan<float> mean, Span<byte> code)
     {

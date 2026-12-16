@@ -85,6 +85,8 @@ public sealed class CacheStats
 /// </summary>
 public sealed class ClipSegmentIndex(IStore store, ClipSegmentLayout layout)
 {
+    /// <summary>2026-12-16: the segments' block lists (an estimate of 48 B a block) and the small maps; the segment bytes themselves are never kept.</summary>
+    public MemoryHolder MemoryHolder() { long blocks = 0; foreach (var s in cache.Values) blocks += s.Blocks.Length; return new MemoryHolder("clip-segments.block-lists", blocks * 48 + (caches.Count + segETags.Count + notBefore.Count) * 200L, cache.Count, false); }
     public TimeSpan StateTtl { get; init; } = TimeSpan.FromMinutes(1);
     /// <summary>How often a node's open segment's cache may be refreshed (default 10 minutes; a sealed segment is copied once).</summary>
     public TimeSpan OpenRefresh { get; init; } = TimeSpan.FromMinutes(10);

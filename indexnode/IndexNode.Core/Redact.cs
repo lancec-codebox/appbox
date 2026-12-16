@@ -9,6 +9,10 @@ public static partial class Redact
     [GeneratedRegex(@"(?i)(sig=)[^&\s""'<>]+")]
     private static partial Regex SigRegex();
 
+    // 2026-12-16: a token in a query string or a message (token=, access_token=, sas=, key=): the value is cut like a signature
+    [GeneratedRegex(@"(?i)\b((?:access_|refresh_|id_)?token=|sas=|key=)[^&\s""'<>]+")]
+    private static partial Regex TokenRegex();
+
     // a Cookie / Set-Cookie header, and a Netscape cookie-file line (domain, flag, path, flag, expiry, name, value)
     [GeneratedRegex(@"(?i)((?:set-)?cookie:\s*)[^\r\n]+")]
     private static partial Regex CookieHeaderRegex();
@@ -32,6 +36,7 @@ public static partial class Redact
     {
         if (text == null) return "";
         var r = SigRegex().Replace(text, "$1REDACTED");
+        r = TokenRegex().Replace(r, "$1REDACTED");
         r = CookieHeaderRegex().Replace(r, "$1REDACTED");
         r = BearerRegex().Replace(r, "$1REDACTED");
         r = NetscapeLineRegex().Replace(r, "[cookie line REDACTED]");
