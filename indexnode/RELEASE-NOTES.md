@@ -1,3 +1,7 @@
+## 0.13.217
+
+The full download queue holds only active work: a listing writes member rows, a member with no queue subject is waiting, and its subject is made when a node is handed the sample. The top-up is the walk; counts come from member rows. New `queue compact --dry-run | --yes` drops the waiting-only subjects from the snapshot (sealed segments kept). Hand-out now honours download.work-max. Queue memory estimate corrected to 1,775 B/item.
+
 ## 0.13.216
 
 Review tab: the AI holds list is cached on the check server and warmed at start (first load 0.8 s instead of 22 s); the holds route shares the download service's queues instead of loading a second copy. Phone page 0.1.18: Review has To review / Marked AI / Latest indexed; the Recent card moves from Status to Review.
