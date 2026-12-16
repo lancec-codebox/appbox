@@ -101,6 +101,7 @@ One merge per full listing (the import writes `kind`, `name`, `present` and `las
 | `missed` | members that got their first miss in it |
 | `gone` | members gone in total (`goneAt` set) after it |
 | `returned` | members that were gone and came back in it |
+| `unavailable` | members not gone but marked unavailable after it (the source's count estimate subtracts them from `present`; as fresh as the listing) |
 | `shortListing` | true when the listing was suspect (under 80% of the present members) and nothing was marked missing |
 | `lastResult` | one short line saying what the last fold did |
 | `priority` | 0.13.134 the source's priority (the walk takes higher first) |

@@ -209,6 +209,7 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
             int ops = await SourceTable.ApplyAsync(table, id, plan, ct);
             memberCache.TryRemove(id, out _);
             if (plan.Source["present"] is { } prs) srcPresent[id] = (int)prs;
+            if (plan.Source["unavailable"] is { } uns) srcUnavail[id] = (int)uns;
             if ((string?)plan.Source["lastFullAt"] is { Length: > 0 } lf) { srcLastFull[id] = lf; await tableGate.WaitAsync(ct); try { srcOrdered = null; } finally { tableGate.Release(); } }   // 0.13.134: what the service keeps of the table follows its own write
             if (job.Kind == "channel" && (plan.Gone.Count > 0 || plan.Returned.Count > 0)) await SourceTable.MarkUploadsAsync(table, id, plan.Gone, plan.Returned, at, ct);
             // 0.13.156: unavailable by the listing (and, for a channel, gone from it) closes the waiting entries and marks the upload row and the other sources' member rows; back available opens them again
@@ -579,7 +580,7 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
         if (srcConfig == null)
         {
             var rows = await table.QueryAsync($"PartitionKey eq '{SourceTable.SourcePartition}'", null, ct);
-            foreach (var r in rows) { srcLastFull[r.RowKey] = r.Str("lastFullAt"); if ((r.Num("present") ?? r.Num("listed")) is { } pr) srcPresent[r.RowKey] = (int)pr; }
+            foreach (var r in rows) { srcLastFull[r.RowKey] = r.Str("lastFullAt"); if ((r.Num("present") ?? r.Num("listed")) is { } pr) srcPresent[r.RowKey] = (int)pr; if (r.Num("unavailable") is { } un) srcUnavail[r.RowKey] = (int)un; }
             srcConfig = rows.ToDictionary(r => r.RowKey, r => TableWalk.ConfigOf(r), StringComparer.Ordinal); srcOrdered = null;
         }
         var want = full.Read(st => st.Subjects.Values.Where(s => s.Entries.ContainsKey("refresh")).Select(s => (s.Id, Config: TableWalk.ConfigOf(s.Id, s.Entries["refresh"]))).ToList());
@@ -622,6 +623,8 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
         try
         {
             if (processing.Read(p => p.Get(it.Id) != null)) return null;
+            // download.work-max: the work queue holds at most WorkMax items (the few runs do not count), the same count the top-up uses; a taken one keeps its place until it is finished and cleared
+            if (work.Read(w => w.Subjects.Values.Count(s => s.Id != it.Id && s.Entries.Values.Any(x => !x.Final && !IsRun(x.Stage)))) >= WorkMax) return null;
             if (it.NewJob != null) await full.AppendLinesAsync(st => st.Get(it.Id) != null ? null : [QLine.Add(it.Id, "sample", it.NewJob, now, it.Priority, now)], ct);
             var e = full.Read(st => st.Get(it.Id) is { ClaimBy: null } s ? s.Entries.GetValueOrDefault("sample") : null); if (e is not { State: "pending", Hold: null }) return null;
             await work.AppendLinesAsync(st => st.Entry(it.Id, "sample") != null ? null : [QLine.Add(it.Id, "sample", e.Job ?? new JobDescriptor { Stage = "sample", JobId = it.Id, Url = "https://www.youtube.com/watch?v=" + it.Id, AddedAt = now }, now, e.Priority, now)], ct);
@@ -735,8 +738,9 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
     SourceCounts.Tally? NoSubject(string sourceId, int resident)
     {
         if (memberCache.TryGetValue(sourceId, out var members)) return SourceCounts.FromMembers(members, id => full.Read(st => st.Get(id) != null) || processing.Read(p => p.Get(id) != null) || work.Read(w => w.Get(id) != null));
-        return srcPresent.TryGetValue(sourceId, out var n) ? SourceCounts.Estimate(n, resident) : null;
+        return srcPresent.TryGetValue(sourceId, out var n) ? SourceCounts.Estimate(n, resident, srcUnavail.GetValueOrDefault(sourceId)) : null;
     }
+    readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> srcUnavail = new(StringComparer.Ordinal);   // source id -> its row's unavailable members (written by a listing)
     readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> srcPresent = new(StringComparer.Ordinal);   // source id -> its row's member count (present), read with the source rows and written by a listing
 
     // ---------------------------------------------------------------- 0.13.135: a source added from the phone (owner, 2026-12-02)

@@ -233,6 +233,45 @@ public class TableWalkTests
     }
 
     [Fact]
+    public async Task Hand_outs_stop_at_the_work_max_and_start_again_when_the_work_list_has_room()
+    {
+        var r = await Rig.Make(Src("ch-A", 100));   // the rig's work max is 10
+        await r.Listed("ch-A", Enumerable.Range(0, 40).Select(i => ("m" + i.ToString("D3"), Member(T0.AddDays(-100 + i).ToString("yyyy-MM-dd"), 80))).ToArray());
+        await r.Svc.TopUpAsync(default);
+        var got = await r.Take(25, "sample");
+        Assert.True(got.Count <= r.Svc.WorkMax + 1, $"handed out {got.Count} with a work max of {r.Svc.WorkMax}");
+        Assert.Equal(got.Count, r.Work.Read(w => w.Subjects.Values.Count(s => s.Entries.ContainsKey("sample"))));
+        Assert.Equal(got.Count + 1, r.Full.Read(f => f.Subjects.Count));   // the source and one made subject per hand-out, none ahead
+    }
+
+    [Fact]
+    public async Task Yes_is_refused_while_a_downloader_runs_or_holds_a_leaving_subject_and_goes_ahead_when_neither()
+    {
+        var r = await Rig.Make(Src("ch-A", 100), Queued("w1", "ch-A", 80), Queued("w2", "ch-A", 80));
+        var going = r.Full.Read(QueueCompact.Leaving);
+        Assert.Equal(["w1", "w2"], going.OrderBy(x => x));
+        Assert.Null(await QueueCommand.RefusalAsync(going, r.Work, () => Task.FromResult(new List<string>())));
+        Assert.Contains("fleet list shows 1 downloader", await QueueCommand.RefusalAsync(going, r.Work, () => Task.FromResult(new List<string> { "dl-1 (running)" })));
+        // a downloader holds w1 in the work queue
+        await r.Work.AppendLinesAsync([QLine.Add("w1", "sample", new JobDescriptor { Stage = "sample", JobId = "w1", AddedAt = At }, At, 0, At)], default);
+        Assert.NotNull(await r.Work.TryClaimAsync("w1", (_, _) => ["sample"], default));
+        Assert.Contains("holds a claim on 1+ subject", await QueueCommand.RefusalAsync(going, r.Work, () => Task.FromResult(new List<string>())));
+        // nothing was compacted by a refusal
+        await Assert.ThrowsAsync<InvalidOperationException>(() => r.Full.CompactAsync(QueueCompact.Leaving, g => QueueCommand.RefusalAsync(g, r.Work, () => Task.FromResult(new List<string>())), default));
+        Assert.NotNull(r.Full.Read(st => st.Get("w1")));
+    }
+
+    [Fact]
+    public async Task The_estimate_of_a_source_without_member_rows_in_memory_takes_off_its_unavailable_members()
+    {
+        Assert.Equal(new SourceCounts.Tally(90, 0, 0, false), SourceCounts.Estimate(100, 4, 6));
+        Assert.Equal(0, SourceCounts.Estimate(5, 4, 6).Waiting);
+        var plan = SourceTable.Compute(new Dictionary<string, SourceTable.Known>(), [new ListedEntry { Id = "a", Title = "x", Duration = 4800 }, new ListedEntry { Id = "b", Title = "[Private video]" }], true, "channel", "n", At);
+        Assert.Equal(1, (int)plan.Source["unavailable"]!); Assert.Equal(2, (int)plan.Source["present"]!);
+        await Task.CompletedTask;
+    }
+
+    [Fact]
     public async Task The_counts_of_a_source_come_from_its_member_rows_or_its_row_count_without_a_scan()
     {
         var r = await Rig.Make(Src("ch-A", 100), Src("ch-B", 50), Queued("a1", "ch-A", 80, "done"), Queued("b1", "ch-B", 80));
