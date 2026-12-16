@@ -202,7 +202,9 @@ public sealed class JobQueue
     public int Blocks => blocks;
     public T Read<T>(Func<QueueState, T> f) { lock (stateLock) return f(state); }
     /// <summary>2026-12-16: this queue's state in memory: every subject and its entries (an estimate: about 350 B a subject and 600 B an entry, with the job descriptor).</summary>
-    public MemoryHolder MemoryHolder(string name) { var (s, e) = Read(st => (st.Subjects.Count, st.Subjects.Values.Sum(x => (long)x.Entries.Count))); return new MemoryHolder(name, s * 350L + e * 600L, s + e, false); }
+    public MemoryHolder MemoryHolder(string name) { var (s, e) = Read(st => (st.Subjects.Count, st.Subjects.Values.Sum(x => (long)x.Entries.Count))); return new MemoryHolder(name, (s + e) * BytesPerItem, s + e, false); }
+    /// <summary>2026-12-16, measured (`queue whatif --hold-seconds`, live heap after a forced compacting GC, production store): the full queue (447,280 subjects + 482,095 entries, each entry with a JobDescriptor) is 1,573 MiB = 1,775 B per subject-or-entry; processing (20,126 + 81,643) 118 MiB = 1,217 B; work (566 + 566) 12 MiB. 1,700 B is the blend; it was 350 B per subject and 600 B per entry, which put 929,375 items at 425 MiB.</summary>
+    public const long BytesPerItem = 1_700;
 
     // ---------------------------------------------------------------- load and poll
 
