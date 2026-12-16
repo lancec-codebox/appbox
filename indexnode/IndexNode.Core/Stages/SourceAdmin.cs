@@ -86,7 +86,7 @@ public static class SourceAdmin
         return st.Subjects.Values.Where(s => s.Entries.ContainsKey("refresh")).Select(s =>
         {
             var e = s.Entries["refresh"]; var j = e.Job; var c = (int[])(counts.GetValueOrDefault(s.Id)?.Clone() ?? new int[6]); string? from = null;
-            if (noSubject?.Invoke(s.Id, resident.GetValueOrDefault(s.Id)) is { } ns) { c[0] += ns.Waiting; c[4] += ns.UnknownLength; c[5] += ns.TooShort; from = ns.Exact ? "members" : "member count"; }   // 2026-12-16: the members with no subject
+            if (noSubject?.Invoke(s.Id, resident.GetValueOrDefault(s.Id)) is { } ns) { c[0] += ns.Waiting; c[4] += ns.UnknownLength; c[5] += ns.TooShort; from = ns.At != null ? "last count " + ns.At : ns.Exact ? "members" : "member count"; }   // 2026-12-16: the members with no subject
             bool halted = e.State == "failed" && (e.LastError?.StartsWith("source halted: ", StringComparison.Ordinal) ?? false);
             bool queued = e.State == "pending" && e.Priority == Protocol.RefreshNowPriority;   // a listing asked for by hand (or a new source's first look) that no node has taken yet
             return new Row(s.Id, j?.Kind, j?.Name, UrlOf(j, s.Id), j?.Priority ?? (queued ? 0 : e.Priority), j?.Schedule ?? j?.Every, j?.Trusted == true, halted, halted ? e.LastError : null, j?.Members, j?.LastRefresh ?? j?.LastLookup, j?.NextRefresh, c[0], c[1], c[2], c[3], null, queued, place.TryGetValue(s.Id, out var pl) ? pl : null, j?.Subscribers, j?.ListedFull != null, null, newest.TryGetValue(s.Id, out var th) ? th.Id : null, j?.Handle, j?.ChannelTitle, c[4], c[5], from);

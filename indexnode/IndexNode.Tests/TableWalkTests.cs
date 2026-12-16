@@ -262,6 +262,29 @@ public class TableWalkTests
     }
 
     [Fact]
+    public async Task A_walk_read_keeps_the_exact_tally_on_the_source_row_and_older_subjects_that_record_no_source_are_not_counted_as_waiting()
+    {
+        // 6 members; s1..s3 have subjects in the full queue that record NO source (older flows), so a resident count by source sees none of them
+        var noSrc = (string id) => QLine.Add(id, "sample", new JobDescriptor { Stage = "sample", JobId = id, AddedAt = At }, At, 0, At, "done");
+        var r = await Rig.Make(Src("ch-A", 100), noSrc("m1"), noSrc("m2"), noSrc("m3"));
+        await r.Listed("ch-A", Enumerable.Range(1, 6).Select(i => ("m" + i, MemberAt(i, 80))).ToArray());
+        await r.T.InsertOrMergeAsync(SourceTable.SourcePartition, "ch-A", new JsonObject { ["present"] = 6 }, default);
+        Assert.Null(r.T.Props("source", "ch-A")!["cWaiting"]);
+        await r.Svc.TopUpAsync(default);                                           // the walk reads the members: the tally is kept (one merge)
+        var row = r.T.Props("source", "ch-A")!;
+        Assert.Equal((3, 0, 0), ((int)row["cWaiting"]!, (int)row["cUnknown"]!, (int)row["cShort"]!)); Assert.False(string.IsNullOrEmpty((string?)row["countsAt"]));   // not 6 (the estimate)
+        var a = (await r.Svc.SourcesAsync(default)).Single(x => x.Id == "ch-A"); Assert.Equal(3, a.Waiting);
+        // a service that starts later reads the kept counts with the source rows and shows them (no member rows needed)
+        var s2 = new DownloadService(r.Full, r.Work, r.Proc, (id, ct) => Task.FromResult<JsonObject?>(new JsonObject { ["decision"] = "new" }), 10, r.S) { WalkOverride = true, Clock = () => T0 };
+        await s2.TopUpAsync(default);
+        Assert.Equal(3, (await s2.SourcesAsync(default)).Single(x => x.Id == "ch-A").Waiting);
+        // a listing writes the counts with its own source write
+        var plan = SourceTable.Compute(new Dictionary<string, SourceTable.Known>(), [new ListedEntry { Id = "z1", Title = "x", Duration = 4800 }], true, "channel", "n", At);
+        var tl = SourceCounts.FromMembers(SourceTable.After(new Dictionary<string, SourceTable.Known>(), plan), _ => false);
+        Assert.Equal(1, tl.Waiting); Assert.Equal("cWaiting", SourceCounts.Tally.RowFields[0]); Assert.Equal(1, (int)tl.ToRow(At)["cWaiting"]!);
+    }
+
+    [Fact]
     public async Task The_estimate_of_a_source_without_member_rows_in_memory_takes_off_its_unavailable_members()
     {
         Assert.Equal(new SourceCounts.Tally(90, 0, 0, false), SourceCounts.Estimate(100, 4, 6));

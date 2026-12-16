@@ -206,6 +206,8 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
                 await tableGate.WaitAsync(ct);
                 try { if (srcConfig != null && srcConfig.TryGetValue(id, out var cfgRow)) { cfgRow["subscribers"] = sc; srcOrdered = null; } } finally { tableGate.Release(); }
             }   // 0.13.134: the count goes to the source's row with the listing that brought it
+            // the exact tally of the source (its members as the table will hold them, against all three queues) goes with the listing's own write (no extra op) and is kept in memory
+            if (known != null) { var tl = TallyOf(SourceTable.After(known, plan), full.NowUtc()); foreach (var kv in tl.ToRow(tl.At!)) plan.Source[kv.Key] = kv.Value?.DeepClone(); srcTally[id] = tl; }
             int ops = await SourceTable.ApplyAsync(table, id, plan, ct);
             memberCache.TryRemove(id, out _);
             if (plan.Source["present"] is { } prs) srcPresent[id] = (int)prs;
@@ -580,7 +582,7 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
         if (srcConfig == null)
         {
             var rows = await table.QueryAsync($"PartitionKey eq '{SourceTable.SourcePartition}'", null, ct);
-            foreach (var r in rows) { srcLastFull[r.RowKey] = r.Str("lastFullAt"); if ((r.Num("present") ?? r.Num("listed")) is { } pr) srcPresent[r.RowKey] = (int)pr; if (r.Num("unavailable") is { } un) srcUnavail[r.RowKey] = (int)un; }
+            foreach (var r in rows) { srcLastFull[r.RowKey] = r.Str("lastFullAt"); if ((r.Num("present") ?? r.Num("listed")) is { } pr) srcPresent[r.RowKey] = (int)pr; if (r.Num("unavailable") is { } un) srcUnavail[r.RowKey] = (int)un; if (SourceCounts.Tally.FromRow(r) is { } kept) srcTally[r.RowKey] = kept; }
             srcConfig = rows.ToDictionary(r => r.RowKey, r => TableWalk.ConfigOf(r), StringComparer.Ordinal); srcOrdered = null;
         }
         var want = full.Read(st => st.Subjects.Values.Where(s => s.Entries.ContainsKey("refresh")).Select(s => (s.Id, Config: TableWalk.ConfigOf(s.Id, s.Entries["refresh"]))).ToList());
@@ -612,7 +614,13 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
             bool elsewhere = onWork.Contains(id) || handing.ContainsKey(id) || processing.Read(p => p.Get(id) != null);   // on the work queue: a node has it, or it is a candidate there already; or in processing
             return full.Read(st => TableWalk.StateOf(st.Get(id), elsewhere, now));
         }
-        return await TableWalk.NextAsync(ordered, async s => memberCache.TryGetValue(s.Id, out var m) ? (m, false) : (memberCache[s.Id] = (await SourceTable.ReadMembersAsync(table, s.Id, ct)).Values, true),
+        return await TableWalk.NextAsync(ordered, async s =>
+            {
+                if (memberCache.TryGetValue(s.Id, out var m)) return (m, false);
+                var read = (await SourceTable.ReadMembersAsync(table, s.Id, ct)).Values; memberCache[s.Id] = read;
+                await KeepTallyAsync(table, s.Id, read, ct);   // the walk holds the member rows and the queues together: one exact count, kept (one merge op per visit)
+                return (read, true);
+            },
             StateOf, now, SourceWalk.Window, MemberReadsPerPass, SourceWalk.ListingsAhead, s => listable.Contains(s.Id));
     }
 
@@ -737,8 +745,19 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
     /// <summary>2026-12-16: the members of a source with no subject in either queue (see <see cref="SourceCounts"/>): exact when its member rows are in memory, else the member count the source row holds less the resident uploads. Null: no row for it.</summary>
     SourceCounts.Tally? NoSubject(string sourceId, int resident)
     {
-        if (memberCache.TryGetValue(sourceId, out var members)) return SourceCounts.FromMembers(members, id => full.Read(st => st.Get(id) != null) || processing.Read(p => p.Get(id) != null) || work.Read(w => w.Get(id) != null));
+        if (memberCache.TryGetValue(sourceId, out var members)) return SourceCounts.FromMembers(members, HasSubject);
+        if (srcTally.TryGetValue(sourceId, out var kept)) return kept;   // the last exact count (a listing, or a walk read), as fresh as its time
         return srcPresent.TryGetValue(sourceId, out var n) ? SourceCounts.Estimate(n, resident, srcUnavail.GetValueOrDefault(sourceId)) : null;
+    }
+    bool HasSubject(string id) => full.Read(st => st.Get(id) != null) || processing.Read(p => p.Get(id) != null) || work.Read(w => w.Get(id) != null);
+    SourceCounts.Tally TallyOf(IEnumerable<SourceTable.Known> members, string at) => SourceCounts.FromMembers(members, HasSubject) with { At = at };
+    /// <summary>The kept exact tally per source (memory; the source row holds it too: cWaiting, cUnknown, cShort, countsAt).</summary>
+    readonly System.Collections.Concurrent.ConcurrentDictionary<string, SourceCounts.Tally> srcTally = new(StringComparer.Ordinal);
+    async Task KeepTallyAsync(IMediaTable table, string id, IEnumerable<SourceTable.Known> members, CancellationToken ct)
+    {
+        var tl = TallyOf(members, full.NowUtc()); srcTally[id] = tl;
+        try { await table.MergeAsync(SourceTable.SourcePartition, id, tl.ToRow(tl.At!), ct); }
+        catch (Exception e) when (e is not OperationCanceledException) { Log.Info($"download service: the counts of {id} were not written to its row: " + Redact.Sas(e.Message).Split('\n')[0]); }
     }
     readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> srcUnavail = new(StringComparer.Ordinal);   // source id -> its row's unavailable members (written by a listing)
     readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> srcPresent = new(StringComparer.Ordinal);   // source id -> its row's member count (present), read with the source rows and written by a listing

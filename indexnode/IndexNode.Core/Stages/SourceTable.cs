@@ -23,7 +23,7 @@ public static class SourceTable
     /// <summary>The properties of a source row.</summary>
     /// <summary>0.13.134: the settings of a source on its row (every source has a row, listed or not): what the walk from the table orders and limits by. See TableWalk.ConfigOf.</summary>
     public static readonly string[] ConfigFields = ["priority", "url", "ytId", "tabs", "schedule", "trusted", "halted", "haltReason", "subscribers", "lookBack", "maxHeight"];
-    public static readonly string[] SourceFields = ["kind", "name", "lastFullAt", "listed", "present", "unavailable", "added", "missed", "gone", "returned", "shortListing", "lastResult", .. ConfigFields];
+    public static readonly string[] SourceFields = ["kind", "name", "lastFullAt", "listed", "present", "unavailable", "cWaiting", "cUnknown", "cShort", "countsAt", "added", "missed", "gone", "returned", "shortListing", "lastResult", .. ConfigFields];
     /// <summary>What a takedown adds to the upload row.</summary>
     public static readonly string[] UploadFields = ["goneAt", "goneFrom", "unavailableAt", "unavailableReason", "unavailableFrom", "availableAgainAt"];
 
@@ -44,6 +44,20 @@ public static class SourceTable
         var res = new Dictionary<string, Known>(StringComparer.Ordinal);
         foreach (var r in rows) res[r.RowKey] = Known.Of(r);
         return res;
+    }
+
+    /// <summary>The members as the table will hold them once <paramref name="plan"/>'s changes are written (what a tally of the source counts, without reading the table again).</summary>
+    public static List<Known> After(IReadOnlyDictionary<string, Known> known, Plan plan)
+    {
+        var res = new Dictionary<string, Known>(known, StringComparer.Ordinal);
+        foreach (var (id, p) in plan.Changes)
+        {
+            var k = res.GetValueOrDefault(id) ?? new Known(id, null, 0, null, null, null, null, null, null);
+            string? S(string n, string? cur) => p.ContainsKey(n) ? p[n]?.ToString() : cur;
+            res[id] = k with { Misses = p["misses"] is { } m ? (int)m : k.Misses, GoneAt = S("goneAt", k.GoneAt), Title = S("title", k.Title), Duration = p["duration"] is { } d ? (double)d : k.Duration,
+                UnavailableAt = S("unavailableAt", k.UnavailableAt), UnavailableReason = S("unavailableReason", k.UnavailableReason), UnavailableFrom = S("unavailableFrom", k.UnavailableFrom) };
+        }
+        return res.Values.ToList();
     }
 
     public sealed class Plan

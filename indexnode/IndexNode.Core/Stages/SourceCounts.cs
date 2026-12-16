@@ -1,3 +1,5 @@
+using System.Text.Json.Nodes;
+
 namespace IndexNode;
 
 /// <summary>
@@ -6,6 +8,7 @@ namespace IndexNode;
 /// <list type="bullet">
 /// <item><b>exact</b>: the source's member rows are in memory (the walk or a listing read them, <c>memberCache</c>): every member not gone and not marked unavailable, with no subject in any queue, by its length
 /// (waiting: at least <see cref="SourceAdmin.MinMinutes"/> minutes; unknownLength; tooShort). As fresh as the member rows in memory (a listing of the source or a mark drops them and the walk reads them again).</item>
+/// <item><b>kept</b> (2026-12-16, after the estimate overcounted: older subjects record no source, so "resident" saw almost none): the last exact tally the service made while it held the member rows AND the queues (a listing, or the walk reading the members), in memory and on the source row (cWaiting, cUnknown, cShort, countsAt). As fresh as <c>countsAt</c>.</item>
 /// <item><b>estimate</b>: the member rows are not in memory: the source row's member count (<c>present</c>, written by its last full listing, read once with the source rows) minus the subjects resident in the queue that record the source.
 /// Not split by length (all of it reads "waiting"), and it subtracts the members marked unavailable as of the source's last listing (a later sweep mark is not in it until the next listing). As fresh as the last listing of the source.</item>
 /// </list>
@@ -14,8 +17,13 @@ namespace IndexNode;
 public static class SourceCounts
 {
     /// <summary>Members of one source with no subject in either queue: waiting for a sample the walk will take, with no recorded length, or under the length floor. <paramref name="Exact"/>: counted from member rows (else estimated).</summary>
-    public sealed record Tally(int Waiting, int UnknownLength, int TooShort, bool Exact)
+    public sealed record Tally(int Waiting, int UnknownLength, int TooShort, bool Exact, string? At = null)
     {
+        /// <summary>The source row's fields of a kept tally (written with a listing, or after a walk reads the members).</summary>
+        public JsonObject ToRow(string at) => new() { ["cWaiting"] = Waiting, ["cUnknown"] = UnknownLength, ["cShort"] = TooShort, ["countsAt"] = at };
+        public static readonly string[] RowFields = ["cWaiting", "cUnknown", "cShort", "countsAt"];
+        /// <summary>A tally kept on a source row (null: the row has none): exact as of its time.</summary>
+        public static Tally? FromRow(TableRow r) => r.Num("cWaiting") is { } w && r.Str("countsAt") is { Length: > 0 } at ? new Tally((int)w, (int)(r.Num("cUnknown") ?? 0), (int)(r.Num("cShort") ?? 0), true, at) : null;
         public int Total => Waiting + UnknownLength + TooShort;
         public static readonly Tally None = new(0, 0, 0, true);
     }
