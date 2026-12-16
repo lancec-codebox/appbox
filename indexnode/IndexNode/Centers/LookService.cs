@@ -55,6 +55,7 @@ public sealed class LookServer(IStore store, Paths paths, Tools tools, HttpClien
             yield return new MemoryHolder("people-index.tables", p.Uploads.Sum(u => 120L + 80L * u.People.Count) + p.Reg.ById.Count * 300L, p.Uploads.Count, false);
         }
         yield return new MemoryHolder("lookup.titles", titles.Count * 160L, titles.Count, false);
+        foreach (var h in HoldsHolder()) yield return h;
     }
     public JsonObject Counters() => new() { ["frames"] = Interlocked.Read(ref frameCalls), ["actorSearches"] = Interlocked.Read(ref actorSearches), ["shots"] = Interlocked.Read(ref shotCalls), ["actorIndex"] = actors?.Version, ["peopleIndex"] = people?.Version };
 
@@ -385,39 +386,117 @@ public sealed class LookServer(IStore store, Paths paths, Tools tools, HttpClien
             if (procQ == null || dlQ == null)
             {
                 await JobQueue.RequireSnapshotAsync(store, paths, ct);
-                procQ = await JobQueue.OpenAsync(store, paths, "serve-look", false, ct); dlQ = await JobQueue.OpenAsync(store, paths, "serve-look", true, ct);
+                var po = JobQueue.OpenAsync(store, paths, "serve-look", false, ct); var d0 = JobQueue.OpenAsync(store, paths, "serve-look", true, ct);   // the two opens overlap (each reads its own snapshot)
+                await Task.WhenAll(po, d0); procQ = po.Result; dlQ = d0.Result;
             }
             return (procQ, dlQ);
         }
         finally { queueGate.Release(); }
     }
 
-    /// <summary>Every upload with an unfinished entry held as AI, from the queues as they are now (one poll each) and the uploads' records (one bulk read). Not yet judged first, then the lowest score first (the likeliest to be real).</summary>
+    // 2026-12-16 (owner: "why does the review tab take so long to load?"): the list is kept in memory. The first request reads the records of every held upload ($select: only what the list shows, queries of 40 ids, 8 at a time);
+    // later requests read only the uploads whose queue entries are new since (an id is read when the cache does not hold it; no timestamp decides), a verdict updates its row in place, and a hold that left the queues drops out.
+    // No timer and no periodic read: the cache is only touched inside a request.
+    public const int HoldsChunk = 40, HoldsParallel = 8;
+    /// <summary>A row with no title (its record had none yet when read) is read again after this long, inside a request that finds it.</summary>
+    public static TimeSpan HoldsRetryUntitled { get; set; } = TimeSpan.FromMinutes(5);
+    sealed class HoldRow { public string Id = ""; public double? Score; public string? Verdict, VerdictAt, VerdictBy, Title, Channel; public double? Duration; public string AddedSeen = ""; public DateTimeOffset ReadAt; }
+    readonly Dictionary<string, HoldRow> holdRows = new(StringComparer.Ordinal);
+    readonly SemaphoreSlim holdsGate = new(1, 1);
+    DateTimeOffset holdsCachedAt; long holdsBuiltMs, holdsBuilds, holdsRowsRead;
+    /// <summary>2026-12-16: the cached holds list, an estimate of 450 bytes a row.</summary>
+    IEnumerable<MemoryHolder> HoldsHolder() { int n; lock (holdRows) n = holdRows.Count; yield return new MemoryHolder("ai-holds.cache", n * 450L, n, false); }
+
+    /// <summary>Every upload with an unfinished entry held as AI, from the queues as they are now (one poll each) and the uploads' records (read once, then kept). Not yet judged first, then the lowest score first (the likeliest to be real).
+    /// <c>cachedAt</c>: when the cache last read the store; <c>built</c>: how long the first build took (ms); <c>read</c>/<c>readMs</c>: the rows and time this request spent reading (0 when it was all cached).</summary>
     public async Task<JsonObject> HoldsAsync(CancellationToken ct)
     {
-        var (proc, dl) = await QueuesAsync(ct);
+        var sw = System.Diagnostics.Stopwatch.StartNew(); long queuesMs, pollMs = 0, walkMs = 0, buildMs = 0, sortMs = 0;
+        var (proc, dl) = await QueuesAsync(ct); queuesMs = sw.ElapsedMilliseconds;
         var held = new List<(string Id, string Where, double? Score, string Added)>();
         foreach (var (q, name) in new[] { (proc, "processing"), (dl, "download") })
         {
-            await q.PollAsync(ct);
-            held.AddRange(q.Read(st => st.Subjects.Values.SelectMany(s => s.Entries.Values.Where(e => !e.Final && e.Hold == "ai").Select(e => (s.Id, name + "/" + e.Stage, e.HoldAiScore, e.Added))).ToList()));
+            var psw = System.Diagnostics.Stopwatch.StartNew(); await q.PollAsync(ct); pollMs += psw.ElapsedMilliseconds; psw.Restart();
+            held.AddRange(q.Read(st => st.Subjects.Values.SelectMany(s => s.Entries.Values.Where(e => !e.Final && e.Hold == "ai").Select(e => (s.Id, name + "/" + e.Stage, e.HoldAiScore, e.Added))).ToList())); walkMs += psw.ElapsedMilliseconds;
         }
-        var ids = held.Select(h => h.Id).Distinct(StringComparer.Ordinal).ToList();
-        var docs = ids.Count == 0 ? new Dictionary<string, VideoJson.Doc?>() : await VideoJson.ReadManyAsync(store, paths, ids, ct);
-        var items = new List<(JsonObject O, bool Judged, double Score)>();
-        foreach (var g in held.GroupBy(h => h.Id, StringComparer.Ordinal))
+        var groups = held.GroupBy(h => h.Id, StringComparer.Ordinal).ToList();
+        await holdsGate.WaitAsync(ct);
+        try
         {
-            var r = docs.GetValueOrDefault(g.Key)?.Root; var ai = r?["ai"] as JsonObject; var yt = r?["youtube"] as JsonObject;
-            double? score = Num(ai?["score"]) ?? g.Select(x => x.Score).FirstOrDefault(x => x != null); string? verdict = AiHold.Verdict(r);
-            items.Add((new JsonObject
+            var live = groups.Select(g => g.Key).ToHashSet(StringComparer.Ordinal);
+            lock (holdRows) foreach (var k in holdRows.Keys.Where(k => !live.Contains(k)).ToList()) holdRows.Remove(k);
+            var now = DateTimeOffset.UtcNow; var need = new List<string>(); var addedOf = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var g in groups)
             {
-                ["upload"] = g.Key, ["score"] = score == null ? null : Math.Round(score.Value, 3), ["verdict"] = verdict, ["verdictAt"] = Text(ai?["verdictAt"]), ["verdictBy"] = Text(ai?["verdictBy"]),
-                ["title"] = Text(yt?["title"]), ["channel"] = Text(yt?["channel"]), ["duration"] = r == null ? null : VideoJson.Duration(r), ["heldAt"] = g.Select(x => x.Added).Where(x => x.Length > 0).DefaultIfEmpty("").Min(),
-                ["held"] = new JsonArray(g.Select(x => (JsonNode?)JsonValue.Create(x.Where)).ToArray()), ["url"] = "https://www.youtube.com/watch?v=" + g.Key,
-            }, verdict != null, score ?? 2));
+                var added = g.Select(x => x.Added ?? "").DefaultIfEmpty("").Max(StringComparer.Ordinal)!; addedOf[g.Key] = added;
+                if (!holdRows.TryGetValue(g.Key, out var row) || (row.Title == null && now - row.ReadAt > HoldsRetryUntitled)) need.Add(g.Key);
+            }
+            long readMs = 0;
+            if (need.Count > 0)
+            {
+                var rsw = System.Diagnostics.Stopwatch.StartNew();
+                var read = await ReadHoldRowsAsync(need, ct);
+                foreach (var id in need) { var r = read.GetValueOrDefault(id) ?? new HoldRow { Id = id }; r.AddedSeen = addedOf[id]; r.ReadAt = now; lock (holdRows) holdRows[id] = r; }
+                readMs = rsw.ElapsedMilliseconds; holdsRowsRead += need.Count; holdsCachedAt = now;
+                if (holdsBuilds++ == 0) holdsBuiltMs = readMs;
+            }
+            var bsw = System.Diagnostics.Stopwatch.StartNew();
+            var items = new List<(JsonObject O, bool Judged, double Score)>();
+            foreach (var g in groups)
+            {
+                var r = holdRows[g.Key];
+                double? score = r.Score ?? g.Select(x => x.Score).FirstOrDefault(x => x != null);
+                items.Add((new JsonObject
+                {
+                    ["upload"] = g.Key, ["score"] = score == null ? null : Math.Round(score.Value, 3), ["verdict"] = r.Verdict, ["verdictAt"] = r.VerdictAt, ["verdictBy"] = r.VerdictBy,
+                    ["title"] = r.Title, ["channel"] = r.Channel, ["duration"] = r.Duration, ["heldAt"] = g.Select(x => x.Added).Where(x => !string.IsNullOrEmpty(x)).DefaultIfEmpty("").Min(),
+                    ["held"] = new JsonArray(g.Select(x => (JsonNode?)JsonValue.Create(x.Where)).ToArray()), ["url"] = "https://www.youtube.com/watch?v=" + g.Key,
+                }, r.Verdict != null, score ?? 2));
+            }
+            buildMs = bsw.ElapsedMilliseconds; bsw.Restart();
+            var sorted = new JsonArray(items.OrderBy(x => x.Judged).ThenBy(x => x.Score).Select(x => (JsonNode?)x.O).ToArray()); sortMs = bsw.ElapsedMilliseconds;
+            return new JsonObject
+            {
+                ["stages"] = new JsonObject { ["queuesMs"] = queuesMs, ["pollMs"] = pollMs, ["walkMs"] = walkMs, ["readMs"] = readMs, ["buildMs"] = buildMs, ["sortMs"] = sortMs },
+                ["count"] = items.Count, ["toReview"] = items.Count(x => !x.Judged), ["cachedAt"] = holdsCachedAt == default ? null : Protocol.Utc(holdsCachedAt), ["built"] = holdsBuiltMs, ["read"] = need.Count, ["readMs"] = readMs, ["totalMs"] = sw.ElapsedMilliseconds,
+                ["holds"] = sorted,
+            };
         }
-        return new JsonObject { ["count"] = items.Count, ["toReview"] = items.Count(x => !x.Judged), ["holds"] = new JsonArray(items.OrderBy(x => x.Judged).ThenBy(x => x.Score).Select(x => (JsonNode?)x.O).ToArray()) };
+        finally { holdsGate.Release(); }
     }
+
+    /// <summary>The list's fields of the named uploads. With a media table: queries of <see cref="HoldsChunk"/> ids ($filter on the row keys, $select of the list's fields only), <see cref="HoldsParallel"/> at a time, no blob read. Without: the records, as before.</summary>
+    async Task<Dictionary<string, HoldRow>> ReadHoldRowsAsync(List<string> ids, CancellationToken ct)
+    {
+        var res = new System.Collections.Concurrent.ConcurrentDictionary<string, HoldRow>(StringComparer.Ordinal);
+        if (MediaTables.ForRead(store) is { } table)
+        {
+            var chunks = ids.Chunk(HoldsChunk).ToList();
+            await Parallel.ForEachAsync(chunks, new ParallelOptions { MaxDegreeOfParallelism = HoldsParallel, CancellationToken = ct }, async (chunk, t) =>
+            {
+                var filter = $"PartitionKey eq '{MediaTables.Upload}' and (" + string.Join(" or ", chunk.Select(i => $"RowKey eq '{i.Replace("'", "''")}'")) + ")";
+                foreach (var row in await table.QueryAsync(filter, HoldSelect, t))
+                {
+                    var ai = row.Section(MediaRecords.Prop("ai")); var v = Text(ai?["verdict"]) ?? row.Str("aiVerdict");
+                    res[row.RowKey] = new HoldRow
+                    {
+                        Id = row.RowKey, Score = Num(ai?["score"]) ?? row.Num("aiScore"), Verdict = v is "real" or "ai" ? v : null, VerdictAt = Text(ai?["verdictAt"]) ?? row.Str("aiVerdictAt"), VerdictBy = Text(ai?["verdictBy"]) ?? row.Str("aiVerdictBy"),
+                        Title = row.Str("title"), Channel = row.Str("channel"), Duration = row.Num("durationSeconds") is > 0 and var d ? d : null,
+                    };
+                }
+            });
+            return new Dictionary<string, HoldRow>(res, StringComparer.Ordinal);
+        }
+        var docs = await VideoJson.ReadManyAsync(store, paths, ids, ct);
+        foreach (var id in ids)
+        {
+            var r = docs.GetValueOrDefault(id)?.Root; if (r == null) continue; var ai = r["ai"] as JsonObject; var yt = r["youtube"] as JsonObject; string? verdict = AiHold.Verdict(r);
+            res[id] = new HoldRow { Id = id, Score = Num(ai?["score"]), Verdict = verdict, VerdictAt = Text(ai?["verdictAt"]), VerdictBy = Text(ai?["verdictBy"]), Title = Text(yt?["title"]), Channel = Text(yt?["channel"]), Duration = VideoJson.Duration(r) };
+        }
+        return new Dictionary<string, HoldRow>(res, StringComparer.Ordinal);
+    }
+    /// <summary>What the list shows (the flat fields) and the ai section (small), nothing else: not the description, not the grouping, not the other sections. The score, the verdict and who gave it come from the section when it is there.</summary>
+    static readonly string[] HoldSelect = ["title", "channel", "durationSeconds", "aiScore", "aiVerdict", "aiVerdictAt", "aiVerdictBy", MediaRecords.Prop("ai")];
     static double? Num(JsonNode? n) => n is JsonValue v && v.TryGetValue<double>(out var d) ? d : null;
     static string? Text(JsonNode? n) => n is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
 
@@ -444,6 +523,9 @@ public sealed class LookServer(IStore store, Paths paths, Tools tools, HttpClien
         var who = "app" + (string.IsNullOrWhiteSpace(by) ? "" : ":" + new string(by.Trim().Where(c => char.IsLetterOrDigit(c) || c is '-' or '_' or '.').Take(40).ToArray()));
         var (proc, dl) = await QueuesAsync(ct);
         var r = await AiHold.SetVerdictAsync(proc, dl, store, paths, upload, verdict, string.IsNullOrWhiteSpace(reason) ? null : reason.Trim().Head(200), who, false, ct);
+        await holdsGate.WaitAsync(ct);
+        try { lock (holdRows) if (holdRows.TryGetValue(upload, out var row)) { row.Verdict = verdict; row.VerdictBy = who; row.VerdictAt = proc.NowUtc(); } }   // the list shows it at once, no rebuild
+        finally { holdsGate.Release(); }
         Log.Info($"serve: verdict {upload} {verdict} by {who}: released [{string.Join(", ", r.Released)}], held [{string.Join(", ", r.Held)}]{(r.Known ? "" : " (no video.json: nothing recorded)")}");
         return new JsonObject { ["upload"] = upload, ["verdict"] = verdict, ["recorded"] = r.Known, ["released"] = new JsonArray(r.Released.Select(x => (JsonNode?)JsonValue.Create(x)).ToArray()), ["held"] = new JsonArray(r.Held.Select(x => (JsonNode?)JsonValue.Create(x)).ToArray()) };
     }

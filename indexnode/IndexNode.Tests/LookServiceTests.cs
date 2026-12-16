@@ -219,4 +219,72 @@ public class LookServiceTests
         }
         finally { await app.StopAsync(); await app.DisposeAsync(); }
     }
+
+    // ---- 2026-12-16: the holds list is cached on the server (owner: "why does the review tab take so long to load?")
+
+    static async Task<(JobQueue Proc, JobQueue Dl)> Queues(FakeStore s)
+    {
+        var proc = new JobQueue(s, P, "t"); await proc.LoadAsync(default); var dl = new JobQueue(s, P.DownloadQueue, "t"); await dl.LoadAsync(default); return (proc, dl);
+    }
+    static QLine AddAt(string id, string stage, string at, double score = 0.7) => new() { T = "add", S = id, Stage = stage, Job = new JobDescriptor { Stage = stage, JobId = id, AddedAt = at }, At = at, Due = at, Hold = "ai", AiScore = score };
+
+    [Fact]
+    public async Task The_holds_list_is_read_once_then_only_the_new_holds_are_read_and_a_verdict_shows_at_once()
+    {
+        var s = new FakeStore(); var t = new FakeMediaTable(); MediaTables.Attach(s, t); MediaTables.SetReads(s, true);
+        var ids = Enumerable.Range(0, 95).Select(i => $"cache{i:D6}").ToList();
+        foreach (var id in ids) await Doc(s, id, 0.5 + ids.IndexOf(id) / 1000.0);
+        var (proc, dl) = await Queues(s);
+        await dl.AppendLinesAsync(ids.Select(id => AddAt(id, "download", "2026-12-16T08:00:00Z")).ToList(), default);
+        var look = new LookServer(s, P, new Tools(new HttpClient(), new NodeConfig()), new HttpClient(), new SearchIndexCache(Path.Combine(Path.GetTempPath(), "look-" + Guid.NewGuid().ToString("N")[..8], "cache"), TimeSpan.FromMinutes(5)), 2) { Queues = _ => Task.FromResult((proc, dl)) };
+        VideoJson.ClearCache(s); int q0 = t.Queries, g0 = t.Gets;
+        var first = await look.HoldsAsync(default);
+        Assert.Equal(95, (int)first["count"]!); Assert.Equal(95, (int)first["read"]!); Assert.Equal(3, t.Queries - q0);   // 95 ids = queries of 40, 40, 15; no point reads, no blob reads
+        Assert.Equal(g0, t.Gets); Assert.NotNull(first["cachedAt"]); Assert.True((long)first["built"]! >= 0);
+        var h0 = (JsonObject)((JsonArray)first["holds"]!)[0]!; Assert.Equal(ids[0], (string)h0["upload"]!); Assert.Equal("Title of " + ids[0], (string)h0["title"]!); Assert.Equal("Chan", (string)h0["channel"]!);
+        Assert.Equal(0.5, (double)h0["score"]!); Assert.Equal("https://www.youtube.com/watch?v=" + ids[0], (string)h0["url"]!); Assert.Equal("download/download", (string)((JsonArray)h0["held"]!)[0]!);
+        // again: nothing is read
+        int q1 = t.Queries; var second = await look.HoldsAsync(default);
+        Assert.Equal(0, (int)second["read"]!); Assert.Equal(q1, t.Queries); Assert.Equal(95, (int)second["count"]!); Assert.Equal(first["cachedAt"]!.ToString(), second["cachedAt"]!.ToString());
+        // a new hold: only it is read
+        await Doc(s, "cachenew001", 0.1); await proc.AppendLinesAsync([AddAt("cachenew001", "actors", "2026-12-16T09:00:00Z", 0.1)], default);
+        var third = await look.HoldsAsync(default);
+        Assert.Equal(1, (int)third["read"]!); Assert.Equal(q1 + 1, t.Queries); Assert.Equal(96, (int)third["count"]!); Assert.Equal("cachenew001", (string)((JsonArray)third["holds"]!)[0]!["upload"]!);
+        // a verdict shows at once, with no read; a hold released (the queue's own change) drops out
+        await look.VerdictAsync(ids[1], "ai", null, "t", default);
+        var fourth = await look.HoldsAsync(default);
+        Assert.Equal(0, (int)fourth["read"]!); Assert.Equal(1, (int)fourth["toReview"]! == 95 ? 1 : 0);
+        var judged = ((JsonArray)fourth["holds"]!).Single(x => (string?)x!["verdict"] == "ai"); Assert.Equal(ids[1], (string)judged!["upload"]!); Assert.Equal("app:t", (string)judged["verdictBy"]!); Assert.NotNull(judged["verdictAt"]);
+        await look.VerdictAsync(ids[2], "real", null, "t", default);
+        var fifth = await look.HoldsAsync(default);
+        Assert.Equal(95, (int)fifth["count"]!); Assert.DoesNotContain(ids[2], ((JsonArray)fifth["holds"]!).Select(x => (string)x!["upload"]!));
+        // the health memory block names it
+        Assert.Contains(look.MemoryHolders(), h => h.Name == "ai-holds.cache" && h.Items == 95 && h.Bytes > 0);
+    }
+
+    [Fact]
+    public async Task A_new_hold_with_the_same_added_time_as_a_cached_one_is_still_read()
+    {
+        var s = new FakeStore(); var t = new FakeMediaTable(); MediaTables.Attach(s, t); MediaTables.SetReads(s, true);
+        await Doc(s, "same000001", 0.5); await Doc(s, "same000002", 0.6);
+        var (proc, dl) = await Queues(s);
+        await dl.AppendLinesAsync([AddAt("same000001", "download", "2026-12-16T08:00:00Z")], default);
+        var look = new LookServer(s, P, new Tools(new HttpClient(), new NodeConfig()), new HttpClient(), new SearchIndexCache(Path.Combine(Path.GetTempPath(), "look-" + Guid.NewGuid().ToString("N")[..8], "cache"), TimeSpan.FromMinutes(5)), 2) { Queues = _ => Task.FromResult((proc, dl)) };
+        VideoJson.ClearCache(s);
+        Assert.Equal(1, (int)(await look.HoldsAsync(default))["count"]!);
+        await dl.AppendLinesAsync([AddAt("same000002", "download", "2026-12-16T08:00:00Z")], default);
+        var second = await look.HoldsAsync(default);
+        Assert.Equal(2, (int)second["count"]!); Assert.Equal(1, (int)second["read"]!);
+    }
+
+    [Fact]
+    public async Task The_holds_list_without_a_table_reads_each_upload_once()
+    {
+        var s = new FakeStore(); await Doc(s, "plain000001", 0.4); await Doc(s, "plain000002", 0.6);
+        var (proc, dl) = await Queues(s); await dl.AppendLinesAsync([AddAt("plain000001", "download", "2026-12-16T08:00:00Z", 0.4), AddAt("plain000002", "download", "2026-12-16T08:00:00Z", 0.6)], default);
+        var look = new LookServer(s, P, new Tools(new HttpClient(), new NodeConfig()), new HttpClient(), new SearchIndexCache(Path.Combine(Path.GetTempPath(), "look-" + Guid.NewGuid().ToString("N")[..8], "cache"), TimeSpan.FromMinutes(5)), 2) { Queues = _ => Task.FromResult((proc, dl)) };
+        var a = await look.HoldsAsync(default); Assert.Equal(2, (int)a["read"]!); Assert.Equal("Title of plain000001", (string)((JsonArray)a["holds"]!)[0]!["title"]!);
+        VideoJson.ClearCache(s); s.Gets.Clear();
+        var b = await look.HoldsAsync(default); Assert.Equal(0, (int)b["read"]!); Assert.DoesNotContain(s.Gets, g => g.Contains("video.json"));
+    }
 }

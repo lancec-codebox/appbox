@@ -2,7 +2,7 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <!-- The page has its own version: CI publishes it on the rolling release when this number is new, and the app loads the newest page that is newer than the one inside it.
      Raise ui-version with every change to this file; ui-min-host is the oldest app whose bridge this page needs. -->
-<meta name="ui-version" content="0.1.17"><meta name="ui-min-host" content="0.1.8">
+<meta name="ui-version" content="0.1.18"><meta name="ui-min-host" content="0.1.8">
 <title>IndexNode</title>
 <style>
  :root{--bg:#f4f5f7;--card:#fff;--ink:#16181d;--mute:#5d6470;--line:#dfe2e8;--accent:#1f5fbf;--accent-ink:#fff;--ok:#1a7f43;--bad:#b3261e;--warn:#9a5b00;--chip:#e7eaf0;--log-bg:#11141a;--log-ink:#d5d9e0}
@@ -108,12 +108,7 @@
   <div id="plpoint" style="color:var(--mute);font-size:12px;min-height:16px"></div>
   <div class="msg" id="plmsg"></div></div>
   <div id="pltable"></div></div>
- <div class="card" id="rccard"><h2>Recent: entering the index</h2><div class="pad">
-    <div id="rcsum" style="color:var(--mute)">Open this tab to load the newest uploads that entered the search index.</div>
-    <div class="seg" style="margin-top:8px"><button class="b on" id="rcnew">Newest</button><button class="b" id="rcby">By source</button><button class="b" id="rc1d">24 h</button><button class="b" id="rcload">Refresh</button></div>
-    <div class="msg" id="rcmsg"></div></div>
-    <div id="rclist" class="rc"></div>
-    <div class="pad"><button class="b" id="rcmore" style="display:none;width:100%">Show more</button></div></div>
+<div class="card" id="rcline"><div class="pad"><a href="#review" id="rcopen" style="color:var(--accent);font-weight:600;text-decoration:none"><span id="rcsum">Recent: …</span> · open</a></div></div>
    <div class="card"><h2>Ready to run</h2><div id="checks"></div></div>
  <div class="card"><h2>Last run</h2><div id="last"></div></div>
  <div class="card"><h2>This phone</h2><div id="phone"></div></div>
@@ -140,12 +135,19 @@
 <div class="tab" id="t-review">
  <div class="card"><h2>Held as AI</h2><div class="pad">
   <div id="rvsum" style="color:var(--mute)">Open this tab to load the list.</div>
-  <div class="seg" style="margin-top:8px"><button class="b on" id="rvtodo">To review</button><button class="b" id="rvai">Marked AI</button><button class="b" id="rvsort">Lowest score first</button><button class="b" id="rvload">Refresh</button></div>
+  <div class="seg" style="margin-top:8px"><button class="b on" id="rvtodo">To review</button><button class="b" id="rvai">Marked AI</button><button class="b" id="rvlatest">Latest indexed</button></div>
+  <div class="seg" style="margin-top:6px"><button class="b" id="rvsort">Lowest score first</button><button class="b" id="rvload">Refresh</button></div>
   <input type="search" id="rvq" placeholder="Filter by title or channel" style="margin-top:8px">
   <div class="msg" id="rvmsg"></div></div></div>
+  <div class="card" id="rccard" style="display:none"><div class="pad">
+    <div id="rcinfo" style="color:var(--mute)">Loading the newest uploads that entered the search index…</div>
+    <div class="seg" style="margin-top:8px"><button class="b on" id="rcnew">Newest</button><button class="b" id="rcby">By source</button><button class="b" id="rc1d">24 h</button></div>
+    <div class="msg" id="rcmsg"></div></div>
+    <div id="rclist" class="rc"></div>
+    <div class="pad"><button class="b" id="rcmore" style="display:none;width:100%">Show more</button></div></div>
  <div id="rvlist"></div>
  <button class="b" id="rvmore" style="display:none;width:100%;margin-bottom:10px">Show more</button>
- <div class="card"><div class="pad" style="color:var(--mute)">Real: the hold is released and the verdict is written to the upload's record; a held download is fetched the next time downloads are on. AI: it stays held. Either can be changed later.</div></div>
+ <div class="card" id="rvhelp"><div class="pad" style="color:var(--mute)">Real: the hold is released and the verdict is written to the upload's record; a held download is fetched the next time downloads are on. AI: it stays held. Either can be changed later.</div></div>
 </div>
 <!-- ============ Activity ============ -->
 <div class="tab" id="t-sources">
@@ -243,7 +245,7 @@ const mb=b=>b>0?(b/1048576).toFixed(0)+' MB':'';
 
 // ---- tabs ----
 let tab='status';
-function show(t){tab=t;for(const b of document.querySelectorAll('nav button'))b.classList.toggle('on',b.dataset.t===t);for(const d of document.querySelectorAll('.tab'))d.classList.toggle('on',d.id==='t-'+t);if(location.hash!=='#'+t)location.hash=t;if(t==='status'){log();plOpen();rcOpen();}if(t==='settings')diag();if(t==='review')rvOpen();if(t==='sources')srOpen();if(t==='nodes')ndLoad();}
+function show(t){tab=t;for(const b of document.querySelectorAll('nav button'))b.classList.toggle('on',b.dataset.t===t);for(const d of document.querySelectorAll('.tab'))d.classList.toggle('on',d.id==='t-'+t);if(location.hash!=='#'+t)location.hash=t;if(t==='status'){log();plOpen();rcLine();}if(t==='settings')diag();if(t==='review')rvOpen();if(t==='sources')srOpen();if(t==='nodes')ndLoad();}
 for(const b of document.querySelectorAll('nav button'))b.onclick=()=>show(b.dataset.t);
 window.onhashchange=()=>{let t=location.hash.slice(1);if(t==='activity')t='status';if(['status','search','review','sources','nodes','setup','settings'].includes(t)&&t!==tab)show(t);};
 
@@ -431,7 +433,7 @@ $('pltable').onclick=e=>{const r=e.target.closest('.plrow');if(!r)return;plKey=r
   const rcMin=s=>s==null?'?':Math.round(s/60)+'m';
   const rcReal=id=>id&&!String(id).startsWith('channel:')?id:null;
   const rcHalt=(id,halted,name)=>rcReal(id)?(halted?'<span class="k ho">halted</span>':'<button data-a="rchalt" data-id="'+esc(id)+'" data-name="'+esc(name||id)+'">Halt</button>'):'';
-  const rcRow=r=>'<div class="l"><span class="w">'+esc(rcAt(r.enteredAt))+'</span><span class="k'+(r.newDrama?'':' cp')+'">'+(r.newDrama?'new':'copy')+'</span>'
+  const rcRow=r=>'<div class="l" data-id="'+esc(r.id)+'"><span class="w">'+esc(rcAt(r.enteredAt))+'</span><span class="k'+(r.newDrama?'':' cp')+'">'+(r.newDrama?'new':'copy')+'</span>'
    +'<span class="m"><b>'+esc(r.title||r.id)+'</b> <small>'+esc([r.sourceName||r.channel||'?',r.sourcePriority==null?'':'p'+r.sourcePriority,r.sourceKind==='playlist'&&r.channel?'ch '+r.channel:'',rcMin(r.durationSeconds),r.published?String(r.published).slice(0,10):'',r.aiScore==null?'':'ai '+r.aiScore.toFixed(2),'v'+(r.versionExact?'':'\u2264')+r.indexVersion,r.id].filter(Boolean).join(' \u00b7 '))+'</small></span>'
    +(r.aiHeld?'<span class="k ho">AI</span>':'')+'<span class="o" data-orientation="'+esc(r.orientation||'')+'"></span>'+rcHalt(r.sourceId,RCHALT[r.sourceId],r.sourceName)+'</div>';
   const rcSrc=s=>'<div class="l"><span class="n">'+s.count+'</span><span class="m"><b>'+esc(s.name||s.sourceId||'(no source)')+'</b> <small>'+esc([s.kind||'',s.priority==null?'':'p'+s.priority,s.newDramas+' new',s.copies+' copies','newest '+rcAt(s.newestAt)].filter(Boolean).join(' \u00b7 '))+'<br>'+esc(s.sampleTitle||'')+'</small></span>'+rcHalt(s.sourceId,RCHALT[s.sourceId]||s.halted,s.name)+'</div>';
@@ -439,22 +441,29 @@ $('pltable').onclick=e=>{const r=e.target.closest('.plrow');if(!r)return;plKey=r
    const next=l.slice(rcShown,rcShown+RCPAGE);rcShown+=next.length;$('rclist').insertAdjacentHTML('beforeend',next.map(rcMode==='by'?rcSrc:rcRow).join(''));
    if(!l.length)$('rclist').innerHTML='<div class="empty">'+(RC?'Nothing entered in this span.':'')+'</div>';
    $('rcmore').style.display=l.length>rcShown?'':'none';$('rcmore').textContent='Show more ('+(l.length-rcShown)+' left)';
-   if(RC)$('rcsum').textContent='Index v'+RC.version+' \u00b7 '+RC.indexed+' uploads \u00b7 '+(rcMode==='by'?(RC.sources||[]).length+' sources feeding the newest '+RC.count:'the newest '+RC.count+(RC.rows?' \u00b7 '+RC.rows.filter(r=>r.newDrama).length+' new dramas, '+RC.rows.filter(r=>!r.newDrama).length+' copies':''))+(rcDay?' in the last 24 h':'')+' \u00b7 time = when it was processed';}
+   if(RC)$('rcinfo').textContent='Index v'+RC.version+' \u00b7 '+RC.indexed+' uploads \u00b7 '+(rcMode==='by'?(RC.sources||[]).length+' sources feeding the newest '+RC.count:'the newest '+RC.count+(RC.rows?' \u00b7 '+RC.rows.filter(r=>r.newDrama).length+' new dramas, '+RC.rows.filter(r=>!r.newDrama).length+' copies':''))+(rcDay?' in the last 24 h':'')+' \u00b7 time = when it was processed';}
   async function rcLoad(){if(rcLoading)return;rcLoading=true;$('rcmsg').className='msg';$('rcmsg').textContent='Loading\u2026';
    try{const q='?top='+(rcDay?1000:100)+(rcMode==='by'?'&by=source':'')+(rcDay?'&since='+encodeURIComponent(new Date(Date.now()-864e5).toISOString()):'');RC=await api('GET','/v1/index/recent'+q);
     if(RC.sources)for(const s of RC.sources)if(s.sourceId&&s.halted)RCHALT[s.sourceId]=true;
     $('rcmsg').textContent='';rcDraw();}
    catch(e){$('rcmsg').className='msg bad';$('rcmsg').textContent=e.message.replace(/^[A-Za-z]+Exception: /,'');}rcLoading=false;}
   function rcOpen(){if(!RC)rcLoad();}
+  // Status keeps one line (the entries of the last 24 h; the by-source answer is the short one); it opens Review, Latest indexed
+  async function rcLine(){try{const r=await api('GET','/v1/index/recent?top=1000&by=source&since='+encodeURIComponent(new Date(Date.now()-864e5).toISOString()));$('rcsum').textContent='Recent: '+r.count+(r.count>=1000?'+':'')+' entered in 24 h';}catch(e){$('rcsum').textContent='Recent: indexed uploads';}}
+  $('rcopen').onclick=e=>{e.preventDefault();rvSetMode('latest');show('review');};
   for(const [id,mode] of [['rcnew','new'],['rcby','by']])$(id).onclick=()=>{rcMode=mode;RC=null;$('rcnew').classList.toggle('on',mode==='new');$('rcby').classList.toggle('on',mode==='by');rcLoad();};
   $('rc1d').onclick=()=>{rcDay=!rcDay;$('rc1d').classList.toggle('on',rcDay);RC=null;rcLoad();};
-  $('rcload').onclick=()=>{RC=null;rcLoad();}; $('rcmore').onclick=()=>rcDraw(true);
-  $('rclist').onclick=async e=>{const b=e.target.closest('button[data-a="rchalt"]');if(!b)return;const id=b.dataset.id;
+  $('rcmore').onclick=()=>rcDraw(true);
+  $('rclist').onclick=async e=>{const b=e.target.closest('button[data-a="rchalt"]');if(!b){const l=e.target.closest('.l[data-id]');if(l&&!e.target.closest('a'))rcPics(l);return;}const id=b.dataset.id;
    if(b.dataset.sure!=='1'){b.dataset.sure='1';b.textContent='Halt '+b.dataset.name.slice(0,18)+'?';setTimeout(()=>{if(b.isConnected&&b.dataset.sure==='1'){b.dataset.sure='';b.textContent='Halt';}},4000);return;}
    b.disabled=true;$('rcmsg').className='msg';$('rcmsg').textContent='Halting\u2026';
    try{const r=await api('POST','/v1/sources/'+encodeURIComponent(id),{json:{halted:true,reason:'halted from Recent: not the content we want',by:(S&&S.nodeName)||''}});RCHALT[id]=true;
     $('rcmsg').textContent=((r.changes||[]).join('. ')||'Halted')+'.';if(SR){const x=SR.find(y=>y.id===id);if(x)x.halted=true;}rcDraw();}
    catch(err){b.disabled=false;$('rcmsg').className='msg bad';$('rcmsg').textContent=err.message.replace(/^[A-Za-z]+Exception: /,'');}};
+
+  // tap a row: the same six frames the holds cards show (/v1/ai/frames: the sample, or the stored frames of an indexed upload); tap again to close
+  async function rcPics(l){const n=l.nextElementSibling;if(n&&n.classList.contains('rcp')){n.remove();return;}const id=l.dataset.id,d=document.createElement('div');d.className='rcp strip';d.style.padding='4px 12px';d.textContent='Loading pictures\u2026';l.after(d);
+   try{const f=await svc({op:'holdframes',upload:id,count:6,width:240});d.innerHTML=(f.frames||[]).map(x=>fig(x,id)).join('')||'<span class="empty" style="padding:0">No pictures stored.</span>';}catch(e){d.innerHTML='<span class="empty bad" style="padding:0">Pictures: '+esc(e.message)+'</span>';}}
 
   // ---- sources (page 0.1.9; needs IndexNode 0.13.124 on the service): priority, trusted, halt ----
 // The list and every change go through the service (GET /v1/sources, POST /v1/sources/<id>); nothing is decided on the phone.
@@ -574,29 +583,33 @@ $('srlist').onclick=async e=>{const b=e.target.closest('button[data-a]');if(!b||
 
 // ---- review (0.1.7): the uploads held as AI ----
 // The list comes from the service (the queues as they are now); a verdict goes back through it and is written to the store there, as `indexnode ai set` does.
-let RV=null, rvMode='todo', rvSort='score', rvShown=0, rvLoading=false, rvPump=false; const RVPAGE=20, rvPics={}, rvWant=[];
+let RV=null, RVINFO='', rvMode='todo', rvSort='score', rvShown=0, rvLoading=false, rvPump=false; const RVPAGE=20, rvPics={}, rvWant=[];
 const rvList=()=>{const q=$('rvq').value.trim().toLowerCase();let l=(RV||[]).filter(h=>rvMode==='ai'?h.verdict==='ai':(!h.verdict||h.now));
  if(q)l=l.filter(h=>((h.title||'')+' '+(h.channel||'')+' '+h.upload).toLowerCase().includes(q));if(rvSort==='new')l=l.slice().sort((a,b)=>(b.heldAt||'').localeCompare(a.heldAt||''));return l;};
 const rvButtons=h=>h.verdict?'<span class="chip '+(h.verdict==='real'?'ok':'bad')+'">Marked '+(h.verdict==='real'?'real':'AI')+'</span><button class="b" data-v="'+(h.verdict==='real'?'ai':'real')+'">Change to '+(h.verdict==='real'?'AI':'real')+'</button>':'<button class="b real" data-v="real">Real</button><button class="b ai" data-v="ai">AI</button>';
 const rvCard=h=>'<div class="card res rvc" id="rv_'+h.upload+'" data-id="'+h.upload+'"><div class="head"><span class="chip '+(h.score>=0.8?'bad':'warn')+'">AI '+(h.score==null?'?':h.score.toFixed(2))+'</span><span class="t">'+esc(h.title||h.upload)+'</span></div><div class="sub">'+esc([h.channel,h.duration?clock(h.duration):'',h.heldAt?'held '+h.heldAt.slice(5,10):'',(h.held||[]).map(x=>x.split('/')[1]).join(', ')].filter(Boolean).join(' · '))+'</div><div class="strip">'+(rvPics[h.upload]||'')+'</div><div class="links"><a href="'+yt(h.upload,0)+'">Open on YouTube</a>'+cpy(yt(h.upload,0))+'</div><div class="rvb">'+rvButtons(h)+'</div><div class="msg"></div></div>';
-function rvSum(){if(!RV)return;$('rvsum').textContent=RV.length+' held as AI · '+RV.filter(h=>!h.verdict).length+' to review · '+RV.filter(h=>h.verdict==='ai').length+' marked AI'+(RV.some(h=>h.now&&h.verdict==='real')?' · '+RV.filter(h=>h.now&&h.verdict==='real').length+' marked real just now':'');}
+function rvSum(){if(!RV||rvMode==='latest')return;$('rvsum').textContent=RV.length+' held as AI · '+RV.filter(h=>!h.verdict).length+' to review · '+RV.filter(h=>h.verdict==='ai').length+' marked AI'+(RV.some(h=>h.now&&h.verdict==='real')?' · '+RV.filter(h=>h.now&&h.verdict==='real').length+' marked real just now':'')+(RVINFO?' · '+RVINFO:'');}
 // pictures: only for the cards that come into view, one upload at a time (each is a few seconds: the service cuts them from the sample)
 const rvSee=new IntersectionObserver(es=>{for(const e of es)if(e.isIntersecting){const id=e.target.dataset.id;if(!rvPics[id]&&!rvWant.includes(id)){rvWant.push(id);rvPull();}}},{root:document.querySelector('main'),rootMargin:'250px'});
 async function rvPull(){if(rvPump)return;rvPump=true;while(rvWant.length){const id=rvWant.pop();if(tab!=='review'||!$('rv_'+id))continue;
  try{const f=await svc({op:'holdframes',upload:id,count:6,width:240});rvPics[id]=(f.frames||[]).map(x=>fig(x,id)).join('')||'<span class="empty" style="padding:0">No pictures stored.</span>';}catch(e){rvPics[id]='<span class="empty bad" style="padding:0">Pictures: '+esc(e.message)+'</span>';}
  const c=$('rv_'+id);if(c)c.querySelector('.strip').innerHTML=rvPics[id];}rvPump=false;}
-function rvDraw(more){const l=rvList();if(!more){rvShown=0;$('rvlist').innerHTML='';rvSee.disconnect();}
+function rvDraw(more){if(rvMode==='latest')return;const l=rvList();if(!more){rvShown=0;$('rvlist').innerHTML='';rvSee.disconnect();}
  const next=l.slice(rvShown,rvShown+RVPAGE);rvShown+=next.length;$('rvlist').insertAdjacentHTML('beforeend',next.map(rvCard).join(''));
  if(!l.length)$('rvlist').innerHTML='<div class="card"><div class="empty">'+(RV&&RV.length?'Nothing matches.':'Nothing is held as AI.')+'</div></div>';
  for(const id of next.map(h=>h.upload))rvSee.observe($('rv_'+id));
  // the first three of a fresh list are fetched at once (not left to the observer), the first card first
  if(!more){for(const h of next.slice(0,3).reverse())if(!rvPics[h.upload]&&!rvWant.includes(h.upload))rvWant.push(h.upload);rvPull();}
  $('rvmore').style.display=l.length>rvShown?'':'none';$('rvmore').textContent='Show more ('+(l.length-rvShown)+' left)';rvSum();}
-async function rvLoad(){if(rvLoading)return;rvLoading=true;$('rvmsg').className='msg';$('rvmsg').textContent='Loading the list…';
- try{const r=await svc({op:'holds'});RV=r.holds||[];$('rvmsg').textContent='';rvDraw();}catch(e){$('rvmsg').className='msg bad';$('rvmsg').textContent=e.message.replace(/^[A-Za-z]+Exception: /,'');}rvLoading=false;}
-function rvOpen(){if(!RV)rvLoad();else rvDraw();}
-$('rvload').onclick=rvLoad; $('rvmore').onclick=()=>rvDraw(true); $('rvq').oninput=()=>rvDraw();
-$('rvtodo').onclick=()=>{rvMode='todo';$('rvtodo').classList.add('on');$('rvai').classList.remove('on');rvDraw();}; $('rvai').onclick=()=>{rvMode='ai';$('rvai').classList.add('on');$('rvtodo').classList.remove('on');rvDraw();};
+async function rvLoad(){if(rvLoading)return;rvLoading=true;$('rvmsg').className='msg';const t0=Date.now(),tm=setInterval(()=>$('rvmsg').textContent='Loading the list… '+Math.round((Date.now()-t0)/1000)+' s',500);$('rvmsg').textContent='Loading the list… 0 s';
+ try{const r=await svc({op:'holds'});RV=r.holds||[];RVINFO=(r.totalMs!=null?'ask '+(r.totalMs/1000).toFixed(1)+' s':'')+(r.read?' ('+r.read+' read)':'')+(r.built!=null?', first build '+(r.built/1000).toFixed(1)+' s':'')+(r.cachedAt?', cached '+r.cachedAt.slice(5,16).replace('T',' ')+'Z':'')+', page '+((Date.now()-t0)/1000).toFixed(1)+' s';$('rvmsg').textContent='';rvDraw();}catch(e){$('rvmsg').className='msg bad';$('rvmsg').textContent=e.message.replace(/^[A-Za-z]+Exception: /,'');}clearInterval(tm);rvLoading=false;}
+// Latest indexed: the Recent list (GET /v1/index/recent) in this tab; the two holds modes keep the cards
+function rvSetMode(m){rvMode=m;for(const [id,k] of [['rvtodo','todo'],['rvai','ai'],['rvlatest','latest']])$(id).classList.toggle('on',m===k);const lt=m==='latest';
+ $('rccard').style.display=lt?'':'none';for(const id of ['rvlist','rvq','rvsort','rvhelp'])$(id).style.display=lt?'none':'';$('rvmore').style.display='none';
+ if(lt){$('rvsum').textContent='Latest indexed: what entered the search index';if(!RC)rcLoad();else rcDraw();}else if(RV)rvDraw();else rvLoad();}
+function rvOpen(){if(rvMode==='latest'){if(!RC)rcLoad();else rcDraw();}else if(!RV)rvLoad();else rvDraw();}
+$('rvload').onclick=()=>{if(rvMode==='latest'){RC=null;rcLoad();}else rvLoad();}; $('rvmore').onclick=()=>rvDraw(true); $('rvq').oninput=()=>rvDraw();
+$('rvtodo').onclick=()=>rvSetMode('todo'); $('rvai').onclick=()=>rvSetMode('ai'); $('rvlatest').onclick=()=>rvSetMode('latest');
 $('rvsort').onclick=()=>{rvSort=rvSort==='score'?'new':'score';$('rvsort').textContent=rvSort==='score'?'Lowest score first':'Newest first';rvDraw();};
 $('rvlist').onclick=async e=>{const b=e.target.closest('button[data-v]');if(!b)return;const c=b.closest('.rvc'),id=c.dataset.id,h=RV.find(x=>x.upload===id),m=c.querySelector('.msg');
  for(const x of c.querySelectorAll('button[data-v]'))x.disabled=true;m.className='msg';m.textContent='Saving…';
@@ -665,7 +678,7 @@ $('fleetlog').addEventListener('toggle',async()=>{if(!$('fleetlog').open)return;
  catch(e){$('flog').textContent='Unavailable: '+ndErr(e);}});
 
 async function diag(){try{const d=await call('getDiagnostics');lastReport=d.report||'';
- $('diagrows').innerHTML=check(!d.lastCrash,'Last crash',d.lastCrash?'Recorded (below)':'None recorded');
+ $('diagrows').innerHTML=check(!d.lastCrash,'Last crash',d.lastCrash?'Recorded (below)':'None recorded')+(RVINFO?row('Review list',RVINFO):'');
  $('crash').style.display=d.lastCrash?'':'none';$('crash').textContent=d.lastCrash||'';$('dlog').textContent=(d.log||[]).join('\n');}catch(e){$('diagrows').innerHTML=row('Diagnostics','Unavailable: '+e.message);}}
 async function copyText(t){try{await navigator.clipboard.writeText(t);return true;}catch(e){const a=document.createElement('textarea');a.value=t;document.body.appendChild(a);a.select();let ok=false;try{ok=document.execCommand('copy');}catch(_){}a.remove();return ok;}}
 act('copyd',async()=>{await diag();return (await copyText(lastReport))?'Copied ('+lastReport.length+' characters; no storage key or token in it)':'Copy failed: use Share on the Activity tab';},'diagmsg');

@@ -50,7 +50,10 @@ public sealed class ShadowMediaTable(IMediaTable real, string dir) : IMediaTable
 
     public async Task<List<TableRow>> QueryAsync(string? filter, IReadOnlyCollection<string>? select, CancellationToken ct)
     {
-        var rows = await real.QueryAsync(filter, null, ct);
+        // 2026-12-16: with nothing written locally there is nothing to merge: the real query answers with the caller's $select (so a list read through a shadow serve costs what the real one does)
+        bool noOverlay = !Directory.Exists(root) || !Directory.EnumerateFiles(root, "*.json", SearchOption.AllDirectories).Any();
+        var rows = await real.QueryAsync(filter, noOverlay ? select : null, ct);
+        if (noOverlay) return rows;
         var res = new List<TableRow>(); var seen = new HashSet<(string, string)>();
         foreach (var row in rows) { seen.Add((row.PartitionKey, row.RowKey)); res.Add(Overlay(row, row.PartitionKey, row.RowKey, Local(row.PartitionKey, row.RowKey), select)); }
         if (Directory.Exists(root))
