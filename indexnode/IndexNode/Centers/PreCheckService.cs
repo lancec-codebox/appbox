@@ -273,6 +273,8 @@ public sealed class PreCheckServer(PreCheckAnalyzer analyzer, SearchIndexCache i
         if (ClipText != null) Add(() => [ClipText.Index.MemoryHolder()]);
         if (ClipFrameReader != null) Add(() => [ClipFrameReader.MemoryHolder()]);
         if (Downloads != null) Add(() => { var m = Downloads.MemberCacheSize(); return [new MemoryHolder("download-service.member-cache", m.Bytes, m.Items, false)]; });
+        if (Downloads != null) Add(() => [Downloads.FullQueue.MemoryHolder("job-queue.full"), Downloads.WorkQueue.MemoryHolder("job-queue.work"), Downloads.ProcessingQueue.MemoryHolder("job-queue.processing")]);
+        Add(() => VideoJson.MemoryHolders());
         return all;
     }
     JsonObject MemoryBlock() => MemoryReport.Build(MemoryHolders());

@@ -98,24 +98,37 @@ public sealed class SearchExport(Func<CancellationToken, Task<SearchData?>> load
 
     // ---- codes
     public sealed record CodesSlice(byte[] Data, long LogLength, long Next);
+    public sealed record CodesPlan(string Path, long From, long End, long LogLength);
     public async Task<CodesSlice> CodesAsync(int seg, long from, int max, CancellationToken ct)
+    {
+        var p = await CodesPlanAsync(seg, from, max, ct);
+        if (p.End == p.From) return new CodesSlice([], p.LogLength, p.LogLength);
+        var data = new byte[p.End - p.From]; ReadLocal(p, 0, data); return new CodesSlice(data, p.LogLength, p.End);
+    }
+    static void ReadLocal(CodesPlan p, long done, Span<byte> dest)
+    {
+        using var fh = File.OpenHandle(p.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        int got = 0; while (got < dest.Length) { int n = RandomAccess.Read(fh, dest[got..], p.From + done + got); if (n <= 0) break; got += n; }
+        if (got != dest.Length) throw new InvalidDataException($"frame codes log: the local copy is shorter than {p.End}");
+    }
+    /// <summary>2026-12-16: the step as a streamed body (1 MiB pieces off the local copy); same checks as <see cref="CodesAsync"/>.</summary>
+    public async Task<(CodesPlan Plan, StreamedBody Body)> StreamedCodesAsync(int seg, long from, int max, CancellationToken ct)
+    {
+        var p = await CodesPlanAsync(seg, from, max, ct);
+        return (p, new StreamedBody(p.End - p.From, (done, dest, t) => { ReadLocal(p, done, dest.Span); return Task.FromResult(dest.Length); }));
+    }
+    async Task<CodesPlan> CodesPlanAsync(int seg, long from, int max, CancellationToken ct)
     {
         if (max <= 0) max = DefaultMax; max = Math.Min(max, CapMax);
         var idx = await IndexAsync(ct); var sg = await SegmentsAsync(idx, ct);
         if (!sg.TryGetValue(seg, out var s)) throw new FileNotFoundException($"segment {seg} is not in search index version {idx.Version}");
-        if (from == s.Length) return new CodesSlice([], s.Length, s.Length);
+        if (from == s.Length) return new CodesPlan(s.Path, from, from, s.Length);
         int i = Array.BinarySearch(s.Starts, from);
         if (from < 0 || from > s.Length || i < 0) throw new ArgumentException($"{from} is not the start of a part of segment {seg}");
         long end = from; int j = i;
         while (j < s.Starts.Length) { long next = j + 1 < s.Starts.Length ? s.Starts[j + 1] : s.Length; if (next - from > max) break; end = next; j++; }
         if (end == from) throw new ArgumentException($"max {max} is smaller than the part at {from} ({(i + 1 < s.Starts.Length ? s.Starts[i + 1] : s.Length) - from} bytes)");
-        var data = new byte[end - from];
-        using (var fh = File.OpenHandle(s.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-        {
-            int got = 0; while (got < data.Length) { int n = RandomAccess.Read(fh, data.AsSpan(got), from + got); if (n <= 0) break; got += n; }
-            if (got != data.Length) throw new InvalidDataException($"frame codes log {seg}: the local copy is shorter than {end}");
-        }
-        return new CodesSlice(data, s.Length, end);
+        return new CodesPlan(s.Path, from, end, s.Length);
     }
 
     // ---- vectors

@@ -34,7 +34,29 @@ public sealed class ActorExport(IStore store, Paths paths)
     };
 
     public sealed record Slice(byte[] Data, string ETag, long Length, long Next);
+    /// <summary>What a step covers: the blob, [From, From+Count), its ETag and the file's size.</summary>
+    public sealed record Plan(string Blob, long From, int Count, string ETag, long Length);
     public async Task<Slice> FileAsync(string set, int v, string name, long from, int max, string? etag, CancellationToken ct)
+    {
+        var p = await PlanAsync(set, v, name, from, max, etag, ct);
+        if (p.Count == 0) return new Slice([], p.ETag, p.Length, from);
+        var r = await store.GetRangeAsync(p.Blob, p.From, p.Count, p.ETag.Length == 0 ? null : p.ETag, ct);
+        if (r.Mismatch) throw new ClipExport.Moved($"{p.Blob} changed while it was read");
+        if (r.Data == null || r.Data.Length != p.Count) throw new InvalidDataException($"{p.Blob}: range {p.From}+{p.Count} came back as {r.Data?.Length ?? -1} bytes");
+        return new Slice(r.Data, p.ETag, p.Length, p.From + p.Count);
+    }
+    /// <summary>2026-12-16: the step as a streamed body (1 MiB pieces); same checks and answers as <see cref="FileAsync"/>.</summary>
+    public async Task<(Plan Plan, StreamedBody Body)> StreamedFileAsync(string set, int v, string name, long from, int max, string? etag, CancellationToken ct)
+    {
+        var p = await PlanAsync(set, v, name, from, max, etag, ct);
+        return (p, new StreamedBody(p.Count, async (done, dest, t) =>
+        {
+            var f = await store.GetRangeIntoAsync(p.Blob, p.From + done, dest, p.ETag.Length == 0 ? null : p.ETag, t);
+            if (f.Mismatch) throw new ClipExport.Moved($"{p.Blob} changed while it was read");
+            return f.Count;
+        }));
+    }
+    async Task<Plan> PlanAsync(string set, int v, string name, long from, int max, string? etag, CancellationToken ct)
     {
         string dir = set switch { "actors" => ActorsData.VersionDir(paths, v), "people" => PeopleIndex.VersionDir(paths, v), _ => throw new ArgumentException("set: actors or people") };
         if (!(set == "actors" ? ActorFiles : PeopleFiles).Contains(name)) throw new ArgumentException("name is not an exported file of " + set);
@@ -43,11 +65,8 @@ public sealed class ActorExport(IStore store, Paths paths)
         var e = (await store.ListAsync(blob, false, true, ct)).FirstOrDefault(x => x.Name == blob) ?? throw new FileNotFoundException(blob + " is not in the store");
         if (etag != null && e.ETag != etag) throw new ClipExport.Moved($"{blob} is now {e.ETag}, not {etag}");
         if (from > e.Size) throw new ArgumentException($"from {from} is past the end ({e.Size})");
-        int n = (int)Math.Min(max, e.Size - from); if (n == 0) return new Slice([], e.ETag ?? "", e.Size, from);
-        var r = await store.GetRangeAsync(blob, from, n, e.ETag, ct);
-        if (r.Mismatch) throw new ClipExport.Moved($"{blob} changed while it was read");
-        if (r.Data == null || r.Data.Length != n) throw new InvalidDataException($"{blob}: range {from}+{n} came back as {r.Data?.Length ?? -1} bytes");
-        return new Slice(r.Data, e.ETag ?? "", e.Size, from + n);
+        int n = (int)Math.Min(max, e.Size - from);
+        return new Plan(blob, from, n, e.ETag ?? "", e.Size);
     }
 
     public void Map(WebApplication app, Func<HttpContext, bool> authorized)
@@ -71,9 +90,9 @@ public sealed class ActorExport(IStore store, Paths paths)
         {
             long from = Q(c, "from") is { Length: > 0 } f ? long.Parse(f, CultureInfo.InvariantCulture) : 0;
             int max = Q(c, "max") is { Length: > 0 } m ? (int)Math.Min(long.Parse(m, CultureInfo.InvariantCulture), CapMax) : DefaultMax;
-            var r = await FileAsync(Q(c, "set"), int.Parse(Q(c, "v") is { Length: > 0 } vs ? vs : throw new ArgumentException("v is required"), CultureInfo.InvariantCulture), Q(c, "name"), from, max, Q(c, "etag") is { Length: > 0 } e ? e : null, c.RequestAborted);
-            c.Response.Headers["X-File-ETag"] = r.ETag; c.Response.Headers["X-File-Length"] = r.Length.ToString(CultureInfo.InvariantCulture); c.Response.Headers["X-Next-Offset"] = r.Next.ToString(CultureInfo.InvariantCulture);
-            return (Results.Bytes(r.Data, "application/octet-stream"), r.Data.LongLength);
+            var (r, body) = await StreamedFileAsync(Q(c, "set"), int.Parse(Q(c, "v") is { Length: > 0 } vs ? vs : throw new ArgumentException("v is required"), CultureInfo.InvariantCulture), Q(c, "name"), from, max, Q(c, "etag") is { Length: > 0 } e ? e : null, c.RequestAborted);
+              c.Response.Headers["X-File-ETag"] = r.ETag; c.Response.Headers["X-File-Length"] = r.Length.ToString(CultureInfo.InvariantCulture); c.Response.Headers["X-Next-Offset"] = (r.From + r.Count).ToString(CultureInfo.InvariantCulture);
+              return (body, body.Length);   // 2026-12-16: streamed in 1 MiB pieces, not one array
         }); });
     }
 }

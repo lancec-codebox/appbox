@@ -201,6 +201,8 @@ public sealed class JobQueue
     public long Offset => off;
     public int Blocks => blocks;
     public T Read<T>(Func<QueueState, T> f) { lock (stateLock) return f(state); }
+    /// <summary>2026-12-16: this queue's state in memory: every subject and its entries (an estimate: about 350 B a subject and 600 B an entry, with the job descriptor).</summary>
+    public MemoryHolder MemoryHolder(string name) { var (s, e) = Read(st => (st.Subjects.Count, st.Subjects.Values.Sum(x => (long)x.Entries.Count))); return new MemoryHolder(name, s * 350L + e * 600L, s + e, false); }
 
     // ---------------------------------------------------------------- load and poll
 

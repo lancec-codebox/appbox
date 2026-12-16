@@ -35,9 +35,18 @@ public static class MemoryReport
             },
             ["workingSetBytes"] = ws, ["peakWorkingSetBytes"] = Math.Max(peakWorkingSetBytes, SafePeak(ps)), ["privateBytes"] = ps.PrivateMemorySize64,
             ["unmanagedEstimateBytes"] = Math.Max(0, ws - info.TotalCommittedBytes),
+            ["lastFullGc"] = LastFull(),
             ["holders"] = new JsonArray(list.Select(h => (JsonNode?)h.ToJson()).ToArray()),
             ["holdersBytes"] = held, ["unaccountedManagedBytes"] = total - held,
         };
+    }
+    /// <summary>2026-12-16: the heap as the last full blocking GC left it (what was live then; gcTotal minus this is garbage waiting for the next gen2, mostly dead LOH arrays). Null before the first.</summary>
+    static JsonObject? LastFull()
+    {
+        var f = GC.GetGCMemoryInfo(GCKind.FullBlocking); if (f.Index == 0) return null;
+        var gens = new JsonArray(); var names = new[] { "gen0", "gen1", "gen2", "loh", "poh" };
+        for (int k = 0; k < f.GenerationInfo.Length && k < names.Length; k++) gens.Add(new JsonObject { ["gen"] = names[k], ["sizeAfterBytes"] = f.GenerationInfo[k].SizeAfterBytes });
+        return new JsonObject { ["index"] = f.Index, ["heapSizeBytes"] = f.HeapSizeBytes, ["fragmentedBytes"] = f.FragmentedBytes, ["promotedBytes"] = f.PromotedBytes, ["compacted"] = f.Compacted, ["generations"] = gens };
     }
     static long SafePeak(System.Diagnostics.Process p) { try { return p.PeakWorkingSet64; } catch { return 0; } }
 }

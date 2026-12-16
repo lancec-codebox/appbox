@@ -35,6 +35,14 @@ public static class VideoJson
     public static TimeSpan Fresh { get; set; } = TimeSpan.FromSeconds(20);
     public static Func<DateTimeOffset> Now { get; set; } = () => DateTimeOffset.UtcNow;
     public static void ClearCache(IStore store) => CacheOf(store).Clear();
+    /// <summary>2026-12-16: the two caches of every store (never evicted: an entry is replaced, or dropped when the blob is gone). The blob copies are exact (their lengths); the table rows' documents are estimated (4 KB each).</summary>
+    public static IEnumerable<MemoryHolder> MemoryHolders()
+    {
+        long bb = 0, bn = 0, tn = 0;
+        foreach (var kv in caches) foreach (var e in kv.Value.Values) { bb += e.Data.LongLength + 120; bn++; }
+        foreach (var kv in tableCaches) tn += kv.Value.Count;
+        return [new MemoryHolder("video-json.blob-cache", bb, bn), new MemoryHolder("video-json.table-row-cache", tn * 4096, tn, false)];
+    }
 
     // 0.13.37: with a media table attached an upload is one point read of its row (cached like the blob: a step reads it many times); the blob answers for an upload with no row yet and for sections too big for a property.
     sealed record TableCached(Doc Doc, DateTimeOffset At);

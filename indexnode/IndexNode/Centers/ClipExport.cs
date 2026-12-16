@@ -58,23 +58,42 @@ public sealed class ClipExport(IStore store, ClipSegmentLayout layout)
     }
 
     public sealed record Slice(byte[] Data, string ETag, long Length, long Next);
+    /// <summary>What a step covers: the blob, [From, End), its ETag and the segment's length. <see cref="RangeAsync"/> reads it whole, <see cref="StreamedRangeAsync"/> piece by piece.</summary>
+    public sealed record Plan(string Blob, long From, long End, string ETag, long Length);
     public async Task<Slice> RangeAsync(string blob, long from, int max, string? etag, CancellationToken ct)
+    {
+        var p = await PlanAsync(blob, from, max, etag, ct);
+        if (p.End == p.From) return new Slice([], p.ETag, p.Length, p.Length);
+        var r = await store.GetRangeAsync(p.Blob, p.From, checked((int)(p.End - p.From)), p.ETag.Length == 0 ? null : p.ETag, ct);
+        if (r.Mismatch) throw new Moved($"{p.Blob} changed while it was read");
+        if (r.Data == null || r.Data.Length != p.End - p.From) throw new InvalidDataException($"{p.Blob}: range {p.From}+{p.End - p.From} came back as {r.Data?.Length ?? -1} bytes");
+        return new Slice(r.Data, p.ETag, p.Length, p.End);
+    }
+    /// <summary>2026-12-16: the step as a streamed body (1 MiB pieces, each a ranged read conditional on the ETag) and its plan; same checks and answers as <see cref="RangeAsync"/>.</summary>
+    public async Task<(Plan Plan, StreamedBody Body)> StreamedRangeAsync(string blob, long from, int max, string? etag, CancellationToken ct)
+    {
+        var p = await PlanAsync(blob, from, max, etag, ct);
+        return (p, new StreamedBody(p.End - p.From, async (done, dest, t) =>
+        {
+            var f = await store.GetRangeIntoAsync(p.Blob, p.From + done, dest, p.ETag.Length == 0 ? null : p.ETag, t);
+            if (f.Mismatch) throw new Moved($"{p.Blob} changed while it was read");
+            return f.Count;
+        }));
+    }
+    async Task<Plan> PlanAsync(string blob, long from, int max, string? etag, CancellationToken ct)
     {
         blob = Checked(blob); if (max <= 0) max = DefaultMax; max = Math.Min(max, CapMax);
         var bl = await store.GetBlockListAsync(blob, ct) ?? throw new FileNotFoundException(blob + " is not in the store");
         if (etag != null && bl.ETag != etag) throw new Moved($"{blob} is now {bl.ETag}, not {etag}");
         var starts = new List<long>(bl.Committed.Count + 1); long len = 0; foreach (var c in bl.Committed) { starts.Add(len); len += c.Size; }
         starts.Add(len);
-        if (from == len) return new Slice([], bl.ETag ?? "", len, len);
+        if (from == len) return new Plan(blob, len, len, bl.ETag ?? "", len);
         int i = starts.BinarySearch(from);
         if (from < 0 || from > len || i < 0 || i >= starts.Count - 1) throw new ArgumentException($"{from} is not the start of a record of {blob}");
         int j = i + 1; while (j < starts.Count - 1 && starts[j + 1] - from <= max) j++;
         long end = starts[j];
         if (end - from > max && j == i + 1 && end - from > CapMax) throw new ArgumentException($"the record at {from} is {end - from} bytes, over the cap {CapMax}");
-        var r = await store.GetRangeAsync(blob, from, checked((int)(end - from)), bl.ETag, ct);
-        if (r.Mismatch) throw new Moved($"{blob} changed while it was read");
-        if (r.Data == null || r.Data.Length != end - from) throw new InvalidDataException($"{blob}: range {from}+{end - from} came back as {r.Data?.Length ?? -1} bytes");
-        return new Slice(r.Data, bl.ETag ?? "", len, end);
+        return new Plan(blob, from, end, bl.ETag ?? "", len);
     }
 
     public void Map(WebApplication app, Func<HttpContext, bool> authorized)
@@ -100,9 +119,9 @@ public sealed class ClipExport(IStore store, ClipSegmentLayout layout)
         {
             long from = Q(c, "from") is { Length: > 0 } f ? long.Parse(f, CultureInfo.InvariantCulture) : 0;
             int max = Q(c, "max") is { Length: > 0 } m ? (int)Math.Min(long.Parse(m, CultureInfo.InvariantCulture), CapMax) : DefaultMax;
-            var r = await RangeAsync(Q(c, "blob"), from, max, Q(c, "etag") is { Length: > 0 } e ? e : null, c.RequestAborted);
-            c.Response.Headers["X-Seg-ETag"] = r.ETag; c.Response.Headers["X-Seg-Length"] = r.Length.ToString(CultureInfo.InvariantCulture); c.Response.Headers["X-Next-Offset"] = r.Next.ToString(CultureInfo.InvariantCulture);
-            return (Results.Bytes(r.Data, "application/octet-stream"), r.Data.LongLength);
+            var (r, body) = await StreamedRangeAsync(Q(c, "blob"), from, max, Q(c, "etag") is { Length: > 0 } e ? e : null, c.RequestAborted);
+              c.Response.Headers["X-Seg-ETag"] = r.ETag; c.Response.Headers["X-Seg-Length"] = r.Length.ToString(CultureInfo.InvariantCulture); c.Response.Headers["X-Next-Offset"] = r.End.ToString(CultureInfo.InvariantCulture);
+              return (body, body.Length);   // 2026-12-16: streamed in 1 MiB pieces, not one array
         }); });
     }
 }
