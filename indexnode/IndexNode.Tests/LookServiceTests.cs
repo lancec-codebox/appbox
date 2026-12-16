@@ -278,6 +278,32 @@ public class LookServiceTests
         Assert.Equal(1, (int)after["count"]!); Assert.Equal(0, (int)after["read"]!);   // built at the warm-up, the request read nothing
     }
 
+    LookServer NewLook(FakeStore s) => new(s, P, new Tools(new HttpClient(), new NodeConfig()), new HttpClient(), new SearchIndexCache(Path.Combine(Path.GetTempPath(), "look-" + Guid.NewGuid().ToString("N")[..8], "cache"), TimeSpan.FromMinutes(5)), 2);
+
+    [Fact]
+    public async Task With_the_download_service_the_holds_list_waits_for_its_queues_and_opens_none_of_its_own()
+    {
+        var s = new FakeStore(); var t = new FakeMediaTable(); MediaTables.Attach(s, t); MediaTables.SetReads(s, true);
+        await Doc(s, "wait000001", 0.5);
+        var (proc, dl) = await Queues(s);
+        await dl.AppendLinesAsync([AddAt("wait000001", "download", "2026-12-16T08:00:00Z")], default);
+        var look = NewLook(s); look.QueuesPoll = TimeSpan.FromMilliseconds(10);
+        int polls = 0; look.SharedQueues = () => ++polls < 4 ? null : (proc, dl);   // the queues finish loading on the fourth look
+        VideoJson.ClearCache(s);
+        var res = await look.HoldsAsync(default);
+        Assert.Equal(1, (int)res["count"]!); Assert.True(polls >= 4);
+        Assert.Equal(1, (int)res["read"]!);   // the pair handed in answered; with no snapshot in this store an own open would have thrown
+    }
+
+    [Fact]
+    public async Task With_the_download_service_still_loading_past_the_deadline_the_holds_list_throws_the_503_error()
+    {
+        var s = new FakeStore(); var look = NewLook(s);
+        look.QueuesWait = TimeSpan.FromMilliseconds(150); look.QueuesPoll = TimeSpan.FromMilliseconds(10); look.SharedQueues = () => null;
+        var e = await Assert.ThrowsAsync<QueuesLoadingException>(() => look.HoldsAsync(default));
+        Assert.Contains("still loading", e.Message);
+    }
+
     [Fact]
     public async Task A_new_hold_with_the_same_added_time_as_a_cached_one_is_still_read()
     {

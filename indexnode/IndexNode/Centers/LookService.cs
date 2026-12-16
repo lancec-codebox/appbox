@@ -19,6 +19,9 @@ namespace IndexNode;
 ///   POST /v1/ai/verdict {"upload","verdict":"real"|"ai","reason","by"}   the owner's verdict, exactly what `indexnode ai set` does (AiHold.SetVerdictAsync): video.json gets ai.verdict, "real" releases the holds
 /// Reads only. A ghosted frames.zip or cast.zip is made readable the usual way (the read commits its blocks); the actor index and the units files are never ghosted.
 /// </summary>
+/// <summary>The download service's queues are not loaded yet (a start in progress): the holds route answers 503 and the caller tries again.</summary>
+public sealed class QueuesLoadingException() : Exception("the queues are still loading, try again");
+
 public sealed class LookServer(IStore store, Paths paths, Tools tools, HttpClient http, SearchIndexCache index, int threads)
 {
     public const int MaxAround = 6, MaxShots = 12, MaxFaces = 6, MaxWidth = 720;
@@ -379,6 +382,8 @@ public sealed class LookServer(IStore store, Paths paths, Tools tools, HttpClien
     public Func<CancellationToken, Task<(JobQueue Processing, JobQueue Download)>>? Queues { get; set; }
     /// <summary>2026-12-16: set by the download service host: the service's processing and full queues once it has loaded them (null before, or when this serve does not hold the service lease): the holds list then reads those instances and opens none of its own. Null property (shadow, no service): QueuesAsync opens its own.</summary>
     public Func<(JobQueue Processing, JobQueue Download)?>? SharedQueues { get; set; }
+    /// <summary>How long a request waits for the service's queues to load (polling every <see cref="QueuesPoll"/>) before it is answered 503 "the queues are still loading". Settable for tests.</summary>
+    public TimeSpan QueuesWait { get; set; } = TimeSpan.FromMinutes(3); public TimeSpan QueuesPoll { get; set; } = TimeSpan.FromMilliseconds(500);
     /// <summary>Builds the holds cache once, now (serve start, after the service's queues are loaded), and logs the build time. A fault is logged; the first request then builds it as before.</summary>
     public async Task WarmHoldsAsync(CancellationToken ct)
     {
@@ -389,7 +394,20 @@ public sealed class LookServer(IStore store, Paths paths, Tools tools, HttpClien
     async Task<(JobQueue Processing, JobQueue Download)> QueuesAsync(CancellationToken ct)
     {
         if (Queues != null) return await Queues(ct);
-        if (SharedQueues?.Invoke() is { } shared) return shared;   // 2026-12-16: the download service's own loaded instances (no second copy of the queues in memory)
+        if (SharedQueues is { } sharedOf)
+        {
+            // this serve hosts the download service: its queues are the only ones (a second ~1.5 GB copy is never opened); right after a start they are still loading, so wait for them
+            var deadline = DateTime.UtcNow + QueuesWait;
+            (JobQueue Processing, JobQueue Download)? got;
+            while ((got = sharedOf()) is null)
+            {
+                if (DateTime.UtcNow >= deadline) throw new QueuesLoadingException();
+                await Task.Delay(QueuesPoll, ct);
+            }
+            var shared = got.Value;
+            procQ = null; dlQ = null;   // an own copy opened before the service was there is dropped, so it can be collected
+            return shared;
+        }
         await queueGate.WaitAsync(ct);
         try
         {
@@ -562,6 +580,7 @@ public sealed class LookServer(IStore store, Paths paths, Tools tools, HttpClien
             catch (FileNotFoundException e) { return Results.Json(new { error = e.Message }, statusCode: 404); }
             catch (OperationCanceledException) { return Results.StatusCode(499); }
             catch (StorageBudgetExceeded e) { return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 503); }
+            catch (QueuesLoadingException e) { return Results.Json(new { error = e.Message }, statusCode: 503); }
             catch (Exception e) { Log.Info($"serve: {what} failed: " + Redact.Sas(e.ToString())); return Results.Json(new { error = Redact.Sas(e.Message) }, statusCode: 500); }
         }
         // block bodies with a return, on purpose: `c => Run(...)` and `async c => await Run(...)` both bind to RequestDelegate, and the result is thrown away (an empty 200, no token check)
