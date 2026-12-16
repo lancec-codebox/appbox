@@ -108,7 +108,25 @@ public static class QueueCommand
         Console.WriteLine($"  not ready: {rep.Total - rep.Ready}");
         foreach (var (why, n) in rep.Blockers) Console.WriteLine($"    {n,7}  {why}");
         Console.WriteLine($"store ops {StoreMeter.Current.Total - ops0}");
+        if (a.Get("hold-seconds") is { } hs)
+        {   // 2026-12-16 (measurement): load the three queues the download service holds (read-only: Open/Load only write nothing), report what each holds and keep them alive for a heap dump (dotnet-gcdump collect -p <pid>)
+            static long Heap() { GC.Collect(2, GCCollectionMode.Forced, true, true); GC.WaitForPendingFinalizers(); GC.Collect(2, GCCollectionMode.Forced, true, true); return GC.GetTotalMemory(true); }
+            var qs = new List<(string Name, JobQueue Q)>(); long h0 = Heap();
+            foreach (var (n, open) in new (string, Func<Task<JobQueue>>)[] { ("full", () => JobQueue.OpenAsync(store, paths, "whatif", true, ct, true)), ("work", () => OpenWorkAsync(store, paths, ct)), ("processing", () => JobQueue.OpenAsync(store, paths, "whatif", false, ct, true)) })
+            {
+                var q2 = await open(); var h1 = Heap(); var (subj, ent) = q2.Read(st => (st.Subjects.Count, st.Subjects.Values.Sum(x => (long)x.Entries.Count)));
+                var jobs = q2.Read(st => st.Subjects.Values.Sum(x => (long)x.Entries.Values.Count(e => e.Job != null)));
+                Console.WriteLine($"MEASURED queue {n}: subjects {subj}, entries {ent}, with job descriptor {jobs}, live heap +{(h1 - h0) / 1048576.0:0.0} MiB = {(subj + ent > 0 ? (h1 - h0) / (double)(subj + ent) : 0):0} B per (subject+entry), {(subj > 0 ? (h1 - h0) / (double)subj : 0):0} B per subject; estimate {q2.MemoryHolder("x").Bytes / 1048576.0:0.0} MiB");
+                qs.Add((n, q2)); h0 = h1;
+            }
+            Console.WriteLine($"HOLD pid={Environment.ProcessId} for {hs} s");
+            await Task.Delay(TimeSpan.FromSeconds(int.Parse(hs)), ct); GC.KeepAlive(qs);
+        }
         return 0;
+    }
+    static async Task<JobQueue> OpenWorkAsync(IStore store, Paths paths, CancellationToken ct)
+    {
+        var root = await JobQueue.ResolveAsync(store, paths, ct); var q = new JobQueue(store, root.DownloadWork, "whatif") { ReadOnly = true }; await q.LoadAsync(ct); return q;
     }
 
     public static async Task<int> RunAsync(Args a, IStore? remote = null)
