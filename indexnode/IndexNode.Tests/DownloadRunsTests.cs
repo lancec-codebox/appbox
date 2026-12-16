@@ -59,8 +59,7 @@ public class DownloadRunsTests
         await r.Finish("ch-a", "refresh", body, Later);
         Assert.Equal(1, await r.Svc.FoldRunsAsync(default));
         var ids = r.Full.Read(f => f.Subjects.Keys.OrderBy(x => x).ToList());
-        Assert.Contains("new1", ids); Assert.Contains("new2", ids); Assert.DoesNotContain("inproc", ids);   // a subject processing knows is not re-added
-        var n1 = r.Full.Read(f => f.Entry("new1", "sample"))!; Assert.Equal("pending", n1.State); Assert.Equal("2026-11-21T00:00:00Z", n1.Job!.Pub); Assert.Equal("sample", n1.Job.Stage);
+        Assert.DoesNotContain("new1", ids); Assert.DoesNotContain("new2", ids); Assert.DoesNotContain("inproc", ids);   // 2026-12-16: a listing queues nothing; new members wait with no subject
         Assert.Equal("pending", r.Full.Read(f => f.Entry("old", "sample"))!.State); Assert.Equal(At, r.Full.Read(f => f.Entry("old", "sample"))!.Added);   // the known one is untouched
         Assert.NotNull(r.Full.Read(f => f.Entry("UCfollowed00000000000000".Insert(0, ""), "refresh")) ?? r.Full.Read(f => f.Entry(follow.JobId, "refresh")));
         var src = r.Full.Read(f => f.Entry("ch-a", "refresh"))!;
@@ -81,7 +80,7 @@ public class DownloadRunsTests
         Assert.NotNull(res.Blob); Assert.Null(res.Videos); Assert.True(r.S.Exists(res.Blob!)); body.Result = res;
         await r.Finish("pl-big", "refresh", body, null);   // schedule once: done, not pending
         Assert.Equal(1, await r.Svc.FoldRunsAsync(default));
-        Assert.Equal(400, r.Full.Read(f => f.Subjects.Values.Count(s => s.Entries.ContainsKey("sample"))));
+        Assert.Equal(0, r.Full.Read(f => f.Subjects.Values.Count(s => s.Entries.ContainsKey("sample"))));   // 2026-12-16: a listing queues nothing (the members wait with no subject)
         Assert.Equal("done", r.Full.Read(f => f.Entry("pl-big", "refresh"))!.State); Assert.False(r.S.Exists(res.Blob!));
     }
 

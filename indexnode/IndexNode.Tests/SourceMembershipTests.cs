@@ -41,7 +41,9 @@ public class SourceMembershipTests
             return await Svc.FoldRunsAsync(default);
         }
         public JsonObject Row(int i) => T.Props("member-" + Source, Vid(i))!;
-        public int Samples => Full.Read(f => f.Subjects.Values.Count(s => s.Entries.ContainsKey("sample")));
+        /// <summary>2026-12-16: the member rows of the source (a listing makes these and no queue entry).</summary>
+    public int MemberRows => T.Keys().Count(k => k.P == "member-" + Source);
+    public int Samples => Full.Read(f => f.Subjects.Values.Count(s => s.Entries.ContainsKey("sample")));
         public string Now => Protocol.Utc(Clock);
     }
 
@@ -52,7 +54,7 @@ public class SourceMembershipTests
     {
         var r = await Rig.Make("ch-UCaaaaaaaaaaaaaaaaaaaaaa");
         await r.Fold(Full(Enumerable.Range(0, 10)));
-        Assert.Equal(10, r.Samples);                                                                   // new members become subjects
+        Assert.Equal(0, r.Samples); Assert.Equal(10, r.MemberRows);                                                                   // new members become member rows, no subjects (2026-12-16)
         var firstAt = r.Now; Assert.Equal(firstAt, r.Row(0)["firstSeen"]!.GetValue<string>()); Assert.Equal(0, r.Row(0)["misses"]!.GetValue<int>()); Assert.Null(r.Row(0)["goneAt"]);
         Assert.Equal("t0", r.Row(0)["title"]!.GetValue<string>()); Assert.Equal("UCx", r.Row(0)["channelId"]!.GetValue<string>());
         var src = r.T.Props("source", r.Source)!; Assert.Equal(10, src["listed"]!.GetValue<int>()); Assert.Equal(10, src["added"]!.GetValue<int>()); Assert.Equal(firstAt, src["lastFullAt"]!.GetValue<string>()); Assert.False(src["shortListing"]!.GetValue<bool>());
@@ -69,7 +71,7 @@ public class SourceMembershipTests
         await r.Fold(Full(Enumerable.Range(0, 10)));                                                   // back
         Assert.Equal(0, r.Row(9)["misses"]!.GetValue<int>()); Assert.Equal("", r.Row(9)["goneAt"]!.GetValue<string>());
         var s3 = r.T.Props("source", r.Source)!; Assert.Equal(0, s3["gone"]!.GetValue<int>()); Assert.Equal(1, s3["returned"]!.GetValue<int>()); Assert.Equal(10, s3["present"]!.GetValue<int>());
-        Assert.Equal(10, r.Samples);                                                                   // nothing queued twice
+        Assert.Equal(0, r.Samples); Assert.Equal(10, r.MemberRows);                                                                   // nothing queued at all
     }
 
     [Fact]
@@ -81,14 +83,14 @@ public class SourceMembershipTests
         var res = Full(Enumerable.Range(0, 5)); res.Subscribers = 1234; res.Handle = "@delta-drama"; res.ChannelTitle = "Delta Drama";
         var said = await r.Svc.FoldDirectListingAsync(r.Source, res, "phone-1", default);
         Assert.Contains("5 listed", said);
-        Assert.Equal(5, r.Samples); Assert.Equal(r.Now, r.Row(0)["firstSeen"]!.GetValue<string>()); Assert.Equal(5, r.T.Props("source", r.Source)!["listed"]!.GetValue<int>());
+        Assert.Equal(0, r.Samples); Assert.Equal(5, r.MemberRows); Assert.Equal(r.Now, r.Row(0)["firstSeen"]!.GetValue<string>()); Assert.Equal(5, r.T.Props("source", r.Source)!["listed"]!.GetValue<int>());
         var e = r.Full.Read(f => f.Entry(r.Source, "refresh"))!; Assert.Equal(("pending", 1234L, r.Now), (e.State, e.Job!.Subscribers, e.Job.ListedFull));
         Assert.Equal(("@delta-drama", "Delta Drama"), (e.Job.Handle, e.Job.ChannelTitle));                 // 0.13.151: the listing's handle and title stay on the source
         var listedRow = (await r.Svc.SourcesAsync(default)).First(x => x.Id == r.Source); Assert.Equal(("@delta-drama", "Delta Drama"), (listedRow.Handle, listedRow.Title));
         Assert.True(string.CompareOrdinal(e.Due, r.Now) > 0);                                            // satisfied: due again at its schedule's next time (1d), not now
         Assert.Null(r.Work.Read(w => w.Entry(r.Source, "refresh")));                                    // the copy that waited for a node is gone
         await r.Svc.FoldDirectListingAsync(r.Source, Full(Enumerable.Range(0, 6)), "phone-1", default); // again, one more video: only that one is new
-        Assert.Equal(6, r.Samples);
+        Assert.Equal(0, r.Samples); Assert.Equal(6, r.MemberRows);
         await Assert.ThrowsAsync<ArgumentException>(() => r.Svc.FoldDirectListingAsync(r.Source, new RunResult { Videos = [] }, "x", default));   // not a full listing
         await Assert.ThrowsAsync<ArgumentException>(() => r.Svc.FoldDirectListingAsync("ch-none", res, "x", default));
         Assert.Null(await r.Svc.ListingSpecAsync("ch-none", default));
@@ -198,7 +200,7 @@ public class SourceMembershipTests
         await r.Fold(Full(Enumerable.Range(0, 10)));
         var old = new RunResult { Videos = [Dl(20), Dl(21)] };
         await r.Fold(old); await r.Fold(old); await r.Fold(old);
-        Assert.Equal(12, r.Samples);
+        Assert.Equal(0, r.Samples); Assert.Equal(12, r.MemberRows);
         for (int i = 0; i < 10; i++) Assert.Equal(0, r.Row(i)["misses"]!.GetValue<int>());
         Assert.NotNull(r.T.Props("member-" + r.Source, Vid(20))); Assert.NotNull(r.Row(21)["firstSeen"]);
         Assert.Null(r.T.Props("source", r.Source)!["shortListing"] is JsonValue v && v.GetValue<bool>() ? "x" : null);
@@ -211,13 +213,13 @@ public class SourceMembershipTests
     {
         var ch = await Rig.Make("ch-UCaaaaaaaaaaaaaaaaaaaaaa");
         await ch.Fold(Full(Enumerable.Range(0, 150)));
-        Assert.Equal(150, ch.Samples);   // 0.13.156: every listed upload is queued; the first-look limit is only the lookup depth
+        Assert.Equal(0, ch.Samples); Assert.Equal(150, ch.MemberRows);   // every listed upload is a member; none is queued (2026-12-16)
          Assert.Equal(150, ch.T.Keys().Count(k => k.P == "member-" + ch.Source));
         await ch.Fold(Full(Enumerable.Range(0, 160)));   // a later refresh: every new upload is a subject
-        Assert.Equal(160, ch.Samples);
+        Assert.Equal(0, ch.Samples); Assert.Equal(160, ch.MemberRows);
         var pl = await Rig.Make("pl-PLaaaaaaaaaaaaaaaaaaaaaa", "playlist", backfill: 3, lastRun: "lookup");
         await pl.Fold(Full(Enumerable.Range(0, 20)));
-        Assert.Equal(20, pl.Samples); Assert.Equal(20, pl.T.Keys().Count(k => k.P == "member-" + pl.Source));
+        Assert.Equal(0, pl.Samples); Assert.Equal(20, pl.MemberRows); Assert.Equal(20, pl.T.Keys().Count(k => k.P == "member-" + pl.Source));
     }
 
     [Fact]
