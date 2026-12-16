@@ -45,7 +45,19 @@ public static class SourceAccount
     }
 
     /// <summary>2026-12-15: a waiting sample is "waiting" only when the walk will take it (a length of at least <see cref="SourceAdmin.MinMinutes"/> minutes); with no recorded length it is "unknownLength", under the floor "tooShort".</summary>
-    public static string WaitingPlace(QEntry sample) => sample.Job?.Duration is not { } d || d <= 0 ? "unknownLength" : TableWalk.LongEnough(d) ? "waiting" : "tooShort";
+    public static string WaitingPlace(QEntry sample) => WaitingPlace(sample.Job?.Duration);
+    public static string WaitingPlace(double? duration) => duration is not { } d || d <= 0 ? "unknownLength" : TableWalk.LongEnough(d) ? "waiting" : "tooShort";
+
+    /// <summary>The lengths of a source's members as the member rows hold them (id to length), or null when they are not at hand. The walk judges a member by its row, so the counts do when they can
+    /// (a job queued before a listing gave the length still records none): asked only for a sample whose job records no length; otherwise the job's own length is used.</summary>
+    public delegate IReadOnlyDictionary<string, double?>? MemberLengths(string sourceId);
+    /// <summary>The length the walk would see for the upload's waiting sample in this source.</summary>
+    public static double? LengthFor(MemberLengths? lengths, Dictionary<string, IReadOnlyDictionary<string, double?>?> memo, string source, string id, QEntry sample)
+    {
+        if (sample.Job?.Duration is > 0 and var own) return own;
+        if (lengths != null) { if (!memo.TryGetValue(source, out var m)) memo[source] = m = lengths(source); if (m != null && m.TryGetValue(id, out var d)) return d; }
+        return sample.Job?.Duration;
+    }
 
     /// <summary>The place the download queue gives an upload.</summary>
     public static string DownPlace(QSubject? d)
@@ -68,8 +80,9 @@ public static class SourceAccount
     static SortedDictionary<string, int> Add(SortedDictionary<string, int>? acc, string place) { acc ??= new(StringComparer.Ordinal); acc[place] = acc.GetValueOrDefault(place) + 1; return acc; }
 
     /// <summary>For every source: the places of the uploads whose entries (in either queue) record it. An upload in several sources counts for each.</summary>
-    public static Dictionary<string, SortedDictionary<string, int>> ByRecordedSource(JobQueue full, JobQueue processing)
+    public static Dictionary<string, SortedDictionary<string, int>> ByRecordedSource(JobQueue full, JobQueue processing, MemberLengths? lengths = null)
     {
+        var memo = new Dictionary<string, IReadOnlyDictionary<string, double?>?>(StringComparer.Ordinal);
         var proc = processing.Read(pr => pr.Subjects.Values.Select(p => (p.Id, Place: ProcPlace(p), Sources: SourceWalk.SourcesOf(p).ToList())).Where(x => x.Place != null).ToDictionary(x => x.Id, StringComparer.Ordinal));   // one queue at a time: no lock is held across the two
         return full.Read(st =>
         {
@@ -80,7 +93,10 @@ public static class SourceAccount
                 bool inProc = proc.TryGetValue(s.Id, out var p); var srcs = SourceWalk.SourcesOf(s).ToList(); if (srcs.Count == 0 && inProc) srcs = p.Sources;
                 if (srcs.Count == 0) continue;
                 var place = Resolve(s, inProc ? p.Place! : null, false, out var now);
-                foreach (var src in srcs) { res[src] = Add(res.GetValueOrDefault(src), place); if (now) res[src] = Add(res[src], ProcessedNowUnavailable); }
+                foreach (var src in srcs)
+                {
+                    var here = place is "waiting" or "unknownLength" or "tooShort" && s.Entries.GetValueOrDefault("sample") is { } sm ? WaitingPlace(LengthFor(lengths, memo, src, s.Id, sm)) : place;
+                    res[src] = Add(res.GetValueOrDefault(src), here); if (now) res[src] = Add(res[src], ProcessedNowUnavailable); }
             }
             return res;
         });

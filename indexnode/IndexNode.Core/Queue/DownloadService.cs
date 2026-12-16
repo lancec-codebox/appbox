@@ -792,8 +792,10 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
     public async Task<List<SourceAdmin.Row>> SourcesAsync(CancellationToken ct)
     {
         await full.PollAsync(ct); await processing.PollAsync(ct);
-        var rows = await SourceAdmin.WithListingsAsync(SourceAdmin.List(full), store == null ? null : MediaTables.For(store), ct);
-        var acc = SourceAccount.ByRecordedSource(full, processing);   // 0.13.132: where every upload that records the source stands
+        var table = store == null ? null : MediaTables.For(store);
+        var lengths = await SourceAdmin.LengthsAsync(full, table, id => memberCache.TryGetValue(id, out var m) ? m : null, false, ct);   // 2026-12-15: the counts judge a member by its row, as the walk does
+        var rows = await SourceAdmin.WithListingsAsync(SourceAdmin.List(full, lengths), table, ct);
+        var acc = SourceAccount.ByRecordedSource(full, processing, lengths);   // 0.13.132: where every upload that records the source stands
         return rows.Select(r => r with { Account = acc.GetValueOrDefault(r.Id) ?? new(StringComparer.Ordinal) }).ToList();
     }
     // ---------------------------------------------------------------- 0.13.135: a source added from the phone (owner, 2026-12-02)

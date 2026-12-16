@@ -175,6 +175,18 @@ public class TableWalkTests
     }
 
     [Fact]
+    public async Task The_counts_judge_a_waiting_sample_by_its_member_row_when_the_job_records_no_length()
+    {
+        // queued before a listing gave the length: the job has none, the member row does (the walk takes it)
+        var r = await Rig.Make(Src("ch-A", 400), Queued("a1", "ch-A", null), Queued("a2", "ch-A", null), Queued("a3", "ch-A", 80));
+        await r.Listed("ch-A", ("a1", MemberAt(3, 80)), ("a2", MemberAt(2, null)), ("a3", MemberAt(1, 80)));
+        var lengths = await SourceAdmin.LengthsAsync(r.Full, r.T, null, true, default);
+        var row = SourceAdmin.List(r.Full, lengths).First(x => x.Id == "ch-A"); Assert.Equal((2, 1, 0), (row.Waiting, row.UnknownLength, row.TooShort));
+        Assert.Equal((2, 1), (SourceAccount.ByRecordedSource(r.Full, r.Proc, lengths)["ch-A"]["waiting"], SourceAccount.ByRecordedSource(r.Full, r.Proc, lengths)["ch-A"]["unknownLength"]));
+        row = SourceAdmin.List(r.Full).First(x => x.Id == "ch-A"); Assert.Equal((1, 2), (row.Waiting, row.UnknownLength));     // without the rows: the jobs' own lengths
+    }
+
+    [Fact]
     public void Eligible_beyond_the_look_back_needs_a_waiting_state_and_a_playlist_is_unchanged()
     {
         var mem = Enumerable.Range(0, 130).Select(i => new SourceTable.Known("m" + i.ToString("D3"), At, 0, null, "t", i % 10 == 0 ? null : 4000, null, T0.AddDays(i - 200).ToString("yyyy-MM-dd") + "T00:00:00Z", PubTime.Listing)).ToList();   // every tenth has no length

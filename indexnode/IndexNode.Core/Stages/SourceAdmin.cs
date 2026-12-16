@@ -42,9 +42,26 @@ public static class SourceAdmin
     static IEnumerable<string> SourcesOf(QSubject s) => s.Entries.Values.SelectMany(e => (e.Job?.Sources ?? []).Append(e.Job?.Source)).Where(x => x != null).Distinct()!;
     static bool Of(QSubject s, string sourceId, HashSet<string>? members) => (members?.Contains(s.Id) ?? false) || SourcesOf(s).Contains(sourceId);
 
-    /// <summary>Every source, highest priority first then by name, with what is waiting for it (counted from the jobs that record their source).</summary>
-    public static List<Row> List(JobQueue full) => full.Read(st =>
+    /// <summary>2026-12-15: the member lengths for the counts. A waiting sample queued before a listing gave its length records none, while the walk judges the member by its row; so the sources that have such a sample
+    /// are looked up: in <paramref name="cached"/> (the service's member rows in memory) first and, with <paramref name="read"/>, from the table (one query each; the CLI does, the service's request does not). Null: nothing to look up.</summary>
+    public static async Task<SourceAccount.MemberLengths?> LengthsAsync(JobQueue full, IMediaTable? table, Func<string, IReadOnlyCollection<SourceTable.Known>?>? cached, bool read, CancellationToken ct, string? only = null)
     {
+        if (table == null) return null;
+        var need = full.Read(st => st.Subjects.Values.Where(s => s.ClaimBy == null && s.Entries.Count == 1 && s.Entries.GetValueOrDefault("sample") is { State: "pending", Hold: null, Job.Duration: null or <= 0 }).SelectMany(SourcesOf).Where(x => only == null || x == only).Distinct().ToList());
+        if (need.Count == 0) return null;
+        var res = new Dictionary<string, IReadOnlyDictionary<string, double?>?>(StringComparer.Ordinal);
+        foreach (var id in need)
+        {
+            var mem = cached?.Invoke(id) ?? (read ? (await SourceTable.ReadMembersAsync(table, id, ct)).Values : null); if (mem == null) continue;
+            res[id] = mem.ToDictionary(k => k.Id, k => k.Duration, StringComparer.Ordinal);
+        }
+        return id => res.GetValueOrDefault(id);
+    }
+
+    /// <summary>Every source, highest priority first then by name, with what is waiting for it (counted from the jobs that record their source).</summary>
+    public static List<Row> List(JobQueue full, SourceAccount.MemberLengths? lengths = null) => full.Read(st =>
+    {
+        var memo = new Dictionary<string, IReadOnlyDictionary<string, double?>?>(StringComparer.Ordinal);
         var counts = new Dictionary<string, int[]>(StringComparer.Ordinal);   // waiting (sample the walk will take), ready (download), held as AI, unclassified, unknown length, too short
         // 0.13.135 a picture for the source's card (owner, 2026-12-02): the newest upload the queue records for it (YouTube shows a playlist by one of its videos too; a channel's own avatar is not known here)
         var newest = new Dictionary<string, (string Pub, string Id)>(StringComparer.Ordinal);
@@ -54,8 +71,14 @@ public static class SourceAdmin
                 foreach (var src in SourcesOf(s)) if (!newest.TryGetValue(src, out var nw) || string.CompareOrdinal(pub, nw.Pub) > 0) newest[src] = (pub, s.Id);
             var open = s.Entries.Values.Where(e => !e.Final && e.Stage is "sample" or "download" or "check").ToList(); if (open.Count == 0) continue;
             int k = open.Any(e => e.State == Tags.Unclassified) ? 3 : open.Any(e => e.Hold == "ai") ? 2 : open.Any(e => e.Stage == "download") ? 1 : 0;   // one upload counts once
-            if (k == 0 && open.FirstOrDefault(e => e.Stage == "sample") is { } sm) k = SourceAccount.WaitingPlace(sm) switch { "unknownLength" => 4, "tooShort" => 5, _ => 0 };   // 2026-12-15: only what the walk will take is waiting
-            foreach (var src in SourcesOf(s)) { if (!counts.TryGetValue(src, out var c)) counts[src] = c = new int[6]; c[k]++; }
+            // 2026-12-15: waiting is what the walk will take: a lone sample entry nobody holds or has claimed (TableWalk.State.Waiting), with a length of at least MinMinutes; the others are counted apart or left to the account (checking, duplicate, ...)
+            QEntry? lone = null;
+            if (k == 0 && (s.ClaimBy != null || s.Entries.Count != 1 || (lone = s.Entries.GetValueOrDefault("sample")) is not { State: "pending", Hold: null })) continue;
+            foreach (var src in SourcesOf(s))
+            {
+                if (!counts.TryGetValue(src, out var c)) counts[src] = c = new int[6];
+                c[k == 0 ? SourceAccount.WaitingPlace(SourceAccount.LengthFor(lengths, memo, src, s.Id, lone!)) switch { "unknownLength" => 4, "tooShort" => 5, _ => 0 } : k]++;
+            }
         }
         // 0.13.129: the source's place in the walk (1 = first; halted sources have none), its subscribers and whether it was ever listed in full
         var place = SourceWalk.Sources(st, Protocol.NowUtc()).Values.OrderBy(x => x.Key).Select((x, i) => (x.Id, i)).ToDictionary(x => x.Id, x => x.i + 1, StringComparer.Ordinal);
