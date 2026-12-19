@@ -1,3 +1,7 @@
+## 0.13.219
+
+storage-proxy: a local proxy to Blob and Table with a 5-minute ledger (append blob), X-Stage/X-Upload attribution, an egress budget with a read-deny list, and a token-bucket request limit; nodes accept plain loopback store/table addresses, send X-Stage/X-Upload, and turn their per-minute and failure breakers off under a loopback address (per-step budget kept); INDEXNODE_STORE_PROXY=1 launches the proxy from run/serve. See indexnode/docs/storage-proxy.md. The flaky ChildLimits lease-timing test is skipped.
+
 ## 0.13.218
 
 Waiting counts per source are exact wherever the service has the member rows and the queues together: a listing and a walk read keep the tally in memory and on the source row (cWaiting, cUnknown, cShort, countsAt), loaded at start; the estimate is used only when nothing better exists. New one-off `sources recount --dry-run | --yes` recounts every source row, paced.
