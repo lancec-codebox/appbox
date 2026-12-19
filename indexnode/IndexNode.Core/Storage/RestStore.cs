@@ -19,7 +19,8 @@ public sealed class RestStore : IStore
     /// <summary>Counts every HTTP request by kind (read, write, list) for the node's storage-ops report.</summary>
     public OpCounter Ops { get; set; } = OpCounter.Current;
     /// <summary>0.13.18: the meter and circuit breaker every request of this store passes (per call site, per op, failures apart).</summary>
-    public StoreMeter Meter { get; set; } = StoreMeter.Current;
+    public StoreMeter Meter { get => meter; set { meter = value; if (loopback) value.ProxyIsBreaker = true; } }
+    StoreMeter meter = StoreMeter.Current; readonly bool loopback;
     /// <summary>0.13.18: names this store answered 404 for. A missing name is not asked for again within a minute, until a write, a listing or a queue line says it exists. control.json is exempt (the kill switch must be seen within one poll).</summary>
     public NegativeCache Negative { get; set; } = new();
     private bool KnownMissing(string name) => !name.EndsWith("jobs/control.json", StringComparison.Ordinal) && Negative.IsMissing(name);
@@ -45,6 +46,7 @@ public sealed class RestStore : IStore
         return (site, op, name);
     }
 
+    static int loopbackLogged;
     private readonly HttpClient http;
     private readonly string origin;        // https://acct.blob.core.windows.net
     private readonly string containerPath; // /container
@@ -57,11 +59,16 @@ public sealed class RestStore : IStore
     public RestStore(HttpClient http, string containerSasUrl)
     {
         this.http = http;
-        sasUrl = containerSasUrl;
         var u = new Uri(containerSasUrl);
         origin = u.GetLeftPart(UriPartial.Authority);
         containerPath = u.AbsolutePath.TrimEnd('/');
-        sasQuery = u.Query.TrimStart('?');
+        sasQuery = u.Query.TrimStart('?');   // empty for a plain loopback address (the storage proxy adds the SAS)
+        sasUrl = sasQuery.Length == 0 ? "" : containerSasUrl;
+        if (loopback = StoreMeter.IsLoopback(containerSasUrl))
+        {
+            Meter.ProxyIsBreaker = true;
+            if (!Interlocked.Exchange(ref loopbackLogged, 1).Equals(1)) Log.Info($"storage: the store address is {u.GetLeftPart(UriPartial.Path)} (loopback): the storage proxy is the breaker, the node's own per-minute store-op breaker is OFF (the per-step budget stays)");
+        }
     }
 
     /// <summary>The SAS's permissions (the sp= field only).</summary>
@@ -168,10 +175,11 @@ public sealed class RestStore : IStore
     public Uri BlobUri(string name, string? extra = null)
     {
         var path = string.Join('/', name.Split('/').Select(Uri.EscapeDataString));
-        return new Uri($"{origin}{containerPath}/{path}?{(extra == null ? "" : extra + "&")}{sasQuery}");
+        return new Uri($"{origin}{containerPath}/{path}{Query(extra)}");
     }
 
-    private Uri ContainerUri(string extra) => new($"{origin}{containerPath}?{extra}&{sasQuery}");
+    private Uri ContainerUri(string extra) => new($"{origin}{containerPath}{Query(extra)}");
+    private string Query(string? extra) { var parts = new[] { extra, sasQuery }.Where(s => !string.IsNullOrEmpty(s)); var q = string.Join('&', parts); return q.Length == 0 ? "" : "?" + q; }
 
     private string Scrub(string s) => Redact.Sas(s, sasUrl);
 
@@ -184,6 +192,7 @@ public sealed class RestStore : IStore
         var r = new HttpRequestMessage(m, uri);
         r.Headers.TryAddWithoutValidation("x-ms-version", Protocol.ApiVersion);
         if (ClientName is { Length: > 0 } cn) r.Headers.TryAddWithoutValidation("x-indexnode-node", cn);
+        StoreMeter.Attribute(r);   // X-Stage / X-Upload for the storage proxy's ledger
         return r;
     }
 

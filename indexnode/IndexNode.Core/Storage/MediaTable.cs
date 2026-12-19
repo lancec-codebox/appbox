@@ -88,7 +88,14 @@ public sealed class RestMediaTable : IMediaTableAdmin
     {
         this.http = http; sasUrl = tableSasUrl; this.meter = meter; var u = new Uri(tableSasUrl);
         origin = u.GetLeftPart(UriPartial.Authority); table = u.AbsolutePath.Trim('/'); sasQuery = u.Query.TrimStart('?');
+        if (sasQuery.Length == 0) this.sasUrl = "";
+        if (StoreMeter.IsLoopback(tableSasUrl))
+        {   (this.meter ?? StoreMeter.Current).ProxyIsBreaker = true;   // the storage proxy: http://127.0.0.1:<port>/table[/<table name>]; no SAS (the proxy adds it); the table name defaults to "media"
+            var segs = u.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+            origin += segs.Length > 0 ? "/" + segs[0] : ""; table = segs.Length > 1 ? string.Join('/', segs.Skip(1)) : "media";
+        }
     }
+    string Sas1 => sasQuery.Length == 0 ? "" : "?" + sasQuery;
     static string Q(string s) => s.Replace("'", "''");
     string Entity(string p, string r) => $"{origin}/{table}(PartitionKey='{Uri.EscapeDataString(Q(p))}',RowKey='{Uri.EscapeDataString(Q(r))}')";
     string Scrub(string s) => Redact.Sas(s, sasUrl);
@@ -103,8 +110,8 @@ public sealed class RestMediaTable : IMediaTableAdmin
 
     HttpRequestMessage Req(HttpMethod m, string url, string? query = null)
     {
-        var q = new HttpRequestMessage(m, url + "?" + (string.IsNullOrEmpty(query) ? "" : query + "&") + sasQuery);
-        q.Headers.TryAddWithoutValidation("x-ms-version", ApiVersion); q.Headers.TryAddWithoutValidation("Accept", "application/json;odata=nometadata");
+        var q = new HttpRequestMessage(m, url + (string.IsNullOrEmpty(query) && sasQuery.Length == 0 ? "" : "?" + (string.IsNullOrEmpty(query) ? "" : query + (sasQuery.Length == 0 ? "" : "&")) + sasQuery));
+        q.Headers.TryAddWithoutValidation("x-ms-version", ApiVersion); q.Headers.TryAddWithoutValidation("Accept", "application/json;odata=nometadata"); StoreMeter.Attribute(q);
         q.Headers.TryAddWithoutValidation("DataServiceVersion", "3.0;NetFx"); q.Headers.TryAddWithoutValidation("MaxDataServiceVersion", "3.0;NetFx");
         return q;
     }
@@ -154,7 +161,7 @@ public sealed class RestMediaTable : IMediaTableAdmin
         foreach (var (rk, props) in rows)
         {
             sb.Append($"--{change}\r\nContent-Type: application/http\r\nContent-Transfer-Encoding: binary\r\n\r\n");
-            sb.Append($"MERGE {Entity(partition, rk)}?{sasQuery} HTTP/1.1\r\nContent-Type: application/json\r\nAccept: application/json;odata=nometadata\r\n\r\n");
+            sb.Append($"MERGE {Entity(partition, rk)}{Sas1} HTTP/1.1\r\nContent-Type: application/json\r\nAccept: application/json;odata=nometadata\r\n\r\n");
             sb.Append(Body(partition, rk, props, false).ReadAsStringAsync(ct).Result).Append("\r\n");
         }
         sb.Append($"--{change}--\r\n--{batch}--\r\n");
@@ -179,7 +186,7 @@ public sealed class RestMediaTable : IMediaTableAdmin
         foreach (var rk in rowKeys)
         {
             sb.Append($"--{change}\r\nContent-Type: application/http\r\nContent-Transfer-Encoding: binary\r\n\r\n");
-            sb.Append($"DELETE {Entity(partition, rk)}?{sasQuery} HTTP/1.1\r\nAccept: application/json;odata=nometadata\r\nIf-Match: *\r\n\r\n");
+            sb.Append($"DELETE {Entity(partition, rk)}{Sas1} HTTP/1.1\r\nAccept: application/json;odata=nometadata\r\nIf-Match: *\r\n\r\n");
         }
         sb.Append($"--{change}--\r\n--{batch}--\r\n");
         var text = sb.ToString();

@@ -172,6 +172,7 @@ public static class Program
             var cmd = a.Positional[0].ToLowerInvariant();
             a.Positional.RemoveAt(0);
             try { DataRoot.ApplyTemp(); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Console.Error.WriteLine("indexnode: cannot use the data dir's tmp (" + e.Message + ")"); return 1; }   // 2026-12-12: INDEXNODE_DATA_DIR: temp files too go under the root
+            StoreProxyLauncher.StartIfRequested(cmd);   // INDEXNODE_STORE_PROXY=1: run/serve start the storage proxy and drop the SAS from their environment
             try { FramesCache.Configure(NodeConfig.Load()); } catch (Exception e) when (e is not OperationCanceledException) { }
             if (cmd != "disk") try { var dcfg = NodeConfig.Load(); if (cmd is "run" or "serve" or "precheck-serve") DiskCommand.StartPeriodic(dcfg); else { var ds = DiskCommand.Enforce(dcfg); if (ds.Length > 0) Console.Error.WriteLine(ds); } } catch (Exception e) when (e is not OperationCanceledException) { }   // 2026-12-12: stale temp swept and the caches evicted to their caps at start (a node: again every 10 minutes)
             try { CacheMirror.Current = CacheMirror.FromEnvironment(Environment.GetEnvironmentVariable(NodeConfig.NodeNameEnv) ?? Environment.MachineName); } catch (Exception e) when (e is not OperationCanceledException) { Console.Error.WriteLine("indexnode: no cache mirror (" + e.Message + ")"); }   // 0.13.91
@@ -211,6 +212,7 @@ public static class Program
             "vectors-parity" => await VectorsParity.RunAsync(a),
                 "region" => await RegionCommand.RunAsync(a),   // 0.13.17: read-only diagnostic of the region rule
                 "claude-serve" => await IndexNode.Claude.ClaudeServeCommand.RunAsync(a),   // 0.13.165: a local chat-completions endpoint over the Claude CLI
+                "storage-proxy" => await StorageProxyCommand.RunAsync(a),   // the local storage proxy with ledger and budgets (docs/storage-proxy.md)
                 "serve" or "precheck-serve" => await ServeCommand.RunAsync(a),   // precheck-serve: the old name, a hidden alias
                 "unprocessed" => await Commands.UnprocessedAsync(a),
                 "seeds" => await Commands.SeedsAsync(a),

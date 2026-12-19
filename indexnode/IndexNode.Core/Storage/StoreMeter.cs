@@ -116,12 +116,27 @@ public sealed class StoreMeter
     public static readonly TimeSpan SampleEvery = TimeSpan.FromMinutes(1);
 
     // ------------------------------------------------------------ the step scope
-    sealed class StepScope { public long Ops; public int Max; public string? Stage; public ConcurrentDictionary<(string, string), Cell> Cells = new(); public string? Tripped; }
+    sealed class StepScope { public string? Stage, Upload; public long Ops; public int Max; public ConcurrentDictionary<(string, string), Cell> Cells = new(); public string? Tripped; }
     static readonly AsyncLocal<StepScope?> step = new();
     /// <summary>Starts a per-step budget for everything this async flow does (a claimed step). Dispose ends it. maxOps 0 = the limit from <see cref="Limits"/>.</summary>
-    public IDisposable BeginStep(int maxOps = 0, string? label = null) { var prev = step.Value; var sc = new StepScope { Max = maxOps > 0 ? maxOps : Limits.MaxPerStep, Stage = StageOf(label) }; step.Value = sc; return new End(prev, sc, label); }
+    public IDisposable BeginStep(int maxOps = 0, string? label = null, string? stage = null, string? upload = null) { var prev = step.Value; var sc = new StepScope { Max = maxOps > 0 ? maxOps : Limits.MaxPerStep, Stage = stage ?? StageOf(label) ?? prev?.Stage, Upload = upload ?? prev?.Upload }; step.Value = sc; return new End(prev, sc, label); }
     /// <summary>"[sample#1] id" gives "sample"; "[process:frames#2] id" gives "process:frames".</summary>
     static string? StageOf(string? label) { if (label == null || label.Length < 3 || label[0] != '[') return null; var e = label.IndexOfAny(['#', ']']); return e > 1 ? label[1..e] : null; }
+    /// <summary>Root storage proxy: the pipeline stage of the step this async flow is in (null outside a step). Sent to the proxy as X-Stage on every store and table request.</summary>
+    public static string? CurrentStage => step.Value?.Stage;
+    /// <summary>The upload (job id) of the step this async flow is in, sent as X-Upload.</summary>
+    public static string? CurrentUpload => step.Value?.Upload;
+    /// <summary>Root storage proxy: true when the store's base address is a loopback address (the proxy is the breaker): the node's own per-minute window and failure breaker are off. The per-step budget stays.</summary>
+    public bool ProxyIsBreaker { get; set; }
+    /// <summary>Sets the X-Stage and X-Upload headers from the ambient step scope (nothing when there is none).</summary>
+    public static void Attribute(HttpRequestMessage r)
+    {
+        if (step.Value is not { } s) return;
+        if (!string.IsNullOrEmpty(s.Stage)) r.Headers.TryAddWithoutValidation("X-Stage", s.Stage);
+        if (!string.IsNullOrEmpty(s.Upload)) r.Headers.TryAddWithoutValidation("X-Upload", s.Upload);
+    }
+    /// <summary>True for http(s)://127.x, ::1 or localhost.</summary>
+    public static bool IsLoopback(string url) => Uri.TryCreate(url, UriKind.Absolute, out var u) && (u.IsLoopback || u.Host == "localhost");
     sealed class End(StepScope? prev, StepScope sc, string? label) : IDisposable
     {
         public void Dispose()
@@ -187,6 +202,7 @@ public sealed class StoreMeter
         {
             var sec = Minute(); Roll(sec);
             if (bypass.Value > 0) { Count(total, site, op, name, false); window.Enqueue((sec, false, site, op, name)); winOps++; return site; }   // 0.13.212: the node's own registry write: counted, never refused (one op)
+            if (ProxyIsBreaker) { Count(total, site, op, name, false); if (sc != null) { if (sc.Tripped != null) throw new StorageBudgetExceeded(sc.Tripped); if (sc.Ops >= sc.Max) { sc.Tripped = $"storage: this step made {sc.Ops} store ops (max-per-step {sc.Max}). Top sites: {Top(Rows(sc.Cells), 5, true)}"; throw new StorageBudgetExceeded(sc.Tripped); } sc.Ops++; Count(sc.Cells, site, op, name, false); } return site; }
             if (trippedAt is { } t)
             {
                 if (now() - t >= Limits.Cooldown) { CloseTrip(); trippedAt = null; window.Clear(); raced.Clear(); winOps = winFails = 0; Log.Info($"storage: the breaker closed after {Limits.Cooldown.TotalMinutes:0.#} min"); tripMessage = null; }
@@ -235,6 +251,7 @@ public sealed class StoreMeter
         lock (gate)
         {
             if (status == 304) { CountNotModified(total, site, op, name); if (sc != null) CountNotModified(sc.Cells, site, op, name); return; }
+            if (ProxyIsBreaker) { Count(total, site, op + "!" + status, name, true); if (sc != null) Count(sc.Cells, site, op + "!" + status, name, true); return; }
             bool expected404 = status == 404 && (expectAbsent.Value > 0 || (expectPresent.Value == 0 && op is "head" or "get" or "tags" or "lease"));
             bool race409 = status == 409 && expectRace.Value > 0 && (op.Contains("[BlobAlreadyExists]") || op.Contains("[LeaseAlreadyPresent]"));
             if (expected404 || status == 412 || race409)

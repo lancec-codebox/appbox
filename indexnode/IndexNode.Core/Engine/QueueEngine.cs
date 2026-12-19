@@ -419,7 +419,7 @@ public sealed partial class NodeEngine
         var id = w.Id; var stage = entry.Stage; var h = w.Handle;
         var job = BodyOf(entry, id);
         JobContext? ctx = null;
-        using var budget = o.Meter.BeginStep(o.Meter.Limits.StepLimitFor(stage), $"[{stage}#{lane}] {id}");   // 0.13.18: this step's own store budget (max-per-step) and its own site table
+        using var budget = o.Meter.BeginStep(o.Meter.Limits.StepLimitFor(stage), $"[{stage}#{lane}] {id}", stage, id);   // 0.13.18: this step's own store budget (max-per-step) and its own site table
         try
         {
             w.Run.Info.Stage = stage; w.Run.Info.Step = null; w.Run.Info.StartedAt = Protocol.NowUtc(); RegistryChanged();
@@ -606,7 +606,7 @@ public sealed partial class NodeEngine
             w.Run.Info.Stage = step; w.Run.Info.Step = null; RegistryChanged();
             var sj = JobDescriptor.NewStep(step, id); sj.Priority = entry.Priority;
             ctx = NewContext(lane, w, step, sj, w.Local, done.ToArray(), token);
-            using (o.Meter.BeginStep(o.Meter.Limits.StepLimitFor("process:" + step), $"[process:{step}#{lane}] {id}"))   // the step's marks count against its own budget too
+            using (o.Meter.BeginStep(o.Meter.Limits.StepLimitFor("process:" + step), $"[process:{step}#{lane}] {id}", step, id))   // the step's marks count against its own budget too
             {
                 await MarkStartAsync(w, step);
                 var sdev = DevOf(step);   // 0.13.96: the step's own device (--step-device; on a CUDA node frames runs on the CPU by default)
