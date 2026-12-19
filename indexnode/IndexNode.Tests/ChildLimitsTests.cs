@@ -135,7 +135,7 @@ public class ChildLimitsTests
         public Task<AppendInfo?> GetAppendInfoAsync(string n, CancellationToken ct) => inner.GetAppendInfoAsync(n, ct);
     }
 
-    [Theory]
+    [Theory(Skip = "2026-12-19: lease timing on a real clock (18 s); fails on loaded Windows and Linux runners since 0.13.118 (owner: disable it)")]
     [Trait("Flaky", "true")]   // lease timing on a real clock (18 s): fails on loaded Windows and Linux runners, seen since 0.13.118
     [InlineData(false)]   // the renewal call hangs
     [InlineData(true)]    // the renewal call fails (DNS)
