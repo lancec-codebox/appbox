@@ -14,7 +14,7 @@ public static class SourceAdmin
     /// <summary>The kinds of rejection the rules themselves give: a trusted source's upload turned down for one of these stays turned down.</summary>
     static readonly string[] RuleKinds = ["short", "no length", "unavailable"];
 
-    public sealed record Row(string Id, string? Kind, string? Name, string Url, int Priority, string? Schedule, bool Trusted, bool Halted, string? HaltReason, int? Members, string? LastListed, string? NextListing, int Waiting, int Ready, int HeldAi, int Unclassified, string? LastResult = null, bool ListingQueued = false, int? Walk = null, long? Subscribers = null, bool ListedFull = false, SortedDictionary<string, int>? Account = null, string? Thumb = null, string? Handle = null, string? Title = null, int UnknownLength = 0, int TooShort = 0, string? WaitingFrom = null);
+    public sealed record Row(string Id, string? Kind, string? Name, string Url, int Priority, string? Schedule, bool Trusted, bool Halted, string? HaltReason, int? Members, string? LastListed, string? NextListing, int Waiting, int Ready, int HeldAi, int Unclassified, string? LastResult = null, bool ListingQueued = false, int? Walk = null, long? Subscribers = null, bool ListedFull = false, SortedDictionary<string, int>? Account = null, string? Thumb = null, string? Handle = null, string? Title = null, int UnknownLength = 0, int TooShort = 0, string? WaitingFrom = null, string? Verdict = null, string? VerdictReason = null);
 
     /// <summary>0.13.127: since 0.13.117 a listing's outcome is written to the source's row in the media table (lastFullAt, present, lastResult), not to the queue job, so the list takes it from there:
     /// one query of the <c>source</c> partition. Without it a source listed an hour ago still read "never listed" on the phone (2026-12-02, pl-PLGLAUWiHi0zo). Null table: the rows as they are.</summary>
@@ -89,7 +89,7 @@ public static class SourceAdmin
             if (noSubject?.Invoke(s.Id, resident.GetValueOrDefault(s.Id)) is { } ns) { c[0] += ns.Waiting; c[4] += ns.UnknownLength; c[5] += ns.TooShort; from = ns.At != null ? "last count " + ns.At : ns.Exact ? "members" : "member count"; }   // 2026-12-16: the members with no subject
             bool halted = e.State == "failed" && (e.LastError?.StartsWith("source halted: ", StringComparison.Ordinal) ?? false);
             bool queued = e.State == "pending" && e.Priority == Protocol.RefreshNowPriority;   // a listing asked for by hand (or a new source's first look) that no node has taken yet
-            return new Row(s.Id, j?.Kind, j?.Name, UrlOf(j, s.Id), j?.Priority ?? (queued ? 0 : e.Priority), j?.Schedule ?? j?.Every, j?.Trusted == true, halted, halted ? e.LastError : null, j?.Members, j?.LastRefresh ?? j?.LastLookup, j?.NextRefresh, c[0], c[1], c[2], c[3], null, queued, place.TryGetValue(s.Id, out var pl) ? pl : null, j?.Subscribers, j?.ListedFull != null, null, newest.TryGetValue(s.Id, out var th) ? th.Id : null, j?.Handle, j?.ChannelTitle, c[4], c[5], from);
+            return new Row(s.Id, j?.Kind, j?.Name, UrlOf(j, s.Id), j?.Priority ?? (queued ? 0 : e.Priority), j?.Schedule ?? j?.Every, j?.Trusted == true, halted, halted ? e.LastError : null, j?.Members, j?.LastRefresh ?? j?.LastLookup, j?.NextRefresh, c[0], c[1], c[2], c[3], null, queued, place.TryGetValue(s.Id, out var pl) ? pl : null, j?.Subscribers, j?.ListedFull != null, null, newest.TryGetValue(s.Id, out var th) ? th.Id : null, j?.Handle, j?.ChannelTitle, c[4], c[5], from, j?.Verdict, j?.VerdictReason);
         }).OrderByDescending(r => r.Priority).ThenBy(r => r.Name ?? r.Id, StringComparer.OrdinalIgnoreCase).ToList();
     });
 
@@ -128,7 +128,7 @@ public static class SourceAdmin
         var at = full.NowUtc();
         var lines = full.Read(st =>
         {
-            var trusted = st.Subjects.Values.Where(s => s.Entries.TryGetValue("refresh", out var r) && r.Job?.Trusted == true).Select(s => s.Id).ToHashSet(StringComparer.Ordinal);
+            var trusted = st.Subjects.Values.Where(s => s.Entries.TryGetValue("refresh", out var r) && r.Job != null && SourceVerdict.SkipsAi(r.Job)).Select(s => s.Id).ToHashSet(StringComparer.Ordinal);
             if (trusted.Count == 0) return new List<QLine>();
             return st.Subjects.Values.Where(s => s.ClaimBy == null && s.Entries.TryGetValue("download", out var d) && d.State == Tags.Unclassified && ((d.Job?.Source is { } so && trusted.Contains(so)) || (d.Job?.Sources?.Any(trusted.Contains) ?? false)))
                 .Select(s => { var d = Sources.Clone(s.Entries["download"].Job ?? new JobDescriptor { Stage = "download", JobId = s.Id }); var r = Rule(d); return ClassifyJobs.Decision(s.Id, d, r == null, r?.Kind ?? "", r?.Reason ?? "", at); }).ToList();

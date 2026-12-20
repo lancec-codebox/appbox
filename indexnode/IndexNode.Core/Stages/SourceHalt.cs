@@ -12,6 +12,7 @@ public static class SourceHalt
 {
     public sealed record Report(int Members, int Download, int Work, int Process, int Claimed, bool Source, IReadOnlyDictionary<string, int> ByEntry, List<string> Ids);
     public static string Error(string sourceId, string? reason = null) => $"source halted: {sourceId}" + (string.IsNullOrWhiteSpace(reason) ? "" : $" ({reason.Trim()})");
+    public static bool IsHalted(QEntry? e) => e is { State: "failed" } && (e.LastError?.StartsWith("source halted: ", StringComparison.Ordinal) ?? false);
     static bool Ours(string? error, string sourceId) => error != null && (error == Error(sourceId) || error.StartsWith(Error(sourceId) + " (", StringComparison.Ordinal));
 
     public static async Task<Report> HaltAsync(JobQueue full, JobQueue? work, JobQueue? processing, string sourceId, IReadOnlyCollection<string> members, string? reason, bool dry, CancellationToken ct, bool claimedToo = false)

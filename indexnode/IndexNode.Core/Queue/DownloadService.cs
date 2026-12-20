@@ -226,6 +226,9 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
         if (res.Subscribers is { } subs) body.Subscribers = subs;   // 0.13.128: the walk takes channels with more subscribers first
         if (job.Kind == "channel") { if (res.Handle is { Length: > 0 } hd) body.Handle = hd; if (res.ChannelTitle is { Length: > 0 } tl) body.ChannelTitle = tl; }   // 0.13.151: what the list of sources is searched by
         if (fullListing) body.ListedFull = at;
+        bool haltOnVerdict = false;
+        if (res.Verdict is { } vd && SourceVerdict.IsValid(vd.Verdict) && SourceVerdict.Apply(body, SourceVerdict.Settle(vd, job.Kind ?? "channel")))
+            haltOnVerdict = body.Verdict == SourceVerdict.NotDrama && SourceVerdict.EffectOf(body.Trusted == true, SourceHalt.IsHalted(e), body.Verdict) == SourceVerdict.Effect.Halt && !SourceHalt.IsHalted(e);   // the owner's Trusted or an earlier halt wins over the verdict
         body.Found = (body.Found ?? 0) + added;
         if (plan != null && known is { Count: > 0 } && plan.New.Count > 0) body.LastModified = at;   // a later new upload moves the source's modified time (the first look keeps the downloader's)
         bool ended = e.State is "done";
@@ -238,6 +241,12 @@ public sealed class DownloadService(JobQueue full, JobQueue work, JobQueue proce
             else { lines.Add(new QLine { T = "retry", S = id, Stage = "refresh", Due = e.Due, At = at }); lines.Add(new QLine { T = "pri", S = id, Pri = body.Priority }); }
             return lines;
         }, ct);
+        if (haltOnVerdict)
+        {   // 0.13.220: a source judged not-drama is halted like the owner's halt (its members are never queued); the owner resumes it from the phone
+            var members = (res.Listed ?? []).Select(l => l.Id).Concat(plan?.Changes.Select(c => c.RowKey) ?? []).Distinct(StringComparer.Ordinal).ToList();
+            var hr = await SourceHalt.HaltAsync(full, work, processing, id, members, SourceVerdict.HaltReason(body.VerdictReason ?? ""), false, ct);
+            Log.Info($"download service: {id} judged not-drama ({body.VerdictReason}); halted: {hr.Download} download entr(ies) stopped");
+        }
     }
 
     // ---------------------------------------------------------------- 0.13.156: unavailable uploads

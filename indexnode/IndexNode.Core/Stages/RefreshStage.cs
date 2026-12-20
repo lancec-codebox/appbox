@@ -13,6 +13,8 @@ public sealed partial class RefreshStage(ITools tools, IStore store, Func<DateTi
     public const int ListSize = 30;
     public const int SeenCap = 500;
     private readonly Func<DateTimeOffset> now = clock ?? (() => DateTimeOffset.UtcNow);
+    /// <summary>0.13.220: the AI call for a source's verdict (default <see cref="SourceVerdict.Ai"/>); null: none is asked.</summary>
+    public Func<string, CancellationToken, Task<(JsonObject Answer, string Model)>>? VerdictAi { get; init; }
 
     public sealed record Entry(string Id, string? ChannelId, string? ChannelName, double? Duration = null, string? Title = null, string? Availability = null, string? UploadDate = null, long? Timestamp = null);
 
@@ -161,6 +163,19 @@ public sealed partial class RefreshStage(ITools tools, IStore store, Func<DateTi
             Full = true, Subscribers = job.Kind == "channel" ? LastSubscribers : null, Handle = job.Kind == "channel" ? LastAbout.Handle : null, ChannelTitle = job.Kind == "channel" ? LastAbout.Title : null,
             Listed = listed.Select(e => new ListedEntry { Id = e.Id, Title = e.Title, Duration = e.Duration, ChannelId = e.ChannelId, ChannelName = e.ChannelName, Availability = e.Availability, Pub = pubs[e.Id].Pub, PubSource = pubs[e.Id].Source }).ToList(),
         };
+
+        // 0.13.220: a source with no verdict gets one from its listing (one AI call); a failed call leaves the listing as it is, and the next one asks again
+        if (job.Verdict == null && result.Full == true && listed.Count > 0 && (VerdictAi ?? SourceVerdict.Ai) is { } vai)
+        {
+            try
+            {
+                var item = SourceVerdict.ItemOf(job, listed.Select(e => (e.Title, e.Duration)));
+                var (got, problems) = await SourceVerdict.AskAsync(vai, [item], addedAt, ct);
+                if (got.TryGetValue(job.JobId, out var vr)) result.Verdict = vr;
+                else Log.Info($"{run} {job.JobId}: no source verdict ({string.Join("; ", problems)})");
+            }
+            catch (Exception e) when (e is not OperationCanceledException) { Log.Info($"{run} {job.JobId}: the source verdict failed ({Redact.Sas(e.Message)})"); }
+        }
 
         if (job.FollowChannels == true)
         {
