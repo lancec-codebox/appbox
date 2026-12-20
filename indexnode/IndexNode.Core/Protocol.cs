@@ -307,6 +307,10 @@ public sealed class JobDescriptor
     public string? VerdictReason { get; set; }
     public string? VerdictModel { get; set; }
     public string? VerdictCap { get; set; }
+    /// <summary>"model" or "operator" (a CLI override the model never overwrites).</summary>
+    public string? VerdictBy { get; set; }
+    public int? VerdictAiHeld { get; set; }
+    public int? VerdictAiProbed { get; set; }
     public int? VerdictSample { get; set; }
     /// <summary>On a download job: the watch job that found the video.</summary>
     public string? Source { get; set; }

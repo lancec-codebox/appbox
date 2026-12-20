@@ -12,7 +12,8 @@ namespace IndexNode;
 /// </summary>
 public static class SourceVerdict
 {
-    public const string Drama = "drama", NotDrama = "not-drama", Mixed = "mixed", AiGenerated = "ai";
+    public const string Drama = "drama", NotDrama = "not-drama", Mixed = "mixed";
+    public const string ByModel = "model", ByOperator = "operator";
     public const int SampleMax = 40, PromptBudget = 24_000, MinPlaylistReason = 12;
     /// <summary>What a node needs to ask: the prompt in, the model's JSON object and its name out. Set by the node that has an AI endpoint (null: no verdicts are asked).</summary>
     public static Func<string, CancellationToken, Task<(JsonObject Answer, string Model)>>? Ai { get; set; }
@@ -26,31 +27,27 @@ public static class SourceVerdict
         public string? At { get; set; }
         /// <summary>The post-rule that capped the model's verdict, if any.</summary>
         public string? Cap { get; set; }
+        /// <summary>The AI probe counts of the source's uploads (information only): held as AI, probed.</summary>
+        public int? AiHeld { get; set; }
+        public int? AiProbed { get; set; }
     }
 
     /// <summary>What the upload rows say about a source: uploads the per-upload classify accepted, uploads held as AI and uploads probed.</summary>
     public sealed record Facts(int Accepted, int AiHeld, int Probed);
 
-    static readonly System.Text.RegularExpressions.Regex AiWording = new(@"(?<![A-Za-z])(AI|AIGC)(?![A-Za-z])|人工智能|AI生成", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
 
-    /// <summary>The evidence cap (owner): a source with an upload the per-upload classify accepted is at most mixed (never not-drama); ai needs the probes to have held at least half of the probed uploads or explicit AI wording in the name, description or titles, else it is mixed. The model's reason is kept; <see cref="Result.Cap"/> names the rule.</summary>
+    /// <summary>The evidence cap (owner): a source with an upload the per-upload classify accepted is at most mixed (never not-drama). The AI probe counts are only recorded (Facts), nothing is decided from them. The model's reason is kept; <see cref="Result.Cap"/> names the rule.</summary>
     public static Result Cap(Result r, Item it)
     {
         var f = it.Facts; if (f == null) return r;
         if (r.Verdict == NotDrama && f.Accepted >= 1) { r.Verdict = Mixed; r.Cap = $"accepted: {f.Accepted} upload(s) accepted, not-drama capped to mixed"; }
-        else if (r.Verdict == AiGenerated)
-        {
-            bool probes = f.Probed > 0 && f.AiHeld * 2 >= f.Probed;
-            bool words = AiWording.IsMatch(it.Name) || (it.Description != null && AiWording.IsMatch(it.Description)) || it.Titles.Any(t => AiWording.IsMatch(t.Title));
-            if (!probes && !words) { r.Verdict = Mixed; r.Cap = $"ai-evidence: held {f.AiHeld} of {f.Probed} probed and no AI wording, ai capped to mixed"; }
-        }
         return r;
     }
 
     /// <summary>One source to judge.</summary>
     public sealed record Item(string Id, string Kind, string Name, string? Description, IReadOnlyList<(string Title, double? Duration)> Titles, string? Evidence = null, Facts? Facts = null);
 
-    public static bool IsValid(string? v) => v is Drama or NotDrama or Mixed or AiGenerated;
+    public static bool IsValid(string? v) => v is Drama or NotDrama or Mixed;
 
     /// <summary>Up to <paramref name="max"/> titles: the newest half in listing order (newest first), then a spread across the rest of the list.</summary>
     public static List<(string Title, double? Duration)> Sample(IReadOnlyList<(string Title, double? Duration)> newestFirst, int max = SampleMax)
@@ -70,9 +67,8 @@ public static class SourceVerdict
         sb.AppendLine("You judge whole YouTube sources (channels and playlists) for a catalogue of Chinese short dramas.");
         sb.AppendLine("OUR TARGET: complete Chinese short / vertical dramas (micro-dramas), usually uploaded as ONE full-length compilation of all episodes or as a few long parts (typically 1-3 hours); any language, dubbed ones count.");
         sb.AppendLine("NOT OUR TARGET: episodes of ordinary TV series from platform channels (YOUKU, Tencent/WeTV, Huanyu, MangoTV and the like), clips, recaps, trailers, highlights, variety shows, music.");
-        sb.AppendLine("For each source below, decide from its name, its description (when given), the sample of its titles (newest first, then a spread; length in minutes) and the evidence lines (what the per-upload classify already decided for its uploads, and the AI-hold probe results) what kind of content it carries:");
+        sb.AppendLine("For each source below, decide from its name, its description (when given), the sample of its titles (newest first, then a spread; length in minutes) and the evidence lines (what the per-upload classify already decided for its uploads) what kind of content it carries:");
         sb.AppendLine("- \"drama\": the source publishes our target (complete micro-dramas, whole or as long parts); the odd trailer or clip does not change that. Do NOT say drama for a source that mostly carries TV-series episodes, clips, recaps, trailers, highlights, variety or music, and do not say drama when the evidence shows most of its uploads were rejected as such.");
-        sb.AppendLine("- \"ai\": the source publishes AI-generated short dramas. Look for AI signals: AI / AIGC / AI-generated / synthetic wording in titles or the description, and a high hold rate of the face + frame AI probes in the evidence. Judge by the signals, not by genre alone.");
         sb.AppendLine("- \"not-drama\": not a drama source at all (news, music, gaming, vlogs, commentary, reviews, kids, sports, slideshows, and so on).");
         sb.AppendLine("- \"mixed\": target dramas and other content (TV-series episodes, clips, recaps, ...) are both common, so each upload has to be judged on its own. Channels generally carry a single type of content; playlists can be mixed. When in doubt between drama and mixed, say mixed.");
         sb.AppendLine("Give a one-line reason of a few words that names the evidence.");
@@ -86,7 +82,7 @@ public static class SourceVerdict
             foreach (var (t, dur) in it.Titles) sb.AppendLine($"{(dur is { } x ? $"{x / 60:F0} min" : "length unknown")} | {Clean(t, 140)}");
             sb.AppendLine();
         }
-        sb.AppendLine("Answer with ONE JSON object: {\"sources\":[{\"id\":\"\",\"verdict\":\"drama|ai|not-drama|mixed\",\"reason\":\"one short line\"}]}, one entry per source, ids exactly as given.");
+        sb.AppendLine("Answer with ONE JSON object: {\"sources\":[{\"id\":\"\",\"verdict\":\"drama|not-drama|mixed\",\"reason\":\"one short line\"}]}, one entry per source, ids exactly as given.");
         return sb.ToString();
     }
 
@@ -102,7 +98,7 @@ public static class SourceVerdict
             if (res.ContainsKey(id)) { problems?.Add($"{id}: answered twice"); continue; }
             var v = (o["verdict"] as JsonValue)?.TryGetValue<string>(out var vs) == true ? vs.Trim().ToLowerInvariant().Replace("not_drama", NotDrama).Replace("not drama", NotDrama) : null;
             var reason = Clean(o["reason"] is JsonValue rv && rv.TryGetValue<string>(out var rs) ? rs : null, 200);
-            if (!IsValid(v)) { problems?.Add($"{id}: verdict '{v}' is not drama, ai, not-drama or mixed"); continue; }
+            if (!IsValid(v)) { problems?.Add($"{id}: verdict '{v}' is not drama, not-drama or mixed"); continue; }
             if (reason.Length == 0) { problems?.Add($"{id}: no reason"); continue; }
             var r = new Result { Verdict = v!, Reason = reason, Model = model, Sample = sampleSizes.GetValueOrDefault(id), At = at };
             res[id] = Settle(r, kinds.GetValueOrDefault(id) ?? "channel");
@@ -134,7 +130,8 @@ public static class SourceVerdict
     /// <summary>Puts a verdict on the source's job. False (nothing changed) when it already has one and <paramref name="redo"/> is false.</summary>
     public static bool Apply(JobDescriptor job, Result r, bool redo = false)
     {
-        if (job.Verdict != null && !redo) return false;
+        if (job.Verdict != null && (!redo || job.VerdictBy == ByOperator)) return false;
+        job.VerdictBy = ByModel; job.VerdictAiHeld = r.AiHeld; job.VerdictAiProbed = r.AiProbed;
         job.Verdict = r.Verdict; job.VerdictAt = r.At; job.VerdictReason = r.Reason; job.VerdictModel = r.Model; job.VerdictSample = r.Sample; job.VerdictCap = r.Cap; return true;
     }
 
@@ -155,7 +152,7 @@ public static class SourceVerdict
             try
             {
                 var (ans, model) = await ai(Prompt(b), ct);
-                foreach (var kv in Parse(ans, b.Select(i => i.Id).ToList(), model, b.ToDictionary(i => i.Id, i => i.Titles.Count), b.ToDictionary(i => i.Id, i => i.Kind), at, problems)) got[kv.Key] = Cap(kv.Value, b.First(i => i.Id == kv.Key));
+                foreach (var kv in Parse(ans, b.Select(i => i.Id).ToList(), model, b.ToDictionary(i => i.Id, i => i.Titles.Count), b.ToDictionary(i => i.Id, i => i.Kind), at, problems)) { var it = b.First(i => i.Id == kv.Key); var r = Cap(kv.Value, it); r.AiHeld = it.Facts?.AiHeld; r.AiProbed = it.Facts?.Probed; got[kv.Key] = r; }
             }
             catch (Exception e) when (e is not OperationCanceledException) { problems.Add($"a call for {b.Count} source(s) ({b[0].Id}...) failed: {Redact.Sas(e.Message)}"); }
         }

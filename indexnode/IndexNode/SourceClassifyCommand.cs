@@ -55,7 +55,6 @@ public static class SourceClassifyCommand
         var sb = new System.Text.StringBuilder();
         sb.AppendLine(acc + rejN == 0 ? "per-upload classify so far: no decisions yet" : $"per-upload classify so far: {acc} accepted, {rejN} rejected");
         foreach (var kv in rej.OrderByDescending(k => k.Value.Count).Take(4)) sb.AppendLine($"  rejected as \"{kv.Key}\": e.g. " + string.Join(" / ", kv.Value.Select(x => "\"" + x + "\"")));
-        sb.AppendLine(probed == 0 ? "AI holds (face+frame probes): none of its uploads probed yet" : $"AI holds (face+frame probes): {aiHeld} of {probed} probed uploads held as AI");
         return (sb.ToString(), new SourceVerdict.Facts(acc, aiHeld, probed));
     }
 
@@ -64,7 +63,6 @@ public static class SourceClassifyCommand
     {
         SourceVerdict.Drama => rej * 4 <= acc + rej ? "agrees" : "DISAGREES (" + rej + " rejected)",
         SourceVerdict.NotDrama => acc * 4 <= acc + rej ? "agrees" : "DISAGREES (" + acc + " accepted)",
-        SourceVerdict.AiGenerated => "ai: per-upload decides",
         _ => "mixed: per-upload decides",
     };
 
@@ -105,7 +103,7 @@ public static class SourceClassifyCommand
             if (!got.TryGetValue(id, out var r)) continue;
             var (acc, rej) = Decisions(queue, members[id]); var ag = Agreement(r.Verdict, acc, rej);
             lines.Add(new Line(id, job.Priority, job.Kind ?? "", job.Name ?? job.ChannelTitle ?? id, r.Verdict, r.Reason, r.Sample, members[id].Count, acc, rej, ag));
-            res[id] = JsonSerializer.SerializeToNode(new { r.Verdict, r.Reason, r.Model, r.Sample, r.At, r.Cap, job.Priority, job.Kind, name = job.Name, trusted = job.Trusted == true, halted, members = members[id].Count, accepted = acc, rejected = rej, agreement = ag });
+            res[id] = JsonSerializer.SerializeToNode(new { r.Verdict, r.Reason, r.Model, r.Sample, r.At, r.Cap, aiHeld = r.AiHeld, aiProbed = r.AiProbed, job.Priority, job.Kind, name = job.Name, trusted = job.Trusted == true, halted, members = members[id].Count, accepted = acc, rejected = rej, agreement = ag });
             Console.WriteLine($"{id}  pri {job.Priority,4}  {job.Kind,-8}  {r.Verdict,-9}  {job.Name}  | {r.Reason}{(r.Cap != null ? " [cap " + r.Cap + "]" : "")}  | uploads {members[id].Count}, per-upload accepted {acc} rejected {rej}: {ag}");
         }
         if (outDir != null)
@@ -114,7 +112,7 @@ public static class SourceClassifyCommand
             File.WriteAllText(Path.Combine(outDir, "source-verdicts.json"), res.ToJsonString(new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }));
             Console.WriteLine("written to " + Path.GetFullPath(outDir));
         }
-        Console.WriteLine($"{lines.Count} verdict(s): {lines.Count(l => l.Verdict == SourceVerdict.Drama)} drama, {lines.Count(l => l.Verdict == SourceVerdict.NotDrama)} not-drama, {lines.Count(l => l.Verdict == SourceVerdict.Mixed)} mixed, {lines.Count(l => l.Verdict == SourceVerdict.AiGenerated)} ai; {problems.Count} problem(s); tokens in {chat.InputTokens}, out {chat.OutputTokens}");
+        Console.WriteLine($"{lines.Count} verdict(s): {lines.Count(l => l.Verdict == SourceVerdict.Drama)} drama, {lines.Count(l => l.Verdict == SourceVerdict.NotDrama)} not-drama, {lines.Count(l => l.Verdict == SourceVerdict.Mixed)} mixed; {problems.Count} problem(s); tokens in {chat.InputTokens}, out {chat.OutputTokens}");
         if (dry || outDir != null && !a.Has("write")) { Console.WriteLine("dry run: nothing written to the store or the table"); return 0; }
 
         // the real thing (--write): the verdict goes on each source's job; a not-drama one (not trusted, not already halted) is halted with the verdict as its reason
@@ -135,6 +133,37 @@ public static class SourceClassifyCommand
             Console.WriteLine($"{id}: halted ({rep.Download} download entr(ies) stopped)");
         }
         Console.WriteLine($"wrote {upd.Count} verdict(s), halted {halts.Count}");
+        return 0;
+    }
+
+    /// <summary><c>indexnode sources verdict set &lt;id&gt; drama|mixed|not-drama --reason R [--dry-run]</c> (owner, 2026-12-19): the operator's verdict on a source, recorded as <c>verdictBy=operator</c>; the model never overwrites it (even with --redo). not-drama halts the source (its pending members are not claimed); drama or mixed from a verdict halt resumes it.</summary>
+    public static async Task<int> SetAsync(Args a, IStore store, Paths paths, JobQueue queue)
+    {
+        var id = a.Positional.ElementAtOrDefault(2) ?? throw new ArgumentException("sources verdict set <id> drama|mixed|not-drama --reason R [--dry-run]");
+        var v = a.Positional.ElementAtOrDefault(3); if (!SourceVerdict.IsValid(v)) throw new ArgumentException("the verdict is drama, mixed or not-drama");
+        var reason = a.Get("reason"); if (string.IsNullOrWhiteSpace(reason)) throw new ArgumentException("--reason is required");
+        bool dry = a.Has("dry-run");
+        await queue.PollAsync(default);
+        var e = queue.Read(st => st.Entry(id, "refresh")); if (e?.Job is null) throw new ArgumentException($"{id} is not a source");
+        var j = Sources.Clone(e.Job); var at = queue.NowUtc();
+        j.Verdict = v; j.VerdictAt = at; j.VerdictReason = reason.Trim(); j.VerdictModel = null; j.VerdictSample = null; j.VerdictCap = null; j.VerdictBy = SourceVerdict.ByOperator;
+        var mem = (await SourceMembers.ReadAsync(store, paths, id, default)).Members.Select(m => m.Id).ToList();
+        bool halted = SourceHalt.IsHalted(e), ours = halted && (e.LastError?.Contains("verdict: not-drama") ?? false);
+        Console.WriteLine($"{id} {j.Name}: {e.Job.Verdict ?? "(none)"} -> {v} by operator: {j.VerdictReason}");
+        if (dry) { Console.WriteLine("dry run: nothing written"); return 0; }
+        await queue.AppendLinesAsync([new QLine { T = "upd", S = id, Stage = "refresh", Job = j }], default);
+        var processing = await JobQueue.OpenAsync(store, paths, "cli", false, default);
+        if (v == SourceVerdict.NotDrama && j.Trusted != true && !halted)
+        {
+            var work = new JobQueue(store, paths.DownloadWork, "cli"); await work.LoadAsync(default);
+            var rep = await SourceHalt.HaltAsync(queue, work, processing, id, mem, SourceVerdict.HaltReason(reason), false, default);
+            Console.WriteLine($"halted ({rep.Download} download entr(ies) stopped)");
+        }
+        else if (v != SourceVerdict.NotDrama && ours)
+        {
+            var rep = await SourceHalt.ResumeAsync(queue, processing, id, mem, false, default);
+            Console.WriteLine($"resumed ({rep.Download} download entr(ies) re-opened)");
+        }
         return 0;
     }
 }
