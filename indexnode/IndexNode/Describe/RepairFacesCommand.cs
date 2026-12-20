@@ -48,7 +48,7 @@ public static class RepairFacesCommand
         IMediaTable table = dry ? new ReadOnlyMediaTable(new RestMediaTable(http, cfg.MediaTableSas)) : new RestMediaTable(http, cfg.MediaTableSas);
         if (outDir != null) Directory.CreateDirectory(outDir);
         var alias = new AliasAsker(http, a);
-        int dramas = 0, rowsChanged = 0, leadsChanged = 0, aliases = 0, failed = 0, merged = 0;
+        int applied = 0, dramas = 0, rowsChanged = 0, leadsChanged = 0, aliases = 0, failed = 0, merged = 0;
         foreach (var raw0 in ids)
         {
             var id = Resolve(raw0, a.Get("export"));
@@ -69,11 +69,17 @@ public static class RepairFacesCommand
                         ["samples"] = new JsonObject(l.Samples.Select(kv => KeyValuePair.Create(kv.Key.ToString(), (JsonNode?)new JsonArray(kv.Value.Select(t => (JsonNode?)Math.Round(t, 1)).ToArray())))) }.ToJsonString(), ct);
                 }
                 Console.WriteLine($"{id}: {o.Changes.Count} row(s) changed ({o.LeadChanges} lead), {o.Pairing.AliasQuestions.Count} alias question(s), {o.Merges} merge(s), {o.Pairing.Problems.Count} problem row(s); {l.Samples.Count} face(s), {store.Reads} read(s) so far; {sw.Elapsed.TotalSeconds:F1}s");
-                if (!dry) throw new NotSupportedException("apply is not enabled in this build: run with --dry-run");
+                if (!dry && o.Changes.Count > 0)
+                {   // apply, one upload at a time: the changed cast and face rows, entryVersion + 1, the repair in the problems record (one merge of the upload row)
+                    var what = string.Join("; ", o.Changes.Select(c => $"{c["role"]} {c["name"]}: faces {c["before"]!.ToJsonString()} -> {c["after"]!.ToJsonString()}" + (c["merged"] != null ? $" (merged into {c["merged"]})" : "") + $" ({c["why"]})"));
+                    var props = RepairRecord.Props(l.Row, new JsonObject { ["entryCast"] = o.Cast.ToJsonString(), ["entryFaces"] = o.FaceRows.ToJsonString() }, "repair:faces", "faces", "cast.face", what);
+                    await table.MergeAsync(MediaTables.Upload, id, props, ct); applied++;
+                    Console.WriteLine($"{id}: applied (entryVersion {l.Row.Num("entryVersion")} -> {props["entryVersion"]})");
+                }
             }
-            catch (Exception e) when (e is not NotSupportedException) { failed++; Console.WriteLine($"{id}: FAILED {Redact(e.Message)}"); }
+            catch (Exception e) { failed++; Console.WriteLine($"{id}: FAILED {Redact(e.Message)}"); }
         }
-        Console.WriteLine($"totals: {dramas} drama(s), {rowsChanged} row(s) changed, {leadsChanged} lead(s) changed, {aliases} alias question(s) ({merged} confirmed), {failed} failed; store reads {store.Reads} (writes {store.Writes})");
+        Console.WriteLine($"totals: {dramas} drama(s), {rowsChanged} row(s) changed, {leadsChanged} lead(s) changed, {aliases} alias question(s) ({merged} confirmed), {failed} failed, {applied} applied; store reads {store.Reads} (writes {store.Writes})");
         return failed == 0 ? 0 : 1;
     }
 

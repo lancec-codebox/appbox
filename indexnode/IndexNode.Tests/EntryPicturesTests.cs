@@ -91,6 +91,27 @@ public class EntryPicturesTests
         Assert.InRange(x, 0, 640 - w);
     }
 
+    // owner, 2026-12-20: a subtitle line inside a landscape window makes the window shorter (it ends above the line), the width follows the panel's aspect
+    [Fact] public void A_landscape_window_ends_above_a_subtitle_line_inside_it()
+    {
+        var f = new FaceDet(300, 60, 60, 80, 0, []);                        // face y 60..140, centre x 330
+        var (x, y, w, h) = EntryPictures.Window(640, 360, f, [200, 280, 240, 40]);   // the line at y 280..320 lies inside the full-height window
+        Assert.Equal(0, y); Assert.Equal(280, h);
+        Assert.Equal(280.0 * 359 / 405, w, 3); Assert.Equal(359.0 / 405, w / h, 3);
+        Assert.Equal(330, x + w / 2, 3);
+        Assert.True(f.Y - 0.08 * f.H >= y && f.Y + f.H <= y + h);
+    }
+
+    [Fact] public void A_landscape_window_keeps_the_line_when_the_face_would_not_fit_above_it()
+    {
+        var f = new FaceDet(300, 150, 60, 100, 0, []);                      // face y 150..250: the line at 200 crosses it
+        var plain = EntryPictures.Window(640, 360, f);
+        Assert.Equal(plain, EntryPictures.Window(640, 360, f, [200, 200, 240, 40]));
+        var g = new FaceDet(300, 60, 60, 80, 0, []);
+        Assert.Equal(EntryPictures.Window(640, 360, g), EntryPictures.Window(640, 360, g, [10, 280, 40, 30]));   // a line outside the window's columns: untouched
+        Assert.Equal(EntryPictures.Window(640, 360, g), EntryPictures.Window(640, 360, g, null));
+    }
+
     [Fact] public void A_portrait_still_keeps_the_full_width_window()
     {
         var f = new FaceDet(120, 100, 120, 160, 0, []);
