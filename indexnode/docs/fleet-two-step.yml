@@ -1,0 +1,128 @@
+# IndexNode two-step fleet (DRAFT, not wired: the owner moves it to ref12labs/webbox .github/workflows/). Runner nodes never talk to Azure (designs/r2-staging.md):
+#   claim (the only step with the table SAS) -> compute (no storage variable in its environment; refuses to start otherwise) -> upload (NODE_KEY + stage URL only) -> node log artifact.
+# Two job kinds: "downloader" (behind NordVPN, --download-only: video + sample files) and "compute" (no VPN, --video stage: pulls the video from R2 staging).
+# Repo secrets: NORDVPN_ACCESS_TOKEN (downloader only), INDEXNODE_CLAIM_SAS (table SAS, claim step only), INDEXNODE_CHECK_TOKEN, STAGE_NODE_KEY.
+# NOTE: `indexnode queue claim` currently only LISTS candidates (no reservation rows yet); the D1 Worker replaces it without changing compute/upload.
+name: fleet-two-step
+run-name: two-step ${{ inputs.kind }} ${{ inputs.run }} (${{ inputs.version }})
+on:
+  workflow_dispatch:
+    inputs:
+      kind: { description: "downloader | compute", required: true, default: "compute", type: string }
+      run: { description: "run name", required: true, type: string }
+      claim: { description: "items to claim", required: true, default: "25", type: string }
+      version: { description: "IndexNode release: latest or x.y.z", required: true, default: "latest", type: string }
+      stage_url: { description: "dh-stage Worker base URL", required: true, type: string }
+      mean_version: { description: "global mean version (compute)", required: false, default: "1", type: string }
+permissions: {}
+jobs:
+  node:
+    runs-on: [relay-linux, 'run-${{ github.run_id }}']
+    timeout-minutes: 350
+    env:
+      KIND: ${{ inputs.kind }}
+      RUN: ${{ inputs.run }}
+      CLAIM: ${{ inputs.claim }}
+      VERSION: ${{ inputs.version }}
+      STAGE_URL: ${{ inputs.stage_url }}
+      MEAN_VERSION: ${{ inputs.mean_version }}
+    steps:
+      - name: Check inputs and start time
+        run: |
+          set -euo pipefail
+          [[ "$KIND" =~ ^(downloader|compute)$ ]] || { echo "bad kind"; exit 1; }
+          [[ "$RUN" =~ ^[a-z0-9]{1,20}$ ]] || { echo "bad run name"; exit 1; }
+          [[ "$CLAIM" =~ ^[0-9]{1,3}$ ]] || { echo "bad claim"; exit 1; }
+          [[ "$VERSION" =~ ^(latest|[0-9]+\.[0-9]+\.[0-9]+)$ ]] || { echo "bad version"; exit 1; }
+          [[ "$STAGE_URL" =~ ^https://[a-zA-Z0-9./-]+$ ]] || { echo "bad stage_url"; exit 1; }
+          START=$(date +%s); echo "START=$START" >> "$GITHUB_ENV"
+          # drain at start + 320 min: no new item starts after it, the one in flight finishes, upload runs in the last 30 min
+          echo "DRAIN_AT=$(date -u -d @$((START + 320*60)) +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
+      - name: IndexNode release (sha256 checked)
+        run: |
+          set -euo pipefail
+          mkdir -p ~/bin ~/dl; cd ~/dl
+          if [ "$VERSION" = latest ]; then
+            L=https://github.com/lancec-codebox/appbox/releases/download/indexnode-latest; N=indexnode-linux-x64; ok=
+            for i in 1 2 3 4 5; do
+              curl -sfL --retry 3 -o latest.json $L/latest.json && curl -sfL --retry 3 -o $N $L/$N || { echo "download failed (try $i of 5)"; sleep 30; continue; }
+              V=$(python3 -c 'import json;print(json.load(open("latest.json"))["version"])'); H=$(python3 -c 'import json;print(json.load(open("latest.json"))["assets"]["indexnode-linux-x64"])')
+              if [ "$(sha256sum $N|cut -d' ' -f1)" = "$H" ]; then ok=1; break; fi
+              echo "sha256 mismatch for $V (try $i of 5)"; [ $i = 5 ] || sleep 30
+            done
+            [ -n "$ok" ] && echo "sha256 ok (latest = $V)" || { echo "no verified indexnode-latest"; exit 1; }
+          else
+            V=$VERSION; N=indexnode-$V-linux-x64; B=https://github.com/lancec-codebox/appbox/releases/download/indexnode-v$V
+            curl -sfLo $N $B/$N; curl -sfLo $N.sha256 $B/$N.sha256
+            [ "$(sha256sum $N|cut -d' ' -f1)" = "$(cut -d' ' -f1 $N.sha256)" ] && echo "sha256 ok ($V)" || { echo "sha256 MISMATCH"; exit 1; }
+          fi
+          install -m755 $N ~/bin/indexnode; ~/bin/indexnode --version
+      # ---- downloader only: yt-dlp + the VPN (copied from fleet-downloaders.yml, one node) ----
+      - name: yt-dlp + deno (downloader)
+        if: env.KIND == 'downloader'
+        run: |
+          set -euo pipefail
+          python3 -m venv ~/ytvenv; ~/ytvenv/bin/pip install -q -U "yt-dlp[default]"
+          cd ~/dl; curl -sfLo deno.zip https://github.com/denoland/deno/releases/latest/download/deno-x86_64-unknown-linux-gnu.zip && unzip -qo deno.zip -d ~/bin
+          ~/ytvenv/bin/yt-dlp --version
+      - name: VPN container (downloader)
+        if: env.KIND == 'downloader'
+        env:
+          NORD: ${{ secrets.NORDVPN_ACCESS_TOKEN }}
+        run: |
+          set -euo pipefail
+          [ -n "$NORD" ] || { echo "missing repo secret NORDVPN_ACCESS_TOKEN"; exit 1; }
+          umask 077; mkdir -p ~/secrets; printf 'user = "token:%s"\n' "$NORD" > ~/secrets/nord.curl
+          KEY=$(curl -sf -K ~/secrets/nord.curl https://api.nordvpn.com/v1/users/services/credentials | python3 -c 'import sys,json;print(json.load(sys.stdin)["nordlynx_private_key"])')
+          echo "::add-mask::$KEY"
+          docker rm -f vpn-1 >/dev/null 2>&1 || true
+          docker run -d --name vpn-1 --cap-add NET_ADMIN --device /dev/net/tun \
+            -e VPN_SERVICE_PROVIDER=nordvpn -e VPN_TYPE=wireguard -e WIREGUARD_PRIVATE_KEY="$KEY" \
+            -e SERVER_COUNTRIES="Canada" -e SERVER_CITIES="Vancouver" -e HTTPPROXY=on -p 127.0.0.1:8888:8888 qmcgaw/gluetun >/dev/null
+          for i in $(seq 90); do [ "$(docker inspect -f '{{.State.Health.Status}}' vpn-1)" = healthy ] && break; sleep 2; done
+          # no VPN exit, no download: the node would reach YouTube from the runner's own address
+          curl -s -m 20 -x http://127.0.0.1:8888 https://ipinfo.io/json | python3 -c 'import sys,json;d=json.load(sys.stdin);print("vpn exit:",d.get("org"),d.get("city"),d.get("country"))' || { echo "no VPN exit"; exit 1; }
+          printf '#!/usr/bin/env bash\nexport PATH=$HOME/bin:$PATH\nexec $HOME/ytvenv/bin/yt-dlp --proxy http://127.0.0.1:8888 "$@"\n' > ~/bin/ytdlp-proxy; chmod +x ~/bin/ytdlp-proxy
+      # ---- claim: the ONLY step that holds the table SAS; it writes list.json and nothing else leaves it ----
+      - name: Claim list
+        env:
+          INDEXNODE_MEDIA_TABLE_SAS_URL: ${{ secrets.INDEXNODE_CLAIM_SAS }}
+          INDEXNODE_CHECK_TOKEN: ${{ secrets.INDEXNODE_CHECK_TOKEN }}
+        run: |
+          set -euo pipefail
+          export PATH=$HOME/bin:$PATH INDEXNODE_CONFIG_DIR=$HOME/.config/indexnode-claim; mkdir -p "$INDEXNODE_CONFIG_DIR" ~/work
+          indexnode queue claim --n "$CLAIM" --out ~/work/list.json
+          python3 -c 'import json;print(len(json.load(open("/home/runner/work/list.json"))),"item(s) claimed")' 2>/dev/null || true
+      # ---- compute: no storage variable here (the step refuses to start otherwise), no config with a SAS ----
+      - name: Compute
+        run: |
+          set -uo pipefail
+          export PATH=$HOME/bin:$PATH INDEXNODE_CONFIG_DIR=$HOME/.config/indexnode-compute; mkdir -p "$INDEXNODE_CONFIG_DIR"
+          extra=""
+          if [ "$KIND" = downloader ]; then
+            indexnode config set ytdlp.command "$HOME/bin/ytdlp-proxy" >/dev/null
+            extra="--download-only"
+          else
+            extra="--video stage --stage-url $STAGE_URL --node-key-env NODE_KEY --mean-file $HOME/work/mean.f32 --mean-version $MEAN_VERSION"
+          fi
+          indexnode node compute --work ~/work/list.json --out ~/work/out --drain-at "$DRAIN_AT" $extra 2>&1 | tee -a ~/work/node.log
+          exit ${PIPESTATUS[0]}
+        env:
+          NODE_KEY: ${{ secrets.STAGE_NODE_KEY }}
+      # ---- upload: the node key and the stage URL only ----
+      - name: Upload to R2 staging
+        if: always()
+        env:
+          NODE_KEY: ${{ secrets.STAGE_NODE_KEY }}
+        run: |
+          set -uo pipefail
+          export PATH=$HOME/bin:$PATH
+          indexnode node upload --from ~/work/out --stage-url "$STAGE_URL" --node-key-env NODE_KEY 2>&1 | tee -a ~/work/node.log
+          exit ${PIPESTATUS[0]}
+      - name: Node log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: node-log-${{ inputs.kind }}-${{ inputs.run }}
+          path: ~/work/node.log
+          if-no-files-found: ignore
