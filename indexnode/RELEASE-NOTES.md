@@ -1,3 +1,7 @@
+## 0.13.222
+
+Face pairing and repairs. A face pairer in the describe stage (exclusions, lift scoring) with an alias question; a shared-face answer (same face, different people) and a shared-face question for any main pair; a subtitle-aware landscape cover window and landscape finder. New `describe repair-faces` and `describe repair-pictures` commands (dry run by default, `--apply` writes; RepairRecord). Carried since 0.13.220 and not yet rolled out: the cast roster fix (Cast.ResolveByName / MapNames), the two-step node (`node compute` / `node upload`, queue claim reservations), source classify (source verdicts, not-drama halts the source, `source verdict set`, classify default copilot/gpt-6-luna), and the D1 table client behind INDEXNODE_TABLE_URL (`queue` command, OneReaderGuard entry, queue-live-test tool). The compute step also refuses credential-shaped environment variables. No rollout.
+
 ## 0.13.221
 
 Classify at the source: a source (channel or playlist) gets a verdict of drama, not-drama or mixed from per-upload evidence (micro-drama target and negative list, an evidence cap, the AI probe counted as information). A not-drama verdict halts the source; the operator can override it with `indexnode sources verdict set`. The classify default is copilot with gpt-6-luna. See indexnode/docs/media-table.md (verdictCap).
