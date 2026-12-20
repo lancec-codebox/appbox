@@ -13,7 +13,7 @@ public static class RepairFacesCommand
 {
     public const int StepBudget = 40;
 
-    sealed record Loaded(string Upload, TableRow Row, JsonArray Cast, JsonArray Faces, JsonArray Claims, Dictionary<int, List<double>> Samples, string? Pov);
+    sealed record Loaded(string Upload, TableRow Row, JsonArray Cast, JsonArray Faces, JsonArray Claims, Dictionary<int, List<double>> Samples, string? Pov, string Plot = "");
 
     public static async Task<int> RunAsync(Args a)
     {
@@ -57,7 +57,7 @@ public static class RepairFacesCommand
             {
                 using var step = StoreMeter.Current.BeginStep(StepBudget, "repair-faces " + id, "repair-faces", id);
                 var l = await LoadAsync(store, table, paths, id, ct);
-                var o = RepairFaces.Repair(l.Cast, l.Faces, l.Claims, l.Samples, l.Pov, q => alias.Ask(q));
+                var o = RepairFaces.Repair(l.Cast, l.Faces, l.Claims, l.Samples, l.Pov, q => alias.Ask(q), null, l.Plot);
                 dramas++; rowsChanged += o.Changes.Count; leadsChanged += o.LeadChanges; aliases += o.Pairing.AliasQuestions.Count; merged += o.Merges;
                 var rep = new JsonObject { ["upload"] = id, ["pov"] = l.Pov, ["entryVersion"] = l.Row.Num("entryVersion"), ["dryRun"] = dry, ["storeReads"] = store.Reads };
                 foreach (var kv in o.Report) rep[kv.Key] = kv.Value?.DeepClone();
@@ -89,7 +89,7 @@ public static class RepairFacesCommand
 
     static async Task<Loaded> LoadAsync(OpCountingStore store, IMediaTable table, Paths paths, string id, CancellationToken ct)
     {
-        var row = await table.GetAsync(MediaTables.Upload, id, ["entryCast", "entryFaces", "entryTags", "entryVersion", "entryClaimsBlob", "entryProblems", "entryCover", "entryCoverCast"], ct) ?? throw new InvalidOperationException($"{id}: no upload row");
+        var row = await table.GetAsync(MediaTables.Upload, id, ["entryCast", "entryFaces", "entryTags", "entryVersion", "entryClaimsBlob", "entryPlotOutline", "entryPlotBlob", "entryProblems", "entryCover", "entryCoverCast"], ct) ?? throw new InvalidOperationException($"{id}: no upload row");
         if (row.Num("entryVersion") is not { } v || v < 1) throw new InvalidOperationException($"{id}: no entry");
         var cast = JsonNode.Parse(row.Str("entryCast") ?? "[]") as JsonArray ?? [];
         var faces = JsonNode.Parse(row.Str("entryFaces") ?? "[]") as JsonArray ?? [];
@@ -98,7 +98,8 @@ public static class RepairFacesCommand
         var cb = (await store.GetAsync(paths.Video(id, row.Str("entryClaimsBlob") is { Length: > 0 } cbn ? cbn : "entry/claims.en.json"), ct))?.Data ?? throw new InvalidOperationException($"{id}: no entry/claims.en.json");
         var claims = (JsonNode.Parse(cb) as JsonObject)?["claims"] as JsonArray ?? [];
         var samples = await ReadSamplesAsync(store, paths, id, ct);
-        return new Loaded(id, row, cast, faces, claims, samples, pov);
+        var plot = row.Str("entryPlotOutline") is { Length: > 0 } po ? po : row.Str("entryPlotBlob") is { Length: > 0 } pb ? System.Text.Encoding.UTF8.GetString((await store.GetAsync(paths.Video(id, pb), ct))?.Data ?? []) : "";
+          return new Loaded(id, row, cast, faces, claims, samples, pov, plot);
     }
 
     /// <summary>cast/faces.json from cast.zip: the end record, the central directory and that one member by byte range (a ghost is hydrated by the first read).</summary>
@@ -148,18 +149,14 @@ public static class RepairFacesCommand
                 : [new ReviewerEndpoint { Name = "hexad", BaseUrl = url, Model = a.Get("alias-model") ?? "gpt-6.2-sol-1", Protocol = AiConfig.ApiChat, Credential = a.Get("alias-base-url") != null ? "none" : "env:HEXAD_GATEWAY_KEY" }];
         }
 
-        public static string Prompt(FacePairer.AliasQuestion q) =>
-            "Two names from the roster of ONE Chinese short drama have the same best-matching face cluster on screen. Decide whether they are the same person under two names (an alias, a disguise, a title, a later reveal) or two different people.\n\n"
-            + $"Name A: {q.KeepName} ({q.KeepId})\nClaims naming A:\n" + (q.KeepClaims.Count > 0 ? string.Join("\n", q.KeepClaims.Select(c => "- " + c)) : "- (none)")
-            + $"\n\nName B: {q.DropName} ({q.DropId})\nClaims naming B:\n" + (q.DropClaims.Count > 0 ? string.Join("\n", q.DropClaims.Select(c => "- " + c)) : "- (none)")
-            + $"\n\nThe shared face looks: {q.Looks}.\n\nCall record_alias: same = true only when the claims show A and B are the same person; why in one sentence.";
+        public static string Prompt(FacePairer.AliasQuestion q) => FacePairer.AliasPrompt(q);
 
         public bool? Ask(FacePairer.AliasQuestion q)
         {
             try
             {
                 var r = ReviewerEndpoints.CallAsync(list, http, "low", null, Environment.GetEnvironmentVariable, Prompt(q), "alias", CancellationToken.None).GetAwaiter().GetResult();
-                if (r.Answer?["same"] is JsonValue v && v.TryGetValue<bool>(out var b)) return b;
+                if (FacePairer.AliasVerdict(r.Answer, q) is { } b) return b;
                 Console.Error.WriteLine("alias: no answer: " + Redact(string.Join("; ", r.Tried)));
             }
             catch (Exception e) { Console.Error.WriteLine("alias: call failed: " + Redact(e.Message)); }

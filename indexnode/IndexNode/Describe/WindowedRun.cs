@@ -399,12 +399,9 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
     /// <summary>Face pairing v1: the alias question, one short call (record_alias) to the fix-up reviewer list. Null when no endpoint answered.</summary>
     public async Task<bool?> AliasCallAsync(FacePairer.AliasQuestion q, CancellationToken ct)
     {
-        var prompt = "Two names from the roster of ONE Chinese short drama have the same best-matching face cluster on screen. Decide whether they are the same person under two names (an alias, a disguise, a title, a later reveal) or two different people.\n\n"
-            + $"Name A: {q.KeepName} ({q.KeepId})\nClaims naming A:\n" + (q.KeepClaims.Count > 0 ? string.Join("\n", q.KeepClaims.Select(c => "- " + c)) : "- (none)")
-            + $"\n\nName B: {q.DropName} ({q.DropId})\nClaims naming B:\n" + (q.DropClaims.Count > 0 ? string.Join("\n", q.DropClaims.Select(c => "- " + c)) : "- (none)")
-            + $"\n\nThe shared face looks: {q.Looks}.\n\nCall record_alias: same = true only when the claims show A and B are the same person; why in one sentence.";
+        var prompt = FacePairer.AliasPrompt(q);
         var (a, _, _, _) = await ReviewAsync(cfg.FixupList(), cfg.FixupKey, cfg.FixupEffort, prompt, "alias", ct);
-        return a.Answer?["same"] is JsonValue v && v.TryGetValue<bool>(out var b) ? b : null;
+        return FacePairer.AliasVerdict(a.Answer, q);
     }
 
     /// <summary>
