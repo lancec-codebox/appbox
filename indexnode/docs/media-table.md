@@ -111,6 +111,7 @@ One merge per full listing (the import writes `kind`, `name`, `present` and `las
 | `schedule` | once, off, dynamic, an interval or daily@hh:mm; empty = dynamic |
 | `trusted` | true: its uploads skip the AI classify (the rules still apply) |
 | `halted`, `haltReason` | true while the source is halted, and why |
+| `verdict`, `verdictAt`, `verdictReason`, `verdictModel`, `verdictSample` | 0.13.220: the AI's verdict on the whole source (drama: rules only, as trusted; not-drama: halted; mixed: per-upload classify), when, why in one line, by which model, and how many titles were judged. Trusted and halted set by the owner win over it |
 | `subscribers` | a channel's subscriber count, written by the listing that reported it |
 | `lookBack` | how many of a channel's newest members the walk takes (0 = all: a playlist) |
 | `maxHeight` | the height its downloads ask for |

@@ -301,6 +301,12 @@ public sealed class JobDescriptor
     public int? Found { get; set; }
     /// <summary>0.13.124, on a source: the owner trusts it, so its uploads skip the AI classify (the rules still apply). See SourceAdmin.</summary>
     public bool? Trusted { get; set; }
+    /// <summary>0.13.220, on a source: the verdict on the whole source (drama | not-drama | mixed), when it was given, why (one line), by which model and how many titles were judged. See SourceVerdict.</summary>
+    public string? Verdict { get; set; }
+    public string? VerdictAt { get; set; }
+    public string? VerdictReason { get; set; }
+    public string? VerdictModel { get; set; }
+    public int? VerdictSample { get; set; }
     /// <summary>On a download job: the watch job that found the video.</summary>
     public string? Source { get; set; }
     /// <summary>0.13.128, on a channel source: its subscriber count as its last listing reported it (the walk takes channels with more subscribers first). Null: not known.</summary>
@@ -390,6 +396,8 @@ public sealed class RunResult
     /// <summary>0.13.151: the channel's @handle and title, when the listing gave them.</summary>
     public string? Handle { get; set; }
     public string? ChannelTitle { get; set; }
+    /// <summary>0.13.220: the AI's verdict on the source, asked by the listing node when the source had none (see SourceVerdict).</summary>
+    public SourceVerdict.Result? Verdict { get; set; }
     public const int InlineMax = 8_000;   // 0.13.117: a full listing is big; the done line (body + result) must stay under JobQueue.MaxLineBytes (16 KiB)
 }
 

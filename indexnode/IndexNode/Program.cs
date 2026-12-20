@@ -58,6 +58,7 @@ public static class Program
         indexnode sources add <url> [--every 1d|6h|daily@03:00] [--backfill N] [--follow-channels] [--tabs videos|videos,shorts (default videos)] [--max-height 480] [--priority N]
         indexnode sources mark-unavailable [--dry-run] [--per-minute N]   (0.13.156, one-off: stamps what is already known as no longer available: failed / turned-down entries whose error says so, members with goneAt, the latest availability sweep; counts by reason and source; --per-minute paces it and it may go above the box limit)
         indexnode sources import-members [--dry-run] [--per-minute N]   (0.13.117, one-off; --per-minute paces the reads and writes under a box's storage limit: every sources/<id>/members.json becomes member-<id> rows and a source row in the media table; idempotent; the files stay)
+        indexnode sources classify [--dry-run] [--limit N] [--ids <file>] [--redo] [--out-local <dir>] [--write]   (0.13.220: the verdict drama | not-drama | mixed on each source that has none, several sources to an AI call; --dry-run / --out-local write nothing to the store or the table and print each verdict with the per-upload classify's accepted / rejected counts)
         indexnode sources walk --dry-run [--min-priority N] [--out-local <dir>]   (0.13.156: what the walk would queue per source (members, never queued, would queue, unavailable by reason) and the table reads; reads only, writes nothing; the service queues them itself)
         indexnode sources migrate-seen [--dry-run]   (0.13.2: seen.json ids become members of members.json, then seen.json goes; a refresh does it for its own source on first touch)
         indexnode sources set-tabs videos|videos,shorts --all [--dry-run]   (0.13.2: the tabs of every followed source; the default is videos only)
@@ -436,6 +437,11 @@ public static class Commands
         var ai = AiConfig.Resolve(cfg.Ai, k => a.Get(k), Environment.GetEnvironmentVariable);
         Redact.Register(ai.Key);
         ProcessStage.Ai = ai;
+        if (ai.Configured && ai.TextModel is { } vModel)
+        {   // 0.13.220: a listing on this node asks for the source's verdict when the source has none
+            var vHttp = NewHttp(); var vChat = new AiClient(vHttp, ai);
+            SourceVerdict.Ai = async (p, ct) => (await vChat.JsonAsync(vModel, System.Text.Json.Nodes.JsonValue.Create(p)!, "submit_source_verdicts", ct), vModel);
+        }
         if (a.Get("ai-review-every") is { } reviewEvery)
         {   // 0.13.121 (owner 2026-12-01: the probe nominates, the AI review decides): this node also runs the AI review pass on that interval. It needs the AI endpoint and store access
             // (the host's classify node); a downloader on a runner must not have it. One node only: two would ask the models about the same holds.
@@ -579,6 +585,8 @@ public static class Commands
                 Console.WriteLine($"{(created ? "added " : "exists")} {job.JobId}  {job.Kind}  {job.Name}  schedule={Schedule.Of(job).Describe()} backfill={(job.Backfill?.ToString() ?? "all")} followChannels={job.FollowChannels}{(created ? "  lookup due now (priority " + Protocol.RefreshNowPriority + ")" : "")}");
                 return 0;
             }
+            case "classify":
+                return await SourceClassifyCommand.RunAsync(a, cfg, store, paths, http, queue);   // 0.13.220: the verdict on each source (see SourceVerdict)
             case "import-members":
             {
                 // 0.13.117 (one-off): every sources/<id>/members.json becomes member-<id> rows and a source row in the media table
