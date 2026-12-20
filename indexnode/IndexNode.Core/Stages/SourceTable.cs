@@ -22,7 +22,7 @@ public static class SourceTable
     public static readonly string[] MemberFields = ["firstSeen", "lastSeen", "misses", "goneAt", "title", "duration", "channelId", "pub", "pubSource", "unavailableAt", "unavailableReason", "unavailableFrom", "availableAgainAt"];
     /// <summary>The properties of a source row.</summary>
     /// <summary>0.13.134: the settings of a source on its row (every source has a row, listed or not): what the walk from the table orders and limits by. See TableWalk.ConfigOf.</summary>
-    public static readonly string[] ConfigFields = ["priority", "url", "ytId", "tabs", "schedule", "trusted", "halted", "haltReason", "subscribers", "lookBack", "maxHeight", "verdict", "verdictAt", "verdictReason", "verdictModel", "verdictSample"];
+    public static readonly string[] ConfigFields = ["priority", "url", "ytId", "tabs", "schedule", "trusted", "halted", "haltReason", "subscribers", "lookBack", "maxHeight", "verdict", "verdictAt", "verdictReason", "verdictModel", "verdictSample", "verdictCap"];
     public static readonly string[] SourceFields = ["kind", "name", "lastFullAt", "listed", "present", "unavailable", "cWaiting", "cUnknown", "cShort", "countsAt", "added", "missed", "gone", "returned", "shortListing", "lastResult", .. ConfigFields];
     /// <summary>What a takedown adds to the upload row.</summary>
     public static readonly string[] UploadFields = ["goneAt", "goneFrom", "unavailableAt", "unavailableReason", "unavailableFrom", "availableAgainAt"];

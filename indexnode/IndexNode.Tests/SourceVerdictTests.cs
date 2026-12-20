@@ -121,4 +121,18 @@ public class SourceVerdictTests
         var j1 = await Run(null); Assert.Equal(1, asked); Assert.Equal(("drama", "mm", 1), (j1.Result!.Verdict!.Verdict, j1.Result.Verdict.Model, j1.Result.Verdict.Sample));
         var j2 = await Run("mixed"); Assert.Equal(1, asked); Assert.Null(j2.Result!.Verdict);   // it has one: not asked again
     }
+
+    [Fact]
+    public void Cap_limits_notdrama_and_ai_by_evidence()
+    {
+        SourceVerdict.Item It(string name, SourceVerdict.Facts f) => new("x", "channel", name, null, [("t", 60.0)], null, f);
+        SourceVerdict.Result R(string v) => new() { Verdict = v, Reason = "model reason" };
+        var a = SourceVerdict.Cap(R("not-drama"), It("n", new(1, 0, 0)));
+        Assert.Equal(("mixed", "model reason"), (a.Verdict, a.Reason)); Assert.StartsWith("accepted", a.Cap);
+        Assert.Equal("not-drama", SourceVerdict.Cap(R("not-drama"), It("n", new(0, 0, 0))).Verdict);
+        var b = SourceVerdict.Cap(R("ai"), It("n", new(0, 1, 3))); Assert.Equal("mixed", b.Verdict); Assert.StartsWith("ai-evidence", b.Cap);
+        Assert.Equal("ai", SourceVerdict.Cap(R("ai"), It("n", new(0, 2, 4))).Verdict);
+        Assert.Equal("ai", SourceVerdict.Cap(R("ai"), It("AIGC dramas", new(0, 0, 0))).Verdict);
+        Assert.Equal("drama", SourceVerdict.Cap(R("drama"), It("n", new(0, 0, 0))).Verdict);
+    }
 }
