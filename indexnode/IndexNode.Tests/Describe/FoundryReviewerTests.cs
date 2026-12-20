@@ -37,7 +37,7 @@ public class FoundryReviewerTests
         var c = Cfg();
         var l = c.FixupList();
         Assert.Equal(["wupeter3", "copilot"], l.Select(e => e.Name));
-        Assert.Equal(("https://wupeter-wus3-resource.openai.azure.com/openai/v1", "gpt-6.2-sol-1", "responses", "azure:PROVIDER_WUPETER3_KEY;file:Q:/src/specs/wupeter3-key.txt"), (l[0].BaseUrl, l[0].Model, l[0].Protocol, l[0].Credential));
+        Assert.Equal(("https://wupeter-wus3-resource.openai.azure.com/openai/v1", "gpt-6.2-sol-1", "responses", "entra"), (l[0].BaseUrl, l[0].Model, l[0].Protocol, l[0].Credential));
         Assert.Equal(("copilot", "gpt-6.2-sol"), (l[1].BaseUrl, l[1].Model));
         Assert.Equal(l.Select(e => e.Name), c.RepairList().Select(e => e.Name));
         Assert.Equal("high", c.FixupEffort);
@@ -185,8 +185,9 @@ public class FoundryReviewerTests
                 var (fx, sk, _) = await run.FixupCallAsync("p", CancellationToken.None); Assert.Null(sk);
                 return (au, ak);
             }
-            Assert.Equal((null, "env-key"), await Once(k => k == "PROVIDER_WUPETER3_KEY" ? "env-key" : null, _ => "file-key"));
-            Assert.Equal((null, "file-key"), await Once(_ => null, f => f == ReviewerEndpoints.Wupeter3KeyFile ? "file-key\n" : null));
+            // 2026-12-20: the default wupeter3 entry is Entra only; a key in the environment or in the key file is never sent (the resource answers 403 AuthenticationTypeDisabled to a key)
+            Assert.Equal(("Bearer entra-tok", null), await Once(k => k == "PROVIDER_WUPETER3_KEY" ? "env-key" : null, _ => "file-key"));
+            Assert.Equal(("Bearer entra-tok", null), await Once(_ => null, f => f == ReviewerEndpoints.Wupeter3KeyFile ? "file-key\n" : null));
             Assert.Equal(("Bearer entra-tok", null), await Once(_ => null, _ => null));
         }
         finally { FoundryAuth.Source = null; FoundryAuth.Reset(); ReviewerEndpoints.ReadKeyFile = null; }
