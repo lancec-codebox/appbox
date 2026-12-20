@@ -115,15 +115,15 @@ public class AiConfigTests
     }
 
     [Fact]
-    public async Task Auto_routes_a_prefixed_gpt_model_to_responses_and_the_default_model_is_wupeter_gpt_6_luna()
+    public async Task Auto_routes_a_prefixed_gpt_model_to_responses_and_the_default_model_is_copilot_gpt_6_luna()
     {
         var fake = new Fake(LunaServer);
         var c = new AiClient(new HttpClient(fake), new AiConfig { BaseUrl = "http://gw/v1", TextModel = "wupeter/gpt-6-luna" });
         await c.TextAsync(default);
         Assert.Equal(["/v1/responses"], fake.Seen.Select(s => s.Path));
-        Assert.True(AiClient.IsGpt("wupeter/GPT-6-luna")); Assert.False(AiClient.IsGpt("wupeter/DeepSeek-V4"));
+        Assert.True(AiClient.IsGpt("wupeter/GPT-6-luna")); Assert.True(AiClient.IsGpt("copilot/gpt-6-luna")); Assert.False(AiClient.IsGpt("wupeter/DeepSeek-V4"));
         var d = AiConfig.Resolve(null, _ => null, _ => null);
-        Assert.Equal("wupeter/gpt-6-luna", d.TextModel); Assert.Equal("wupeter/gpt-6-luna", d.VisionModel);
+        Assert.Equal("copilot/gpt-6-luna", d.TextModel); Assert.Equal("copilot/gpt-6-luna", d.VisionModel);   // 2026-12-19: through Copilot, no wupeter fallback
         var o = AiConfig.Resolve(new AiConfig { TextModel = "mine" }, _ => null, _ => null);
         Assert.Equal("mine", o.TextModel);
     }

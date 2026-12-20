@@ -584,7 +584,9 @@ public static class Commands
                 Console.WriteLine($"{(created ? "added " : "exists")} {job.JobId}  {job.Kind}  {job.Name}  schedule={Schedule.Of(job).Describe()} backfill={(job.Backfill?.ToString() ?? "all")} followChannels={job.FollowChannels}{(created ? "  lookup due now (priority " + Protocol.RefreshNowPriority + ")" : "")}");
                 return 0;
             }
-            case "classify":
+            case "verdict" when a.Positional.ElementAtOrDefault(1) == "set":
+                  return await SourceClassifyCommand.SetAsync(a, store, paths, queue);   // the operator's verdict (never overwritten by the model)
+              case "classify":
                 return await SourceClassifyCommand.RunAsync(a, cfg, store, paths, http, queue);   // 0.13.220: the verdict on each source (see SourceVerdict)
             case "import-members":
             {

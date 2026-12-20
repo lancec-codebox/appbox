@@ -51,7 +51,7 @@ public static class TableWalk
             ["kind"] = playlist ? "playlist" : "channel", ["name"] = j?.Name ?? id, ["priority"] = SourceWalk.PriorityOf(refresh), ["url"] = SourceAdmin.UrlOf(j, id), ["ytId"] = j?.Id ?? (id.Length > 3 ? id[3..] : id),
             ["tabs"] = string.Join(",", j?.Tabs ?? []), ["schedule"] = j?.Schedule ?? j?.Every ?? "", ["trusted"] = j?.Trusted == true, ["halted"] = halted, ["haltReason"] = halted ? refresh.LastError ?? "" : "",
             ["lookBack"] = playlist ? 0 : Math.Max(RefreshStage.ChannelFirstList, j?.Backfill ?? 0), ["maxHeight"] = j?.MaxHeight ?? 480,
-            ["verdict"] = j?.Verdict ?? "", ["verdictAt"] = j?.VerdictAt ?? "", ["verdictReason"] = j?.VerdictReason ?? "", ["verdictModel"] = j?.VerdictModel ?? "", ["verdictCap"] = j?.VerdictCap ?? "", ["verdictSample"] = j?.VerdictSample ?? 0,
+            ["verdict"] = j?.Verdict ?? "", ["verdictAt"] = j?.VerdictAt ?? "", ["verdictReason"] = j?.VerdictReason ?? "", ["verdictModel"] = j?.VerdictModel ?? "", ["verdictCap"] = j?.VerdictCap ?? "", ["verdictBy"] = j?.VerdictBy ?? "", ["verdictAiHeld"] = j?.VerdictAiHeld, ["verdictAiProbed"] = j?.VerdictAiProbed, ["verdictSample"] = j?.VerdictSample ?? 0,
         };
         // the subscriber count is written to the row by the listing that brings it (the row is its home); the queue's entry is not asked for it
     }
@@ -62,7 +62,7 @@ public static class TableWalk
         ["kind"] = r.Str("kind") ?? "", ["name"] = r.Str("name") ?? "", ["priority"] = (int)(r.Num("priority") ?? 0), ["url"] = r.Str("url") ?? "", ["ytId"] = r.Str("ytId") ?? "",
         ["tabs"] = r.Str("tabs") ?? "", ["schedule"] = r.Str("schedule") ?? "", ["trusted"] = r.Bool("trusted") ?? false, ["halted"] = r.Bool("halted") ?? false, ["haltReason"] = r.Str("haltReason") ?? "",
         ["subscribers"] = (long)(r.Num("subscribers") ?? 0), ["lookBack"] = (int)(r.Num("lookBack") ?? 0), ["maxHeight"] = (int)(r.Num("maxHeight") ?? 480),
-        ["verdict"] = r.Str("verdict") ?? "", ["verdictAt"] = r.Str("verdictAt") ?? "", ["verdictReason"] = r.Str("verdictReason") ?? "", ["verdictModel"] = r.Str("verdictModel") ?? "", ["verdictCap"] = r.Str("verdictCap") ?? "", ["verdictSample"] = (int)(r.Num("verdictSample") ?? 0),
+        ["verdict"] = r.Str("verdict") ?? "", ["verdictAt"] = r.Str("verdictAt") ?? "", ["verdictReason"] = r.Str("verdictReason") ?? "", ["verdictModel"] = r.Str("verdictModel") ?? "", ["verdictCap"] = r.Str("verdictCap") ?? "", ["verdictBy"] = r.Str("verdictBy") ?? "", ["verdictAiHeld"] = r.Num("verdictAiHeld"), ["verdictAiProbed"] = r.Num("verdictAiProbed"), ["verdictSample"] = (int)(r.Num("verdictSample") ?? 0),
     };
 
     public static Src SrcOf(string id, JsonObject config, string? lastFullAt)

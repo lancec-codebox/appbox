@@ -237,7 +237,7 @@ public sealed class AiConfig
     [System.Text.Json.Serialization.JsonIgnore] public string? KeyHeader { get; set; }
 
     public const string ApiChat = "chat", ApiResponses = "responses", ApiAuto = "auto";
-    public const string DefaultModel = "wupeter/gpt-6-luna";
+    public const string DefaultModel = "copilot/gpt-6-luna";
     public static bool ValidApi(string? v) => v is null or ApiChat or ApiResponses or ApiAuto;
     public string EffectiveApi => string.IsNullOrWhiteSpace(Api) ? ApiAuto : Api.Trim().ToLowerInvariant();
 

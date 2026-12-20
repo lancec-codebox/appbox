@@ -123,16 +123,25 @@ public class SourceVerdictTests
     }
 
     [Fact]
-    public void Cap_limits_notdrama_and_ai_by_evidence()
+    public void Cap_never_halts_a_source_with_an_accepted_upload_and_ai_is_not_a_verdict()
     {
-        SourceVerdict.Item It(string name, SourceVerdict.Facts f) => new("x", "channel", name, null, [("t", 60.0)], null, f);
+        SourceVerdict.Item It(SourceVerdict.Facts f) => new("x", "channel", "n", null, [("t", 60.0)], null, f);
         SourceVerdict.Result R(string v) => new() { Verdict = v, Reason = "model reason" };
-        var a = SourceVerdict.Cap(R("not-drama"), It("n", new(1, 0, 0)));
+        var a = SourceVerdict.Cap(R("not-drama"), It(new(1, 0, 0)));
         Assert.Equal(("mixed", "model reason"), (a.Verdict, a.Reason)); Assert.StartsWith("accepted", a.Cap);
-        Assert.Equal("not-drama", SourceVerdict.Cap(R("not-drama"), It("n", new(0, 0, 0))).Verdict);
-        var b = SourceVerdict.Cap(R("ai"), It("n", new(0, 1, 3))); Assert.Equal("mixed", b.Verdict); Assert.StartsWith("ai-evidence", b.Cap);
-        Assert.Equal("ai", SourceVerdict.Cap(R("ai"), It("n", new(0, 2, 4))).Verdict);
-        Assert.Equal("ai", SourceVerdict.Cap(R("ai"), It("AIGC dramas", new(0, 0, 0))).Verdict);
-        Assert.Equal("drama", SourceVerdict.Cap(R("drama"), It("n", new(0, 0, 0))).Verdict);
+        Assert.Equal("not-drama", SourceVerdict.Cap(R("not-drama"), It(new(0, 0, 0))).Verdict);
+        Assert.Equal("drama", SourceVerdict.Cap(R("drama"), It(new(0, 5, 5))).Verdict);   // AI probe counts decide nothing at source level
+        Assert.False(SourceVerdict.IsValid("ai")); Assert.True(SourceVerdict.IsValid("mixed"));
+    }
+
+    [Fact]
+    public void An_operator_verdict_is_never_overwritten_by_the_model_even_with_redo()
+    {
+        var job = new JobDescriptor { JobId = "ch-O" };
+        Assert.True(SourceVerdict.Apply(job, new SourceVerdict.Result { Verdict = "drama", Reason = "model", AiHeld = 2, AiProbed = 4 }));
+        Assert.Equal(("model", 2, 4), (job.VerdictBy, job.VerdictAiHeld, job.VerdictAiProbed));
+        job.VerdictBy = SourceVerdict.ByOperator; job.Verdict = "not-drama";
+        Assert.False(SourceVerdict.Apply(job, new SourceVerdict.Result { Verdict = "drama", Reason = "model again" }, redo: true));
+        Assert.Equal("not-drama", job.Verdict);
     }
 }
