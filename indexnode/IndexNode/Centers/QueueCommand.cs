@@ -171,13 +171,27 @@ public static class QueueCommand
         var root = await JobQueue.ResolveAsync(store, paths, ct); var q = new JobQueue(store, root.DownloadWork, "whatif") { ReadOnly = true }; await q.LoadAsync(ct); return q;
     }
 
+    /// <summary>`queue claim --n 25 --out list.json`: the work list of a two-step node, from the download queue as it is now (the next n runnable download entries, in claim order). It writes the JSON list only: the queue's claims are 60 s leases a heartbeat keeps, so a list-and-exit step cannot hold them; durable reservations arrive with the D1 claim Worker, which fills the same list file.</summary>
+    static async Task<int> ClaimListAsync(Args a, IStore store, Paths paths, CancellationToken ct)
+    {
+        int n = int.Parse(a.Get("n") ?? "25"); var outFile = a.Get("out") ?? throw new ArgumentException("queue claim --n 25 --out list.json");
+        var q = await JobQueue.OpenAsync(store, paths, "claim-list", true, ct, true);
+        var look = await q.LookAsync(s => s == "download", null, ct);
+        var items = look.Candidates.SelectMany(c => c.Runnable.Where(e => e.Stage == "download").Select(e => (c.Subject, e))).Take(n)
+            .Select(x => new System.Text.Json.Nodes.JsonObject { ["id"] = x.Subject.Id, ["source"] = x.e.Job?.ChannelName, ["url"] = x.e.Job?.Url ?? "https://www.youtube.com/watch?v=" + x.Subject.Id, ["maxHeight"] = x.e.Job?.MaxHeight, ["format"] = x.e.Job?.Format }).ToArray();
+        File.WriteAllText(outFile, new System.Text.Json.Nodes.JsonArray(items).ToJsonString());
+        Console.WriteLine($"queue claim: {items.Length} item(s) listed in {outFile} (listed, not reserved)");
+        return 0;
+    }
+
     public static async Task<int> RunAsync(Args a, IStore? remote = null)
     {
         var (_, store, paths, _) = CentersCommands.OpenStore(a, remote);
         bool dry = a.Has("dry-run"); using var cts = new CancellationTokenSource(); Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
         if (a.Positional.FirstOrDefault() == "split") return await SplitAsync(a, store, paths, dry, cts.Token);
         if (a.Positional.FirstOrDefault() == "whatif") return await WhatIfAsync(a, store, paths, cts.Token);
-        if (a.Positional.FirstOrDefault() == "compact") return await CompactAsync(a, store, paths, cts.Token);
+        if (a.Positional.FirstOrDefault() == "claim") return await ClaimListAsync(a, store, paths, cts.Token);
+          if (a.Positional.FirstOrDefault() == "compact") return await CompactAsync(a, store, paths, cts.Token);
         if (a.Positional.FirstOrDefault() == "rebuild-snapshot")
         {   // 0.13.35: replay the sealed segments and put back the done entries the old compaction dropped (conditional on the snapshot's ETag)
             long rbOps = StoreMeter.Current.Total; var rb = await QueueRebuild.RunAsync(store, paths, !dry, cts.Token);
