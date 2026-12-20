@@ -120,6 +120,19 @@ public class ListingStepTests
     }
 
     [Fact]
+    public async Task An_unchanged_listing_writes_no_member_rows_and_one_source_merge()
+    {
+        var r = new Rig(); await r.Source("UCa", 1); r.Listings[Url("UCa")] = Lines(30);
+        await r.Run();
+        r.Now = T0.AddHours(25); int before = r.Table.Requests - r.Table.Queries - r.Table.Gets; int b0 = r.Table.Batches;
+        var s = await r.Run();
+        Assert.Equal(1, s.Listed); Assert.Equal(0, s.Rows); Assert.Equal(0, r.Table.Batches - b0); Assert.Equal(0, s.New);
+        // claim merge + the single source merge (listedAt): nothing else is written
+        Assert.Equal(before + 2, r.Table.Requests - r.Table.Queries - r.Table.Gets);
+        Assert.Equal(Protocol.Utc(r.Now), (await r.Row("source", "UCa"))!.Str(ListingStep.ListedAt));
+    }
+
+    [Fact]
     public async Task The_first_node_writes_the_round_row_and_later_nodes_find_it()
     {
         var r = new Rig();

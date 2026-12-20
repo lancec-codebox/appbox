@@ -33,6 +33,8 @@ public static class Proc
             RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true, UseShellExecute = false, CreateNoWindow = true,
             StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8, StandardInputEncoding = new UTF8Encoding(false),
         };
+        // yt-dlp (Python) writes a pipe in the Windows code page unless told otherwise; titles then differ from what a Linux runner lists
+        psi.Environment["PYTHONUTF8"] = "1"; psi.Environment["PYTHONIOENCODING"] = "utf-8";
         if (workDir != null) psi.WorkingDirectory = workDir;
         foreach (var a in args) psi.ArgumentList.Add(a);
         var so = new StringBuilder(); var se = new StringBuilder();
