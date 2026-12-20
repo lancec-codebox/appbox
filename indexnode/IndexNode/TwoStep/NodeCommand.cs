@@ -9,6 +9,6 @@ public static class NodeCommand
         "compute" => await NodeCompute.RunAsync(a),
         "upload" => await NodeUpload.RunAsync(a),
         "fake-stage" => await FakeStage.RunAsync(a),
-        _ => throw new ArgumentException("node listing [--dry-run] [--source ID] [--max-sources N] [--round ID] [--summary FILE]\nnode compute --work <list.json> --out <dir> [--drain-at <utc>] [--stage-url <base> --node-key-env NODE_KEY] [--download-only | --video stage] [--mean-file f --mean-version n]\nnode upload --from <dir> --stage-url <base> --node-key-env NODE_KEY"),
+        _ => throw new ArgumentException("node listing [--dry-run] [--source ID] [--max-sources N] [--round ID] [--summary FILE]\nnode compute --work <list.json> --out <dir> [--drain-at <utc>] [--stage-url <base> --node-key-env NODE_KEY] [--download-only | --video stage] [--mean-file f --mean-version n]\nnode upload --from <dir> --stage-url <base> --node-key-env NODE_KEY [--consolidate --threshold-mb 10 --segment-cap-mb 100]\nconsolidate --stage-url <base> [--threshold-mb 10] [--segment-cap-mb 100] [--dry-run]"),
     };
 }

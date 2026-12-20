@@ -11,7 +11,7 @@ public sealed class Args
     public Dictionary<string, string?> Options { get; } = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>0.13.32: every value of a repeated option (--set a=1 --set b=2).</summary>
     public Dictionary<string, List<string>> Multi { get; } = new(StringComparer.OrdinalIgnoreCase);
-    private static readonly HashSet<string> Flags = new(StringComparer.OrdinalIgnoreCase) { "ids", "shadow-records-to-check", "once", "only-missing", "keep-sample", "exclude-self", "help", "gpu", "follow-channels", "dry", "keep-input", "qr", "no-sas", "local-analyzer", "force", "json", "delete-loose", "split", "fp32", "download", "shadow", "repair-only", "no-table", "warm", "download-service", "people-lookup", "again", "from-scratch", "rows", "capture-searches", "all", "download-only" };
+    private static readonly HashSet<string> Flags = new(StringComparer.OrdinalIgnoreCase) { "ids", "shadow-records-to-check", "once", "only-missing", "keep-sample", "exclude-self", "help", "gpu", "follow-channels", "dry", "keep-input", "qr", "no-sas", "local-analyzer", "force", "json", "delete-loose", "split", "fp32", "download", "shadow", "repair-only", "no-table", "warm", "download-service", "people-lookup", "again", "from-scratch", "rows", "capture-searches", "all", "download-only", "dry-run", "consolidate" };
 
     public static Args Parse(IEnumerable<string> argv)
     {
@@ -262,7 +262,8 @@ public static class Program
                 "describe" => await SiteCommands.DescribeAsync(a),
                 "export" when a.Positional.FirstOrDefault() == "entries" => await ExportEntriesCommand.RunAsync(a),   // 0.13.174: read-only, for the Cloudflare site
                 "process" => await SiteCommands.ProcessAsync(a),
-                  "node" => await NodeCommand.RunAsync(a),   // two-step runner node: compute (no storage) then upload (R2 staging only)
+                  "consolidate" => await Consolidate.RunAsync(a),   // pieces in D1 -> segments on R2 (docs/pieces-d1.md in dramahound)
+                "node" => await NodeCommand.RunAsync(a),   // two-step runner node: compute (no storage) then upload (R2 staging only)
                 "medusa-setup" => SiteCommands.MedusaSetup(a),
                 _ => Fail($"unknown command '{cmd}'"),
             };

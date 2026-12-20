@@ -16,6 +16,8 @@ public sealed class FakeStage : IDisposable
     public string Url { get; }
     /// <summary>PUTs to answer 503 before one succeeds (retry tests).</summary>
     public int FailPuts;
+    /// <summary>The pieces the fake holds: (upload, type) to bytes, and the PUTs it took (the real Worker keeps them as D1 rows).</summary>
+    public readonly ConcurrentDictionary<string, byte[]> PieceStore = new(StringComparer.Ordinal); public int PiecePuts;
     public int Puts, Presigns, Completes, Releases, Statuses, MaxPartsInFlight; int inFlight;
     public ConcurrentBag<string> Released { get; } = [];
     public ConcurrentBag<string> PutNames { get; } = [];
@@ -51,6 +53,7 @@ public sealed class FakeStage : IDisposable
             var path = c.Request.Url!.AbsolutePath; var m = c.Request.HttpMethod;
             if (path.StartsWith("/r2/")) { await R2(c, path); return; }
             if (c.Request.Headers["x-node-key"] != key) { Reply(c, 401, new JsonObject { ["error"] = "bad node key" }); return; }
+            if (path.StartsWith("/pieces/")) { await Pieces(c, m, path); return; }
             if (m == "POST" && path == "/stage/presign") { Interlocked.Increment(ref Presigns); await Presign(c); return; }
             if (m == "POST" && path == "/stage/complete") { Interlocked.Increment(ref Completes); await Complete(c); return; }
             if (m == "GET" && path.StartsWith("/stage/status/")) { Interlocked.Increment(ref Statuses); Status(c, Uri.UnescapeDataString(path["/stage/status/".Length..])); return; }
@@ -104,6 +107,23 @@ public sealed class FakeStage : IDisposable
             c.Response.StatusCode = 200; c.Response.Headers["ETag"] = "\"" + Convert.ToHexString(md5.Hash!).ToLowerInvariant() + "\""; c.Response.Close();
         }
         finally { Interlocked.Decrement(ref inFlight); }
+    }
+
+    async Task Pieces(HttpListenerContext c, string m, string path)
+    {
+        var parts = path["/pieces/".Length..].Split('/').Select(Uri.UnescapeDataString).ToArray();
+        if (m == "PUT" && parts.Length == 2)
+        {
+            using var ms = new MemoryStream(); await c.Request.InputStream.CopyToAsync(ms); Interlocked.Increment(ref PiecePuts); PieceStore[parts[0] + "/" + parts[1]] = ms.ToArray();
+            Reply(c, 200, new JsonObject { ["ok"] = true, ["bytes"] = ms.Length }); return;
+        }
+        if (m == "GET" && parts.Length == 1)
+        {
+            var rows = PieceStore.Where(k => k.Key.StartsWith(parts[0] + "/", StringComparison.Ordinal)).Select(k => (JsonNode)new JsonObject { ["type"] = k.Key[(parts[0].Length + 1)..], ["size"] = k.Value.Length }).ToArray();
+            if (rows.Length == 0) { Reply(c, 404, new JsonObject { ["error"] = "no rows" }); return; }
+            Reply(c, 200, new JsonObject { ["upload"] = parts[0], ["rows"] = new JsonArray(rows) }); return;
+        }
+        Reply(c, 404, new JsonObject { ["error"] = "no route" });
     }
 
     async Task Complete(HttpListenerContext c)
