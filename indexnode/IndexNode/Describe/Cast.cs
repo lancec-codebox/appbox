@@ -127,6 +127,16 @@ public static class Cast
         return file;
     }
 
+    static string NameKey(string? s) => Regex.Replace(Entry.Fold(s ?? "").ToLowerInvariant(), @"[\s\-'\u2018\u2019\u02bc.]+", "");
+
+    /// <summary>The roster id of the one character whose en, zh or alt name equals name (folded, case and spacing ignored); null when none or several do. For answers that wrote a name where a c-number belongs.</summary>
+    public static string? ResolveByName(IReadOnlyDictionary<string, JsonObject> chars, string name)
+    {
+        var key = NameKey(name); if (key.Length == 0) return null;
+        var hits = chars.Where(kv => new[] { (string?)kv.Value["en"], (string?)kv.Value["zh"] }.Concat(((kv.Value["alt"] as JsonArray) ?? []).Select(a => (string?)a)).Any(n => n != null && NameKey(n) == key)).Select(kv => kv.Key).ToList();
+        return hits.Count == 1 ? hits[0] : null;
+    }
+
     /// <summary>Checks an answer: roster ids, roles, an actor only when the uploader's words have the name (folded: fullwidth and plain alike), one entry per character; a readable table.</summary>
     public static Chunks.Result Check(string dir, string reply)
     {
@@ -140,7 +150,11 @@ public static class Cast
         foreach (var x in (a["cast"] as JsonArray)?.OfType<JsonObject>() ?? [])
         {
             var id = (string?)x["c"] ?? "";
-            if (!chars.ContainsKey(id)) { notes.Add($"\"{id}\" is not in the roster: dropped"); continue; }
+            if (!chars.ContainsKey(id))
+            {
+                if (ResolveByName(chars, id) is { } mapped) { notes.Add($"\"{id}\" is a character name, not a roster id: mapped to {mapped} (repaired)"); id = mapped; }
+                else { notes.Add($"\"{id}\" is not in the roster: dropped"); continue; }
+            }
             if (!seen.Add(id)) { notes.Add($"{id}: twice: the first kept"); continue; }
             var role = (string?)x["role"] ?? ""; if (!Roles.Contains(role)) { notes.Add($"{id}: role \"{role}\" is not one of {string.Join(", ", Roles)}: minor"); role = "minor"; }
             var villain = x["villain"] is JsonValue vv && vv.TryGetValue<bool>(out var vb) && vb;
