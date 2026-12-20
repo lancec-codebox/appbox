@@ -50,6 +50,9 @@ public class WindowedDescribeTests
             // 0.13.172 D1/D2 add the ROSTER legend and the check-before-adding rules on purpose; the rest stays byte-identical
             Assert.Contains(Windowed.CheckBeforeAdding, instr);
             instr = instr.Replace(" ROSTER the roster as it stands now (merged; read it first);", "").Replace(Windowed.CheckBeforeAdding, "");
+            // face pairing v1 (2026-12-19) adds, on purpose, the sentence that `faces` is advisory and the `candidates` sentence; the rest stays byte-identical
+            Assert.Contains("`faces` is advisory", instr);
+            instr = instr.Replace(" `faces` is advisory: code makes the final pick from the evidence. Also give `candidates`: up to 3 faces that may be this character, best first, each {face, why} (why: who is addressed or speaking at which times while that face is on screen). A face tied in R[k] above is a candidate for that character.", " Never give one face to two characters. A face tied in R[k] above keeps that tie: read it as that character.");
             Assert.Equal(File.ReadAllText(Path.Combine(Golden, id, $"w{n}.instr.txt"), Encoding.UTF8), instr);
             var r = (JsonObject)JsonNode.Parse(File.ReadAllText(Path.Combine(d, $"w{n}.json")))!;
             foreach (var c in r["characters"] as JsonArray ?? []) if (!seen.Contains((string)c!["id"]!)) seen.Add((string)c["id"]!);

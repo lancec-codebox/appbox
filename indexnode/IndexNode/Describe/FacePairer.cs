@@ -18,7 +18,7 @@ public static class FacePairer
     public const string Version = "pairer v1";
 
     public sealed record Settings(int Window = 120, double TimeTolerance = 180, double TimeShare = 0.10, double AddressRatio = 3, int AddressMin = 8,
-        double MinLift = 0.10, int MinHits = 3, double AgeGap = 25, double SpanConflict = 0.6, int Grid = 30, int TimeMinMoments = 5, double ShrinkK = 6);
+        double TieBand = 0.03, double MinLift = 0.10, int MinHits = 3, double AgeGap = 25, double SpanConflict = 0.6, int Grid = 30, int TimeMinMoments = 5, double ShrinkK = 6);
 
     public sealed record Candidate(int Face, string? Why = null);
     public sealed record AliasQuestion(string KeepId, string KeepName, string DropId, string DropName, int Face, string Looks, IReadOnlyList<string> KeepClaims, IReadOnlyList<string> DropClaims);
@@ -103,6 +103,8 @@ public static class FacePairer
     public static string? RosterGender(JsonObject? c, string? role)
     {
         if (c == null) return null;
+        if (role is "female lead" or "second female lead") return "f";   // a lead's role says the gender; the who-text may be about someone else
+        if (role is "male lead" or "second male lead") return "m";
         var text = S(c["who"]) + " " + S(c["gender"]);
         int f = Fem.Matches(text).Count, m = Mal.Matches(text).Count;
         if (role != null) { if (role.Contains("female")) f += 3; else if (role.Contains("male")) m += 3; }
@@ -135,8 +137,7 @@ public static class FacePairer
     public static double? LooksAge(JsonObject? l) => S(l?["age"]) is { Length: > 0 } a ? AgeIn(a) : null;
     public static double? RosterAge(JsonObject? c) => c == null ? null : Regex.Match(S(c["who"]), @"\b(\d{1,2})[- ]year[- ]old|\baged (\d{1,2})\b|\bin (?:his|her) (\d)0s\b", RegexOptions.IgnoreCase) is { Success: true } m
         ? (m.Groups[1].Success ? double.Parse(m.Groups[1].Value) : m.Groups[2].Success ? double.Parse(m.Groups[2].Value) : double.Parse(m.Groups[3].Value) * 10 + 5)
-        : Regex.IsMatch(S(c["who"]), @"\b(elderly|old man|old woman|grandmother|grandfather)\b", RegexOptions.IgnoreCase) ? 70
-        : Regex.IsMatch(S(c["who"]), @"\b(child|little boy|little girl|toddler)\b", RegexOptions.IgnoreCase) ? 8 : null;
+        : null;   // keywords (elderly, child) in a who-text often describe someone else: only an explicit number counts
 
     // ---- screen ----
     static bool Near(List<double> sorted, double t, double w)
@@ -150,7 +151,7 @@ public static class FacePairer
 
     sealed class Ch
     {
-        public required string Id; public required JsonObject Node; public string Role = ""; public List<int> Moments = [];
+        public required string Id; public required JsonObject Node; public List<string> Names = []; public string Role = ""; public List<int> Moments = [];
         public string? Gender; public double? Age; public string Name = "";
     }
 
@@ -163,7 +164,7 @@ public static class FacePairer
         var roles = inp.Cast.OfType<JsonObject>().GroupBy(c => S(c["c"])).ToDictionary(g => g.Key, g => S(g.First()["role"]));
         var ids = roles.Keys.Concat(inp.Candidates.Keys).Where(roster.ContainsKey).Distinct().OrderBy(x => x, StringComparer.Ordinal).ToList();
         var chars = ids.Select(id => new Ch { Id = id, Node = roster[id], Role = roles.GetValueOrDefault(id) ?? "", Moments = RawMoments(roster[id], inp.Claims), Name = S(roster[id]["en"]) }).ToList();
-        foreach (var c in chars) { c.Gender = RosterGender(c.Node, c.Role); c.Age = RosterAge(c.Node); }
+        foreach (var c in chars) { c.Gender = RosterGender(c.Node, c.Role); c.Age = RosterAge(c.Node); c.Names = NamesOf(c.Node); }
         if (faces.Count == 0 || chars.Count == 0) { foreach (var c in chars) res.Picks[c.Id] = new Pick { C = c.Id, Name = c.Name, Moments = c.Moments.Count }; return res; }
 
         // base rate: the share of a grid over the drama with the face on screen within the window
@@ -240,6 +241,12 @@ public static class FacePairer
             pairs.Add((pl, ms, 1 + Score(pl, ms), CandIdx(povLead, ms), Hits(pl, ms)));
             picks[povLead].Note = $"pov prior: face {ms} is the most-seen face and lift there is {Lift(pl, ms):0.00} (not negative)";
         }
+        // scores within TieBand of a character's top are ties: the model's listed order (the stored tie) decides among them
+        foreach (var g in pairs.GroupBy(p => p.C).ToList())
+        {
+            double top = g.Max(p => p.Lift);
+            for (int i = 0; i < pairs.Count; i++) if (pairs[i].C == g.Key && pairs[i].Idx < 99 && pairs[i].Lift >= top - st.TieBand && pairs[i].Lift < top) pairs[i] = pairs[i] with { Lift = top };
+        }
         Ch? ById(string id) => chars.FirstOrDefault(c => c.Id == id);
         var best = chars.Select(c => (C: c, P: pairs.Where(p => p.C == c).OrderByDescending(p => p.Lift).ThenBy(p => p.Idx).ThenBy(p => p.Face).Cast<(Ch C, int Face, double Lift, int Idx, int Hits)?>().FirstOrDefault())).Where(x => x.P != null).ToList();
 
@@ -249,11 +256,11 @@ public static class FacePairer
         // a face that only the clock excluded for a character (its first story time is later: the face was on screen under another name) joins the group of the face's best character, to be confirmed as an alias or not
         foreach (var c in chars)
             foreach (var f in lateOnly.GetValueOrDefault(c.Id) ?? [])
-                if (groups.TryGetValue(f, out var gl) && !gl.Any(x => x.C == c) && !Conflict(gl[0].C, c, st) && Lift(c, f) >= st.MinLift && Hits(c, f) >= st.MinHits) gl.Add((c, Score(c, f)));
+                if (groups.TryGetValue(f, out var gl) && !gl.Any(x => x.C == c) && !Conflict(gl[0].C, c, st, inp.Claims) && Lift(c, f) >= st.MinLift && Hits(c, f) >= st.MinHits) gl.Add((c, Score(c, f)));
         // a face the model tied to a character (a candidate) that is another character's best face: the two may be one person (Lai Shun tied to the face that is Zhao Yunzhou's)
         foreach (var c in chars)
             foreach (var cd in picks[c.Id].Candidates)
-                if (groups.TryGetValue(cd.Face, out var gl2) && !gl2.Any(x => x.C == c) && !Conflict(gl2[0].C, c, st) && (alive[c.Id].Contains(cd.Face) || lateOnly.GetValueOrDefault(c.Id)?.Contains(cd.Face) == true) && Lift(c, cd.Face) >= -0.02)
+                if (groups.TryGetValue(cd.Face, out var gl2) && !gl2.Any(x => x.C == c) && !Conflict(gl2[0].C, c, st, inp.Claims) && (alive[c.Id].Contains(cd.Face) || lateOnly.GetValueOrDefault(c.Id)?.Contains(cd.Face) == true) && Lift(c, cd.Face) >= -0.02)
                     gl2.Add((c, Score(c, cd.Face)));
         foreach (var g in groups.Where(g => g.Value.Count > 1))
         {
@@ -261,7 +268,7 @@ public static class FacePairer
             var anchor = ordered[0];
             foreach (var other in ordered.Skip(1))
             {
-                if (dropped.Contains(anchor.Id) || dropped.Contains(other.Id) || fixedFace.ContainsKey(other.Id) || Conflict(anchor, other, st)) continue;
+                if (dropped.Contains(anchor.Id) || dropped.Contains(other.Id) || fixedFace.ContainsKey(other.Id) || Conflict(anchor, other, st, inp.Claims)) continue;
                 var (keep, drop) = anchor.Moments.Count >= other.Moments.Count ? (anchor, other) : (other, anchor);
                 if (fixedFace.TryGetValue(keep.Id, out var kf) && kf != g.Key) continue;   // already merged onto another face
                 var q = new AliasQuestion(keep.Id, keep.Name, drop.Id, drop.Name, g.Key, LookLine(inp, g.Key), ClaimsOf(keep, inp), ClaimsOf(drop, inp));
@@ -319,12 +326,17 @@ public static class FacePairer
     }
 
     /// <summary>The evidence moments of a character: the roster's times plus the (1 to 3) times of each claim that names it. No fill-in between a claim's first and last time (a 30-minute claim is not 60 moments).</summary>
-    public static List<int> RawMoments(JsonObject c, JsonArray claims)
+    public static List<string> NamesOf(JsonObject c)
     {
         var names = new List<string> { S(c["en"]) };
         foreach (var a in c["aliases"] as JsonArray ?? []) names.Add(a is JsonObject ao ? S(ao["en"]) : S(a));
         foreach (var a in c["alt"] as JsonArray ?? []) names.Add(S(a));
-        names = names.Where(n => n.Length >= 3).Distinct().ToList();
+        return names.Where(n => n.Length >= 3).Distinct().ToList();
+    }
+
+    public static List<int> RawMoments(JsonObject c, JsonArray claims)
+    {
+        var names = NamesOf(c);
         var ts = new List<int>();
         foreach (var x in c["times"] as JsonArray ?? []) if (Secs(S(x)) is { } s0) ts.Add(s0);
         foreach (var cl in claims.OfType<JsonObject>())
@@ -335,7 +347,9 @@ public static class FacePairer
 
     static int? Secs(string t) { if (t.Length == 0) return null; var p = t.Trim('[', ']').Split(':'); var n = new List<int>(); foreach (var q in p) { if (!int.TryParse(q, out var i)) return null; n.Add(i); } return n.Count == 3 ? n[0] * 3600 + n[1] * 60 + n[2] : n.Count == 2 ? n[0] * 60 + n[1] : n.Count == 1 ? n[0] : null; }
 
-    static bool Conflict(Ch a, Ch b, Settings st)
+    static bool Conflict(Ch a, Ch b, Settings st, JsonArray claims) => ConflictBySpan(a, b, st);
+
+    static bool ConflictBySpan(Ch a, Ch b, Settings st)
     {
         if (a.Moments.Count < st.TimeMinMoments * 2 || b.Moments.Count < st.TimeMinMoments * 2) return false;   // a character with a few moments (a disguise name) cannot conflict by span; the model's answer decides
         double lo = Math.Max(a.Moments[0], b.Moments[0]), hi = Math.Min(a.Moments[^1], b.Moments[^1]);

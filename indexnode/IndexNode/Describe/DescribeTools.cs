@@ -55,7 +55,7 @@ public static class DescribeTools
             ("checked", S))),
         ("window", "record_window", "This window's new or changed characters and its claims.", () => O(("premise", OrNull(Premise)), ("characters", A(Character)), ("claims", A(Claim)))),
         ("window_faces", "record_window_faces", "This window's new or changed characters (with the face ids that are them) and its claims.", () => O(("premise", OrNull(Premise)),
-            ("characters", A(O(("id", S), ("zh", S), ("en", S), ("alt", A(S)), ("aliases", A(O(("zh", S), ("kind", Enum("name", "title"))))), ("who", S), ("times", Times), ("faces", A(S))))), ("claims", A(Claim)),
+            ("characters", A(O(("id", S), ("zh", S), ("en", S), ("alt", A(S)), ("aliases", A(O(("zh", S), ("kind", Enum("name", "title"))))), ("who", S), ("times", Times), ("faces", A(S)), ("candidates", A(O(("face", S), ("why", S))))))), ("claims", A(Claim)),
             ("same", A(O(("keep", S), ("drop", S), ("why", S), ("times", Times)))))),   // D3 (owner 2026-12-08): two roster entries are one person
         ("appearance", "record_appearance", "What each face looks like, one short line per face.", () => O(("faces", A(O(("face", S), ("looks", S)))))),
         ("critic", "record_critique", "Problems found in the whole entry.", () => O(
