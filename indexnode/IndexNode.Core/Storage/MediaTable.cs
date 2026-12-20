@@ -37,6 +37,8 @@ public interface IReservableTable : IMediaTable
     Task<bool> MergeIfAsync(string partition, string rowKey, JsonObject props, string etag, CancellationToken ct);
     /// <summary>Replace the whole row (properties not named are dropped): how a reservation's fields are cleared.</summary>
     Task<bool> ReplaceIfAsync(string partition, string rowKey, JsonObject props, string etag, CancellationToken ct);
+    /// <summary>Create-only insert (Insert Entity: 409 when the row exists): true = this caller created the row, false = it was already there. How the first node of a round writes the round row.</summary>
+    Task<bool> InsertIfAbsentAsync(string partition, string rowKey, JsonObject props, CancellationToken ct);
 }
 
 public interface IMediaTableAdmin : IMediaTable
@@ -222,6 +224,13 @@ public sealed class RestMediaTable : IMediaTableAdmin, IReservableTable
         foreach (var line in resp.Split('\n')) if (line.StartsWith("HTTP/1.1 ", StringComparison.Ordinal) && !line.StartsWith("HTTP/1.1 2", StringComparison.Ordinal)) throw new StorageException(400, "TableError", Scrub("Delete batch failed: " + resp));
     }
 
+    public async Task<bool> InsertIfAbsentAsync(string partition, string rowKey, JsonObject props, CancellationToken ct)
+    {
+        using var r = await SendAsync(() => { var q = Req(HttpMethod.Post, $"{origin}/{table}"); q.Content = Body(partition, rowKey, props, true); return q; }, $"insert {partition}/{rowKey}", ct);
+        if (r.StatusCode == HttpStatusCode.Conflict) return false;
+        if (!r.IsSuccessStatusCode) throw await Fail(r, "Insert Entity");
+        return true;
+    }
     public Task<bool> MergeIfAsync(string partition, string rowKey, JsonObject props, string etag, CancellationToken ct) => IfAsync(HttpMethod.Patch, partition, rowKey, props, etag, "merge-if", ct);
     public Task<bool> ReplaceIfAsync(string partition, string rowKey, JsonObject props, string etag, CancellationToken ct) => IfAsync(HttpMethod.Put, partition, rowKey, props, etag, "replace-if", ct);
     async Task<bool> IfAsync(HttpMethod m, string partition, string rowKey, JsonObject props, string etag, string what, CancellationToken ct)
