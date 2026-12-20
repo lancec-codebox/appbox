@@ -137,6 +137,16 @@ public static class Cast
         return hits.Count == 1 ? hits[0] : null;
     }
 
+    /// <summary>The windowed flow's raw cast rows (run/cast.json) written with names where c-numbers belong: each such "c" becomes the roster id of the character of that name (en, zh or alt, folded; one match only). Returns one line per row changed; rows that match no one stay as they are (the entry still drops and records them).</summary>
+    public static List<string> MapNames(JsonArray cast, JsonObject roster)
+    {
+        var chars = ((roster["characters"] as JsonArray) ?? []).OfType<JsonObject>().Where(c => (string?)c["id"] != null).GroupBy(c => (string)c["id"]!).ToDictionary(g => g.Key, g => g.First());
+        var done = new List<string>();
+        foreach (var x in cast.OfType<JsonObject>())
+            if (x["c"] is JsonValue v && v.TryGetValue<string>(out var id) && !chars.ContainsKey(id) && ResolveByName(chars, id) is { } to) { x["c"] = to; done.Add($"cast: \"{id}\" is a character name, not a roster id: mapped to {to}"); }
+        return done;
+    }
+
     /// <summary>Checks an answer: roster ids, roles, an actor only when the uploader's words have the name (folded: fullwidth and plain alike), one entry per character; a readable table.</summary>
     public static Chunks.Result Check(string dir, string reply)
     {

@@ -54,6 +54,8 @@ public static class WindowedEntry
         // 0.13.171: the applied repairs over copies of the step outputs (the run's own files are never changed)
         desc = (JsonObject)desc!.DeepClone(); plot = (JsonObject)plot!.DeepClone(); cast = (JsonObject)cast!.DeepClone(); faces = (JsonObject)faces.DeepClone();
         roster = (JsonObject)roster!.DeepClone(); tags = (JsonObject)tags!.DeepClone();
+        // the cast answer wrote names where roster ids belong (543 entries of the Dec 12-15 run): map them by name first, so the repairs, the merges and the entry see roster ids
+        var mapped = Cast.MapNames(cast["cast"] as JsonArray ?? [], roster);
         DescribeProblems.Overlay(desc, plot, cast, faces, repairs, roster, tags);
         // 0.13.172: one cast row per character after the window and fix-up merges too (same.json's gone map: dropped id -> kept id)
         var gone = (Load(Path.Combine(dir, "same.json"))?["gone"] as JsonObject ?? []).Where(kv => kv.Value is JsonValue).ToDictionary(kv => kv.Key, kv => (string)kv.Value!);
@@ -62,6 +64,7 @@ public static class WindowedEntry
         if (Directory.Exists(v3)) Directory.Delete(v3, true);
         void Put(string rel, JsonNode n) { var f = Path.Combine(v3, rel); Directory.CreateDirectory(Path.GetDirectoryName(f)!); TextFile.WriteAllText(f, n.ToJsonString(Pretty)); }
         Put("gate.json", gate!.DeepClone());
+        if (mapped.Count > 0) Put(Path.Combine(Cast.Folder, "mapped.json"), new JsonObject { ["mapped"] = new JsonArray(mapped.Select(m => (JsonNode?)m).ToArray()) });
         Put(Roster.CheckedFile, roster!.DeepClone());
         Put(Path.Combine("faces", "checked.json"), faces.DeepClone());
         Put(Path.Combine(Story.Folder, "checked.json"), new JsonObject { ["v"] = 1, ["claims"] = claims!["claims"]?.DeepClone() ?? new JsonArray() });
