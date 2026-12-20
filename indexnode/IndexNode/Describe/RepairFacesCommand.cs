@@ -80,7 +80,7 @@ public static class RepairFacesCommand
     public static string Redact(string s) => System.Text.RegularExpressions.Regex.Replace(s, @"sig=[^&\s""']+", "sig=REDACTED");
 
     /// <summary>A drama id (g-...) resolves to its described upload from the export folder; an upload id is itself.</summary>
-    static string Resolve(string id, string? export)
+    internal static string Resolve(string id, string? export)
     {
         var f = Path.Combine(export ?? "Q:/src/workspace/drama-index/entries-export-20261219", "entries", "v1", "d", id + ".json");
         if (!File.Exists(f)) return id;   // an upload id
@@ -138,7 +138,7 @@ public static class RepairFacesCommand
                 }
     }
 
-    /// <summary>The alias confirmation: one short call (record_alias) to the reviewer endpoint (the hexad gateway's gpt-6.2-sol-1 when HEXAD_GATEWAY_URL is set, else the fix-up reviewer list).</summary>
+    /// <summary>The alias confirmation: one short call (record_alias) to the reviewer endpoint (the hexad gateway's claude-sonnet-5.5 (default while gpt-6.2-sol-1 returns 403; --alias-model overrides) when HEXAD_GATEWAY_URL is set, else the fix-up reviewer list).</summary>
     sealed class AliasAsker(HttpClient http, Args a)
     {
         readonly IReadOnlyList<ReviewerEndpoint> list = Endpoints(a);
@@ -146,7 +146,7 @@ public static class RepairFacesCommand
         {
             var url = a.Get("alias-base-url") ?? (Environment.GetEnvironmentVariable("HEXAD_GATEWAY_URL") is { Length: > 0 } g ? g.TrimEnd('/') + "/v1" : null);
             return url == null ? ReviewerEndpoints.Default()
-                : [new ReviewerEndpoint { Name = "hexad", BaseUrl = url, Model = a.Get("alias-model") ?? "gpt-6.2-sol-1", Protocol = AiConfig.ApiChat, Credential = a.Get("alias-base-url") != null ? "none" : "env:HEXAD_GATEWAY_KEY" }];
+                : [new ReviewerEndpoint { Name = "hexad", BaseUrl = url, Model = a.Get("alias-model") ?? "claude-sonnet-5.5", Protocol = AiConfig.ApiChat, Credential = a.Get("alias-base-url") != null ? "none" : "env:HEXAD_GATEWAY_KEY" }];
         }
 
         public static string Prompt(FacePairer.AliasQuestion q) => FacePairer.AliasPrompt(q);

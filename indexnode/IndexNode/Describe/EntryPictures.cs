@@ -42,6 +42,17 @@ public static class EntryPictures
         return (Math.Min(Math.Max(0, cy - 0.40 * ph), h - ph), ph);
     }
 
+    /// <summary>True when the still is wider than the panel (w/h &gt; 359/405): the window is then chosen by height.</summary>
+    public static bool IsLandscape(int w, int h) => (double)w * PanelH > (double)h * PanelW;
+
+    /// <summary>Owner, 2026-12-20: the full window over a still. Portrait (or panel-shaped) stills: today's full-width window (<see cref="CropOf"/>). Landscape stills: full height, width = h*359/405, centred on the face's x centre and clamped to the frame's sides; no zoom, the sides are trimmed, so faces are not squashed. Returns (x, y, width, height).</summary>
+    public static (double X, double Y, double W, double H) Window(int w, int h, FaceDet f)
+    {
+        if (!IsLandscape(w, h)) { var (y, ph) = CropOf(w, h, f); return (0, y, w, ph); }
+        double pw = Math.Min(w, h * (double)PanelW / PanelH); double cx = f.X + f.W / 2;
+        return (Math.Min(Math.Max(0, cx - pw / 2), w - pw), 0, pw, h);
+    }
+
     /// <summary>The detection belonging to the candidate (nearest its stored box centre); null when the still has no face.</summary>
     public static FaceDet? FaceIn(List<FaceDet> dets, double[]? box)
     {
@@ -65,9 +76,9 @@ public static class EntryPictures
     public static Rgb Panel(Rgb still, FaceDet? f, double[]? sub = null)
     {
         var face = f ?? new FaceDet(0, still.H * 0.3f, still.W, still.H * 0.2f, 0, []);   // no face found: the upper part of the still
-        var (y, ph) = CropOf(still.W, still.H, face);
-        if (f != null) y = AvoidSub(y, ph, face, sub);
-        return Imaging.CropResizeLanczos(still, 0, y, still.W, ph, PanelW, PanelH);
+        var (x, y, pw, ph) = Window(still.W, still.H, face);
+        if (f != null && !IsLandscape(still.W, still.H)) y = AvoidSub(y, ph, face, sub);   // landscape: full height, nothing to move vertically
+        return Imaging.CropResizeLanczos(still, x, y, pw, ph, PanelW, PanelH);
     }
 
     public static byte[] Compose(IReadOnlyList<Rgb> panels)

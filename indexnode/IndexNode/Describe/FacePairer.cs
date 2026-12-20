@@ -457,6 +457,27 @@ public static class FacePairer
             }
         }
 
+        // 2c. owner, 2026-12-20: twins and look-alikes. A main-or-higher character left without a face whose best face is one a main-or-higher character holds: ask the same question.
+        // Shared (a quoted reason): both hold the face.
+        if (inp.Confirm != null)
+            foreach (var c in chars.Where(c => Billing(c) >= 2 && picks[c.Id].Status != "paired" && !picks[c.Id].Shared))
+            {
+                var tw = pairs.Where(p => p.C == c && p.Lift >= st.MinLift).OrderByDescending(p => p.Lift).Select(p => ((int Face, double Lift)?)(p.Face, p.Lift)).FirstOrDefault();
+                if (tw == null || !holder.TryGetValue(tw.Value.Face, out var hid) || hid == c.Id || ById(hid) is not { } hc || Billing(hc) < 2 || picks[hid].Face != tw.Value.Face) continue;
+                var q1 = new AliasQuestion(hc.Id, hc.Name, c.Id, c.Name, tw.Value.Face, LookLine(inp, tw.Value.Face), ClaimsOf(hc, inp), ClaimsOf(c, inp))
+                {
+                    Plot = inp.Plot, KeepWho = S(hc.Node["who"]), DropWho = S(c.Node["who"]),
+                    Evidence = $"face {tw.Value.Face} is {c.Name}'s best face (lift {tw.Value.Lift:0.00}) and {hc.Name}'s pick",
+                };
+                bool? a1 = inp.Confirm(q1);
+                res.AliasQuestions.Add(new JsonObject { ["keep"] = hc.Id, ["drop"] = c.Id, ["keepName"] = hc.Name, ["dropName"] = c.Name, ["face"] = tw.Value.Face, ["answer"] = a1 == null ? "not asked" : a1 == true ? "yes" : q1.Shared ? "same face, different people" : "no", ["why"] = q1.Why });
+                if (a1 == false && q1.Shared)
+                {
+                    var pk = picks[c.Id]; pk.Face = tw.Value.Face; pk.Lift = tw.Value.Lift; pk.Status = "paired"; pk.Shared = true; picks[hid].Shared = true;
+                    pk.Note = $"face {tw.Value.Face} shared with {hid} {hc.Name} (same face, different people: {q1.Why})";
+                }
+            }
+
         // 3. soft prior: the POV lead should hold the most-seen face
         if (inp.Pov is { Length: > 0 } pov)
         {
