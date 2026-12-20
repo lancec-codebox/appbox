@@ -53,7 +53,6 @@ public sealed class FakeStage : IDisposable
             if (c.Request.Headers["x-node-key"] != key) { Reply(c, 401, new JsonObject { ["error"] = "bad node key" }); return; }
             if (m == "POST" && path == "/stage/presign") { Interlocked.Increment(ref Presigns); await Presign(c); return; }
             if (m == "POST" && path == "/stage/complete") { Interlocked.Increment(ref Completes); await Complete(c); return; }
-            if (m == "POST" && path == "/stage/release") { Interlocked.Increment(ref Releases); var b = await Body(c); Released.Add((string)b["uploadId"]!); Reply(c, 200, new JsonObject { ["ok"] = true }); return; }
             if (m == "GET" && path.StartsWith("/stage/status/")) { Interlocked.Increment(ref Statuses); Status(c, Uri.UnescapeDataString(path["/stage/status/".Length..])); return; }
             if (m == "GET" && path.StartsWith("/stage/video/")) { Video(c, Uri.UnescapeDataString(path["/stage/video/".Length..])); return; }
             Reply(c, 404, new JsonObject { ["error"] = "no route" });
@@ -64,18 +63,29 @@ public sealed class FakeStage : IDisposable
     static async Task<JsonNode> Body(HttpListenerContext c) { using var r = new StreamReader(c.Request.InputStream, Encoding.UTF8); return JsonNode.Parse(await r.ReadToEndAsync())!; }
     static void Reply(HttpListenerContext c, int status, JsonNode body) { var b = Encoding.UTF8.GetBytes(body.ToJsonString()); c.Response.StatusCode = status; c.Response.ContentType = "application/json"; c.Response.ContentLength64 = b.Length; c.Response.OutputStream.Write(b); c.Response.Close(); }
 
+    // the Worker's shapes (workers/stage): presign -> {uploadId, destPrefix, files:[{name,key,multipart:false,url} | {name,key,multipart:true,partSize,parts:[{partNumber,size,url}]}]}
+    readonly ConcurrentDictionary<string, string> dest = new(); public string? LastDestPrefix;
     async Task Presign(HttpListenerContext c)
     {
         var b = await Body(c); var id = (string)b["uploadId"]!; var files = new JsonArray();
+        var dp = (string?)b["destPrefix"] ?? "index/" + id; dest[id] = dp; LastDestPrefix = dp;
         foreach (var f in b["files"]!.AsArray())
         {
-            var name = (string)f!["name"]!; int parts = (int)f["parts"]!; long size = (long)f["size"]!;
-            if (complete.TryGetValue(id + "/" + name, out var sz) && sz == size) { files.Add(new JsonObject { ["name"] = name, ["complete"] = true }); continue; }
-            var urls = new JsonArray(); for (int i = 1; i <= parts; i++) urls.Add($"{Url}/r2/{Uri.EscapeDataString(id)}/{Uri.EscapeDataString(name)}?part={i}&parts={parts}&sig=SECRET{Guid.NewGuid():N}");
-            files.Add(new JsonObject { ["name"] = name, ["urls"] = urls });
+            var name = (string)f!["name"]!; long size = (long)f["size"]!; int parts = f["parts"] is { } pj ? (int)pj : 1; long ps = f["partSize"] is { } sj ? (long)sj : 0;
+            if (name.Contains('/')) { Reply(c, 400, new JsonObject { ["error"] = "each file needs name ([A-Za-z0-9._-]) and integer size" }); return; }
+            var key = $"stage/{id}/{name}";
+            if (size > (100L << 20) || parts > 1)
+            {
+                var partSize = ps > 0 ? ps : parts > 1 ? (long)Math.Ceiling(size / (double)parts) : 64L << 20; int n = (int)Math.Max(1, Math.Ceiling(size / (double)partSize)); var arr = new JsonArray();
+                for (int i = 1; i <= n; i++) arr.Add(new JsonObject { ["partNumber"] = i, ["size"] = i < n ? partSize : size - partSize * (n - 1), ["url"] = $"{Url}/r2/{Uri.EscapeDataString(id)}/{Uri.EscapeDataString(name)}?part={i}&parts={n}&X-Amz-Signature=SECRET{Guid.NewGuid():N}" });
+                files.Add(new JsonObject { ["name"] = name, ["key"] = key, ["multipart"] = true, ["partSize"] = partSize, ["parts"] = arr, ["expiresIn"] = 900 });
+            }
+            else files.Add(new JsonObject { ["name"] = name, ["key"] = key, ["multipart"] = false, ["method"] = "PUT", ["url"] = $"{Url}/r2/{Uri.EscapeDataString(id)}/{Uri.EscapeDataString(name)}?part=1&parts=1&X-Amz-Signature=SECRET{Guid.NewGuid():N}", ["expiresIn"] = 900 });
+            sizes[id + "/" + name] = size;
         }
-        Reply(c, 200, new JsonObject { ["files"] = files });
+        Reply(c, 200, new JsonObject { ["uploadId"] = id, ["destPrefix"] = dp, ["files"] = files });
     }
+    readonly ConcurrentDictionary<string, long> sizes = new(StringComparer.Ordinal);
 
     async Task R2(HttpListenerContext c, string path)
     {
@@ -98,38 +108,40 @@ public sealed class FakeStage : IDisposable
 
     async Task Complete(HttpListenerContext c)
     {
-        var b = await Body(c); var id = (string)b["uploadId"]!; var files = new JsonArray(); bool all = true;
+        var b = await Body(c); var id = (string)b["uploadId"]!; var res = new JsonArray(); var problems = new JsonArray();
         foreach (var f in b["files"]!.AsArray())
         {
             var name = (string)f!["name"]!; long size = (long)f["size"]!; var md5 = (string)f["md5"]!;
-            var final = ObjectPath(id, name); var parts = Directory.GetFiles(Path.GetDirectoryName(final)!, Path.GetFileName(final) + ".part*").OrderBy(p => int.Parse(p[(p.LastIndexOf(".part") + 5)..])).ToList();
-            string? reason = null;
-            if (parts.Count == 0) reason = "no object";
-            else
-            {
-                await using (var o = File.Create(final)) foreach (var p in parts) { await using var i = File.OpenRead(p); await i.CopyToAsync(o); }
-                foreach (var p in parts) File.Delete(p);
-                var fi = new FileInfo(final);
-                if (fi.Length != size) reason = $"size {fi.Length} != {size}";
-                else { await using var s = File.OpenRead(final); if (Convert.ToHexString(await MD5.HashDataAsync(s)).ToLowerInvariant() != md5) reason = "md5 mismatch"; }
-            }
-            if (reason == null) complete[id + "/" + name] = size; else all = false;
-            files.Add(new JsonObject { ["name"] = name, ["ok"] = reason == null, ["reason"] = reason });
+            if (!sizes.TryGetValue(id + "/" + name, out var want)) { problems.Add(new JsonObject { ["name"] = name, ["error"] = "not presigned" }); continue; }
+            if (complete.ContainsKey(id + "/" + name)) { res.Add(new JsonObject { ["name"] = name, ["state"] = "done" }); continue; }   // idempotent
+            if (size != want) { problems.Add(new JsonObject { ["name"] = name, ["error"] = $"size {size} differs from presigned {want}" }); continue; }
+            var final = ObjectPath(id, name); var parts = Directory.GetFiles(Path.GetDirectoryName(final) ?? dir, Path.GetFileName(final) + ".part*").OrderBy(p => int.Parse(p[(p.LastIndexOf(".part") + 5)..])).ToList();
+            if (parts.Count == 0) { problems.Add(new JsonObject { ["name"] = name, ["error"] = "object not in staging" }); continue; }
+            await using (var o = File.Create(final)) foreach (var p in parts) { await using var i = File.OpenRead(p); await i.CopyToAsync(o); }
+            foreach (var p in parts) File.Delete(p);
+            if (parts.Count > 1 && f["parts"] is not JsonArray { Count: > 0 }) { problems.Add(new JsonObject { ["name"] = name, ["error"] = "multipart file needs parts:[{partNumber,etag}]" }); continue; }
+            if (new FileInfo(final).Length != size) { problems.Add(new JsonObject { ["name"] = name, ["error"] = "staged size differs" }); continue; }
+            await using (var st = File.OpenRead(final)) if (Convert.ToHexString(await MD5.HashDataAsync(st)).ToLowerInvariant() != md5.ToLowerInvariant()) { problems.Add(new JsonObject { ["name"] = name, ["error"] = "md5 mismatch" }); continue; }
+            complete[id + "/" + name] = size; res.Add(new JsonObject { ["name"] = name, ["state"] = "pending" });
         }
-        Reply(c, 200, new JsonObject { ["ok"] = all, ["files"] = files });
+        if (problems.Count > 0) { Reply(c, 409, new JsonObject { ["uploadId"] = id, ["ok"] = false, ["problems"] = problems }); return; }
+        Reply(c, 200, new JsonObject { ["uploadId"] = id, ["ok"] = true, ["files"] = res });
     }
 
+    /// <summary>States the fake reports once a file is complete (the real Worker goes pending, copying, done by its cron); a test sets it to watch a transition.</summary>
+    public string CompleteState = "pending";
     void Status(HttpListenerContext c, string id)
     {
-        var files = new JsonArray();
-        foreach (var kv in complete.Where(k => k.Key.StartsWith(id + "/", StringComparison.Ordinal))) files.Add(new JsonObject { ["name"] = kv.Key[(id.Length + 1)..], ["size"] = kv.Value, ["complete"] = true });
-        Reply(c, 200, new JsonObject { ["files"] = files });
+        var any = sizes.Keys.Any(k => k.StartsWith(id + "/", StringComparison.Ordinal)); if (!any) { Reply(c, 404, new JsonObject { ["error"] = "unknown uploadId" }); return; }
+        var files = new JsonObject();
+        foreach (var kv in sizes.Where(k => k.Key.StartsWith(id + "/", StringComparison.Ordinal))) { var n = kv.Key[(id.Length + 1)..]; files[n] = complete.ContainsKey(kv.Key) ? new JsonObject { ["state"] = CompleteState, ["size"] = kv.Value, ["destKey"] = (dest.GetValueOrDefault(id) ?? "index/" + id) + "/" + n } : new JsonObject { ["state"] = "presigned" }; }
+        Reply(c, 200, new JsonObject { ["uploadId"] = id, ["destPrefix"] = dest.GetValueOrDefault(id), ["files"] = files });
     }
 
     void Video(HttpListenerContext c, string id)
     {
-        if (!File.Exists(Path.Combine(dir, "videos", id + ".mp4"))) { Reply(c, 404, new JsonObject { ["error"] = "no video" }); return; }
-        Reply(c, 200, new JsonObject { ["url"] = $"{Url}/r2/{Uri.EscapeDataString(id)}/video.mp4?sig=SECRET{Guid.NewGuid():N}" });
+        if (!File.Exists(Path.Combine(dir, "videos", id + ".mp4"))) { Reply(c, 404, new JsonObject { ["error"] = "object is no longer staged (already copied to Azure or expired)" }); return; }
+        Reply(c, 200, new JsonObject { ["uploadId"] = id, ["name"] = "video.mp4", ["size"] = new FileInfo(Path.Combine(dir, "videos", id + ".mp4")).Length, ["url"] = $"{Url}/r2/{Uri.EscapeDataString(id)}/video.mp4?X-Amz-Signature=SECRET{Guid.NewGuid():N}", ["expiresIn"] = 900 });
     }
 
     public void Dispose() { cts.Cancel(); try { listener.Stop(); listener.Close(); } catch { } }
