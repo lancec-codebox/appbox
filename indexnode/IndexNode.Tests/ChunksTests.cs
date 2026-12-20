@@ -175,6 +175,16 @@ public class ChunksTests
     }
 
     [Fact]
+    public void MapNames_turns_names_in_a_raw_cast_into_roster_ids_and_leaves_unknown_ones()
+    {
+        var roster = (JsonObject)JsonNode.Parse("""{"characters":[{"id":"c1","zh":"楚若雪","en":"Chu Ruoxue","alt":["Chloe"]},{"id":"c2","zh":"傅凌声","en":"Fu Lingsheng"}]}""")!;
+        var cast = (JsonArray)JsonNode.Parse("""[{"c":"Chu Ruoxue"},{"c":"c2"},{"c":"傅凌声"},{"c":"Nobody"}]""")!;
+        var lines = Cast.MapNames(cast, roster);
+        Assert.Equal(["c1", "c2", "c2", "Nobody"], cast.Select(x => (string)x!["c"]!));
+        Assert.Equal(2, lines.Count); Assert.Contains("mapped to c1", lines[0]);
+    }
+
+    [Fact]
     public void The_entry_comes_from_the_step_outputs_and_is_refused_until_the_steps_agree()
     {
         var d = Folder();
