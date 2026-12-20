@@ -23,6 +23,8 @@ public sealed class NodeConfig
     [System.Text.Json.Serialization.JsonIgnore] public string? TableUrl { get; set; }
     [System.Text.Json.Serialization.JsonIgnore] public string? TableKey { get; set; }
     [System.Text.Json.Serialization.JsonIgnore] public bool HasTable => !string.IsNullOrWhiteSpace(TableUrl) || !string.IsNullOrWhiteSpace(MediaTableSas);
+    /// <summary>The Worker's queue routes (/claim /complete /release /status /list) when the Worker backend is on, else null.</summary>
+    public TableQueue? OpenQueue(HttpClient http) => string.IsNullOrWhiteSpace(TableUrl) ? null : new TableQueue(http, TableUrl!, TableKey ?? "");
     /// <summary>The media table client of this config: the Worker when INDEXNODE_TABLE_URL is set (a missing key fails here, at startup), else the Azure table through the SAS.</summary>
     public RestMediaTable OpenTable(HttpClient http, StoreMeter? meter = null)
         => !string.IsNullOrWhiteSpace(TableUrl) ? RestMediaTable.Worker(http, TableUrl!, TableKey ?? "", meter) : new RestMediaTable(http, MediaTableSas ?? throw new InvalidOperationException("no media table: INDEXNODE_TABLE_URL + INDEXNODE_TABLE_KEY, or the table SAS (INDEXNODE_MEDIA_TABLE_SAS_URL)"), meter);

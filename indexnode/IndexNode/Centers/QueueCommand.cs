@@ -176,10 +176,12 @@ public static class QueueCommand
     static async Task<int> ClaimListAsync(Args a, IStore store, Paths paths, CancellationToken ct)
     {
         int n = int.Parse(a.Get("n") ?? "25"); var outFile = a.Get("out") ?? throw new ArgumentException("queue claim --n 25 --out list.json [--node id] [--timeout-minutes 350]");
-        var cfg = NodeConfig.Load(); if (!cfg.HasTable) throw new InvalidOperationException("queue claim needs the media table SAS (INDEXNODE_MEDIA_TABLE_SAS_URL)");
-        using var http = Commands.NewHttp(); var table = cfg.OpenTable(http);
+        var cfg = NodeConfig.Load(); if (!cfg.HasTable) throw new InvalidOperationException("queue claim needs the media table SAS (INDEXNODE_MEDIA_TABLE_SAS_URL) or the dh-table Worker (INDEXNODE_TABLE_URL + INDEXNODE_TABLE_KEY)");
+        using var http = Commands.NewHttp();
         var node = ReservingNode(a, cfg);
-        var ttl = TimeSpan.FromMinutes(int.Parse(a.Get("timeout-minutes") ?? "350"));
+        var ttl = a.Get("ttl-seconds") is { } ts ? TimeSpan.FromSeconds(int.Parse(ts)) : TimeSpan.FromMinutes(int.Parse(a.Get("timeout-minutes") ?? "350"));
+        if (cfg.OpenQueue(http) is { } wq) return await ClaimViaWorkerAsync(a, wq, store, paths, n, outFile, node, ttl, ct);
+        var table = cfg.OpenTable(http);
         var q = await JobQueue.OpenAsync(store, paths, "claim-list", true, ct, true);
         var look = await q.LookAsync(s => s == "download", null, ct);
         var cands = look.Candidates.SelectMany(c => c.Runnable.Where(e => e.Stage == "download").Select(e => (c.Subject, e))).Take(Math.Max(n * 4, n + 20)).ToList();
@@ -191,18 +193,55 @@ public static class QueueCommand
         return 0;
     }
 
+    /// <summary>The Worker backend: POST /claim (one atomic statement per call, at most 100 rows) in place of the per-row compare-and-swap. The candidates are the queue's runnable download entries, as on the Azure path (sent as the claim's ids, kept in order);
+    /// with --no-queue the Worker's own queue order is used and --source is required (a claim over every source is never made by accident).</summary>
+    static async Task<int> ClaimViaWorkerAsync(Args a, TableQueue wq, IStore store, Paths paths, int n, string outFile, string node, TimeSpan ttl, CancellationToken ct)
+    {
+        var source = a.Get("source"); List<string>? cands = null; Func<string, (string? Url, int? MaxHeight, string? Format)> job = _ => default;
+        if (a.Has("no-queue")) { if (source == null) throw new ArgumentException("queue claim --no-queue needs --source <sourceId> (the Worker would otherwise claim over every source)"); }
+        else
+        {
+            var q = await JobQueue.OpenAsync(store, paths, "claim-list", true, ct, true);
+            var look = await q.LookAsync(s => s == "download", null, ct);
+            var list = look.Candidates.SelectMany(c => c.Runnable.Where(e => e.Stage == "download").Select(e => (c.Subject, e))).Take(Math.Min(400, Math.Max(n * 4, n + 20))).ToList();
+            cands = list.Select(x => x.Subject.Id).ToList(); var byId = list.ToDictionary(x => x.Subject.Id, x => x.e); job = id => (byId[id].Job?.Url, byId[id].Job?.MaxHeight, byId[id].Job?.Format);
+        }
+        var got = new List<QueueItem>();
+        for (int call = 0; call < 8 && got.Count < n; call++)
+        {
+            var left = cands?.Where(c => got.All(g => g.Id != c)).ToList();
+            if (left is { Count: 0 }) break;
+            var part = await wq.ClaimAsync(node, n - got.Count, ttl, source, left, a.Get("round"), ct);
+            if (part.Count == 0) break; got.AddRange(part);
+        }
+        var items = got.Select(g => { var e = cands != null ? job(g.Id) : default; return new System.Text.Json.Nodes.JsonObject { ["id"] = g.Id, ["source"] = g.Source, ["url"] = e.Url ?? g.Props["url"]?.GetValue<string>() ?? "https://www.youtube.com/watch?v=" + g.Id, ["maxHeight"] = e.MaxHeight ?? g.MaxHeight, ["format"] = e.Format }; }).ToArray();
+        File.WriteAllText(outFile, new System.Text.Json.Nodes.JsonArray(items).ToJsonString());
+        Console.WriteLine($"queue claim: {items.Length} item(s) reserved for {node} until {Reservations.Iso(DateTimeOffset.UtcNow + ttl)} (dh-table Worker{(cands != null ? $", {cands.Count} candidates" : ", Worker queue order")}), list in {outFile}");
+        return 0;
+    }
+
     /// <summary>`queue release --ids file.json [--node id]`: clears resNode/resRound/resAt/resUntil on the ids (a JSON list of ids or of {id} objects) this node holds; without --ids, all of this node's reservations (the drain path, a failed upload).</summary>
     static async Task<int> ReleaseListAsync(Args a, CancellationToken ct)
     {
-        var cfg = NodeConfig.Load(); if (!cfg.HasTable) throw new InvalidOperationException("queue release needs the media table SAS (INDEXNODE_MEDIA_TABLE_SAS_URL)");
-        using var http = Commands.NewHttp(); var table = cfg.OpenTable(http);
+        var cfg = NodeConfig.Load(); if (!cfg.HasTable) throw new InvalidOperationException("queue release needs the media table SAS (INDEXNODE_MEDIA_TABLE_SAS_URL) or the dh-table Worker (INDEXNODE_TABLE_URL + INDEXNODE_TABLE_KEY)");
+        using var http = Commands.NewHttp();
         var node = ReservingNode(a, cfg);
+        if (cfg.OpenQueue(http) is { } wq)
+        {
+            var items = a.Get("ids") is { } wf ? ReleaseItems(File.ReadAllText(wf)) : null;
+            int c = await wq.ReleaseAsync(node, items, ct);
+            Console.WriteLine($"queue release: {c} reservation(s) of {node} cleared{(items != null ? $" (of {items.Count} id(s) named)" : "")} (dh-table Worker)");
+            return 0;
+        }
+        var table = cfg.OpenTable(http);
         List<string>? ids = a.Get("ids") is { } f ? ReleaseIds(File.ReadAllText(f)) : null;
         int n = await Reservations.ReleaseAsync(table, node, ids, ct);
         Console.WriteLine($"queue release: {n} reservation(s) of {node} cleared{(ids != null ? $" (of {ids.Count} id(s) named)" : "")}");
         return 0;
     }
     static string ReservingNode(Args a, NodeConfig cfg) => a.Get("node") ?? (Environment.GetEnvironmentVariable("GITHUB_RUN_ID") is { Length: > 0 } rid ? "gh-" + rid + "-" + (Environment.GetEnvironmentVariable("GITHUB_RUN_ATTEMPT") ?? "1") : cfg.NodeId ?? Environment.MachineName);
+    /// <summary>The release list for the Worker: ids, or {id, source} objects (a claim's output list); a missing source = the id in whichever source the node holds it.</summary>
+    public static List<(string? Source, string Id)> ReleaseItems(string json) => (System.Text.Json.Nodes.JsonNode.Parse(json)?.AsArray() ?? []).Select(x => x is System.Text.Json.Nodes.JsonValue ? ((string?)null, (string)x!) : ((string?)x!["source"], (string)x!["id"]!)).ToList();
     public static List<string> ReleaseIds(string json) => (System.Text.Json.Nodes.JsonNode.Parse(json)?.AsArray() ?? []).Select(x => x is System.Text.Json.Nodes.JsonValue ? (string)x! : (string)x!["id"]!).ToList();
 
 
