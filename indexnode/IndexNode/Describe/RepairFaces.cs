@@ -73,7 +73,7 @@ public static class RepairFaces
             var id = ids[i]; var p = res.Picks.GetValueOrDefault(id); List<int> now;
             if (p == null) now = current[id];
             else if (p.Status == "merged") now = [];
-            else if (p.Face != null) now = [p.Face.Value];
+            else if (p.Face != null) now = [p.Face.Value, .. p.Also.Where(x => x != p.Face.Value)];   // the primary face first; a shared-face lead keeps her own opening face second
             else
             {   // no evidence found: the stored tie stays when nothing excludes it and nobody else took it
                 now = current[id].Where(f => owner.GetValueOrDefault(f) == null && !p.Excluded.Any(e => e.Face == f) && !res.Merges.Any(m => m.Face == f)).Take(1).ToList();
@@ -111,7 +111,13 @@ public static class RepairFaces
         }
         // the face rows follow: each face's c is its new owner; a face nobody holds any more keeps no character
         var holders = new Dictionary<int, string>();
-        for (int i = 0; i < items.Count; i++) foreach (var f in after[ids[i]]) if (!gone.ContainsKey(ids[i])) holders[f] = ids[i];
+        for (int pass = 0; pass < 2; pass++)   // a face two characters share (the third alias answer) names the one that is not the sharing lead
+            for (int i = 0; i < items.Count; i++)
+            {
+                bool sharing = res.Picks.GetValueOrDefault(ids[i]) is { Shared: true } sp && sp.Note?.StartsWith("keeps face") != true;
+                if (gone.ContainsKey(ids[i]) || (pass == 0) == sharing) continue;
+                foreach (var f in after[ids[i]]) if (pass == 0) holders[f] = ids[i]; else holders.TryAdd(f, ids[i]);
+            }
         var newRows = new JsonArray();
         foreach (var r in entryFaces.OfType<JsonObject>())
         {

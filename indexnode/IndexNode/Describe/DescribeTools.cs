@@ -74,7 +74,7 @@ public static class DescribeTools
             ("male", OrNull(LeadActor)), ("female", OrNull(LeadActor)),
             ("others", A(O(("role", Enum("second male lead", "second female lead", "villain")), ("name", S), ("other", Null("string")), ("character", Null("string")), ("comments", A(S))))))),
         // face pairing v1 (2026-12-19): the one short call when two characters' best face is the same cluster: same person under two names?
-        ("alias", "record_alias", "Whether two roster names are one person: same (true/false) and why.", () => O(("same", T("boolean")), ("why", S))),
+        ("alias", "record_alias", "Whether two roster names are one person: same (true/false) and why.", () => O(("same", T("boolean")), ("shared", T("boolean")), ("why", S))),
         // 0.13.171 the repair call (briefs/describe-stage-problems-repair.md): one answer per numbered problem, repaired field or why it stands
         ("repair", "record_repairs", "One answer per numbered problem: repair (field, c, to) or stands (why).", () => O(("repairs", A(O(("n", T("integer")), ("action", Enum("repair", "stands")), ("field", Null("string")), ("c", Null("string")), ("to", Null("string")), ("why", S)))))),
     ];
