@@ -26,11 +26,45 @@ public static class SourceClassifyCommand
         return (acc, rej);
     });
 
+    /// <summary>The evidence for the prompt: per-upload accepted / rejected, the top rejected kinds with up to 3 example titles each, and the AI holds (the face + frame probes) on the source's uploads.</summary>
+    public static string Evidence(JobQueue queue, IEnumerable<string> memberIds)
+    {
+        var rej = new Dictionary<string, List<string>>(StringComparer.Ordinal); int acc = 0, rejN = 0, aiHeld = 0, probed = 0;
+        queue.Read(st =>
+        {
+            foreach (var id in memberIds)
+            {
+                var sub = st.Get(id); if (sub == null) continue;
+                if (sub.Entries.Values.Any(e => e.Hold == "ai")) aiHeld++;
+                if (sub.Entries.ContainsKey("process") || sub.Entries.ContainsKey("actors") || sub.Entries.ContainsKey("check")) probed++;
+                if (sub.Entries.GetValueOrDefault("download") is not { } e || e.State == Tags.Unclassified) continue;
+                if (e.State == "failed")
+                {
+                    var err = e.LastError ?? e.Job?.Reason ?? "";
+                    if (err.StartsWith("classify: ", StringComparison.Ordinal) && !err.StartsWith("classify: short", StringComparison.Ordinal) && !err.StartsWith("classify: unavailable", StringComparison.Ordinal))
+                    {
+                        rejN++; var kind = err["classify: ".Length..].Split(' ', 2)[0].Trim(',', ':', ';');
+                        if (!rej.TryGetValue(kind, out var l)) rej[kind] = l = [];
+                        if (l.Count < 3 && e.Job?.Title is { Length: > 0 } t) l.Add(t.Length > 80 ? t[..80] : t);
+                    }
+                }
+                else acc++;
+            }
+            return 0;
+        });
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine(acc + rejN == 0 ? "per-upload classify so far: no decisions yet" : $"per-upload classify so far: {acc} accepted, {rejN} rejected");
+        foreach (var kv in rej.OrderByDescending(k => k.Value.Count).Take(4)) sb.AppendLine($"  rejected as \"{kv.Key}\": e.g. " + string.Join(" / ", kv.Value.Select(x => "\"" + x + "\"")));
+        sb.AppendLine(probed == 0 ? "AI holds (face+frame probes): none of its uploads probed yet" : $"AI holds (face+frame probes): {aiHeld} of {probed} probed uploads held as AI");
+        return sb.ToString();
+    }
+
     /// <summary>drama should mostly agree with accepted uploads, not-drama with rejected ones; mixed is not tested.</summary>
     public static string Agreement(string verdict, int acc, int rej) => acc + rej == 0 ? "no decisions yet" : verdict switch
     {
         SourceVerdict.Drama => rej * 4 <= acc + rej ? "agrees" : "DISAGREES (" + rej + " rejected)",
         SourceVerdict.NotDrama => acc * 4 <= acc + rej ? "agrees" : "DISAGREES (" + acc + " accepted)",
+        SourceVerdict.AiGenerated => "ai: per-upload decides",
         _ => "mixed: per-upload decides",
     };
 
@@ -59,7 +93,7 @@ public static class SourceClassifyCommand
             members[id] = known.Select(k => k.Id).ToList();
             if (known.Count == 0) { Console.Error.WriteLine($"{id}: no member rows; skipped"); continue; }
             var j2 = Sources.Clone(job); j2.JobId = id;
-            items.Add(SourceVerdict.ItemOf(j2, known.Select(k => (k.Title, k.Duration))));
+            items.Add(SourceVerdict.ItemOf(j2, known.Select(k => (k.Title, k.Duration)), null, Evidence(queue, members[id])));
         }
         var at = Protocol.NowUtc();
         var (got, problems) = await SourceVerdict.AskAsync(ask, items, at, default);
@@ -80,7 +114,7 @@ public static class SourceClassifyCommand
             File.WriteAllText(Path.Combine(outDir, "source-verdicts.json"), res.ToJsonString(new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }));
             Console.WriteLine("written to " + Path.GetFullPath(outDir));
         }
-        Console.WriteLine($"{lines.Count} verdict(s): {lines.Count(l => l.Verdict == SourceVerdict.Drama)} drama, {lines.Count(l => l.Verdict == SourceVerdict.NotDrama)} not-drama, {lines.Count(l => l.Verdict == SourceVerdict.Mixed)} mixed; {problems.Count} problem(s)");
+        Console.WriteLine($"{lines.Count} verdict(s): {lines.Count(l => l.Verdict == SourceVerdict.Drama)} drama, {lines.Count(l => l.Verdict == SourceVerdict.NotDrama)} not-drama, {lines.Count(l => l.Verdict == SourceVerdict.Mixed)} mixed, {lines.Count(l => l.Verdict == SourceVerdict.AiGenerated)} ai; {problems.Count} problem(s); tokens in {chat.InputTokens}, out {chat.OutputTokens}");
         if (dry || outDir != null && !a.Has("write")) { Console.WriteLine("dry run: nothing written to the store or the table"); return 0; }
 
         // the real thing (--write): the verdict goes on each source's job; a not-drama one (not trusted, not already halted) is halted with the verdict as its reason
