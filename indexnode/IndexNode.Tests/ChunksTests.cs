@@ -159,6 +159,22 @@ public class ChunksTests
     }
 
     [Fact]
+    public void A_cast_answer_that_writes_names_for_ids_is_mapped_by_name_and_noted_and_unknown_names_still_drop()
+    {
+        var d = Folder();
+        File.WriteAllText(Path.Combine(d, "manifest.json"), """{"upload":"up1","durationSeconds":1500,"youtube":{"description":""},"credits":[]}""");
+        File.WriteAllText(Path.Combine(d, Roster.CheckedFile), """{"premise":{"en":"p"},"characters":[{"id":"c1","zh":"楚若雪","en":"Chu Ruoxue","alt":["Chloe"]},{"id":"c2","zh":"傅凌声","en":"Fu Lingsheng","alt":[]}]}""");
+        Directory.CreateDirectory(Path.Combine(d, "faces")); File.WriteAllText(Path.Combine(d, "faces", "checked.json"), """{"faces":[{"face":3,"c":"c1"}]}""");
+        Directory.CreateDirectory(Path.Combine(d, Story.Folder)); File.WriteAllText(Path.Combine(d, Story.Folder, "checked.json"), """{"claims":[]}""");
+        var r = Cast.Check(d, """{"cast":[{"c":"chu  ruoxue","role":"female lead"},{"c":"傅凌声","role":"male lead"},{"c":"Chloe","role":"main"},{"c":"Nobody","role":"minor"}]}""");
+        var cast = ((JsonArray)r.Checked["cast"]!).OfType<JsonObject>().ToList();
+        Assert.Equal(["c1", "c2"], cast.Select(c => (string)c["c"]!));
+        Assert.Equal("female lead", (string)cast[0]["role"]!);
+        Assert.Contains(r.Notes, n => n.Contains("mapped to c1 (repaired)")); Assert.Contains(r.Notes, n => n.Contains("mapped to c2 (repaired)"));
+        Assert.Contains(r.Notes, n => n.Contains("\"Nobody\" is not in the roster: dropped")); Assert.Contains(r.Notes, n => n.Contains("c1: twice"));
+    }
+
+    [Fact]
     public void The_entry_comes_from_the_step_outputs_and_is_refused_until_the_steps_agree()
     {
         var d = Folder();
