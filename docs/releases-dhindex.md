@@ -66,6 +66,6 @@ Caveat: it carries the owner's full repo scope, not just dhindex/releases; if it
    # d) checksums
    (cd $D && sha256sum -c indexnode-$V-linux-x64.sha256)
    ```
-   Equivalent in one command: `GITHUB_REPOSITORY=lancec-codebox/appbox VERSION=$V TAG=indexnode-v$V GITHUB_SHA=$SHA RUNNER_TEMP=$D bash .github/scripts/indexnode-publish.sh dhindex/releases $D`.
+   Equivalent in one command: `GITHUB_REPOSITORY=lancec-codebox/appbox VERSION=$V TAG=indexnode-v$V GITHUB_SHA=$SHA RUNNER_TEMP=$D bash .github/scripts/indexnode-publish.sh dhindex/releases $D` (run it from the `indexnode/` folder with the script path `../.github/scripts/indexnode-publish.sh`: it reads `RELEASE-NOTES.md` from the current directory, and from the repo root it fails with `cannot open file RELEASE-NOTES.md`, leaving the release without assets).
    Android (when a host/plugin/page version changed): download the run's `indexnode-android` artifact into `./out` (`gh run download <run id> -R lancec-codebox/appbox -n indexnode-android -D out`), then `bash .github/scripts/indexnode-android-release.sh dhindex/releases <host> <plugin> <ui>`. It creates `indexnode-android-v<host>` only if missing, replaces plugin/page assets of `indexnode-android-plugin` only when their version differs, and writes host.json naming the new repo's APK.
 4. Verify: `gh release view indexnode-v<ver> -R dhindex/releases` and `curl -fsSL https://github.com/dhindex/releases/releases/download/indexnode-latest/latest.json`.
