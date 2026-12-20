@@ -1,3 +1,8 @@
+## 0.13.225
+
+- Listing is now the first step of the node run: daily-fresh source listing, create-only round row and per-node job status.
+- Child processes started through Proc.RunAsync get UTF-8 output (Windows code page made listed titles differ); an empty yt-dlp stderr no longer reads as a bare failure.
+
 ## 0.13.224
 
 Releases move to the public repository `dhindex/releases`: `ensure`, the ffmpeg and sherpa downloads and the Android loader now read their release URLs from there (`EnsureCommand.Repo`, `HostUpdate.ReleasesBase` are the single sources); the old `lancec-codebox/appbox` prefix is still accepted, and `ensure` falls back to it for versions that exist only there and for `dev`. This is the first version published to both repositories. No other change. No rollout.
