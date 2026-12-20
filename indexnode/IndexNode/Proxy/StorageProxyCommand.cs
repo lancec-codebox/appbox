@@ -33,6 +33,7 @@ public static class StoreProxyLauncher
     {
         if (cmd is not ("run" or "serve") || Environment.GetEnvironmentVariable("INDEXNODE_STORE_PROXY") is not ("1" or "true")) return;
         NodeConfig cfg = NodeConfig.Load();
+        if (!string.IsNullOrWhiteSpace(cfg.TableUrl)) throw new InvalidOperationException("INDEXNODE_STORE_PROXY=1 does not support the dh-table backend (INDEXNODE_TABLE_URL): the proxy's table route forwards an Azure table SAS; unset one of them");
         var blob = cfg.Sas; var table = cfg.MediaTableSas;
         if (string.IsNullOrEmpty(blob)) throw new InvalidOperationException("INDEXNODE_STORE_PROXY=1 needs the container SAS (INDEXNODE_SAS_URL or the config) to give the proxy");
         if (StoreMeter.IsLoopback(blob)) return;   // already pointing at a proxy

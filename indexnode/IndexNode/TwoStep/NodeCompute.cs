@@ -91,7 +91,7 @@ public static class NodeCompute
         var workPath = a.Get("work") ?? throw new ArgumentException("node compute --work <list.json> --out <dir> [--drain-at <utc>] [--stage-url <base> --node-key-env NODE_KEY] [--download-only | --video stage]");
         var outDir = Path.GetFullPath(a.Get("out") ?? throw new ArgumentException("node compute needs --out <dir>"));
         var cfg = NodeConfig.Load();
-        if (!string.IsNullOrWhiteSpace(cfg.Sas) || !string.IsNullOrWhiteSpace(cfg.MediaTableSas)) { Console.Error.WriteLine("node compute: refusing to start: the node config holds a storage SAS (config dir). A compute node runs with none."); return 3; }
+        if (!string.IsNullOrWhiteSpace(cfg.Sas) || cfg.HasTable) { Console.Error.WriteLine("node compute: refusing to start: the node config holds a storage SAS (config dir). A compute node runs with none."); return 3; }
         bool downloadOnly = a.Has("download-only"); bool stageAll = a.Get("video") == "stage";
         DateTimeOffset? drainAt = a.Get("drain-at") is { } d ? DateTimeOffset.Parse(d, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal) : null;
         var items = WorkItem.Load(workPath);

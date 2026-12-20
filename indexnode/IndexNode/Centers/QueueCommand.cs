@@ -176,8 +176,8 @@ public static class QueueCommand
     static async Task<int> ClaimListAsync(Args a, IStore store, Paths paths, CancellationToken ct)
     {
         int n = int.Parse(a.Get("n") ?? "25"); var outFile = a.Get("out") ?? throw new ArgumentException("queue claim --n 25 --out list.json [--node id] [--timeout-minutes 350]");
-        var cfg = NodeConfig.Load(); if (string.IsNullOrWhiteSpace(cfg.MediaTableSas)) throw new InvalidOperationException("queue claim needs the media table SAS (INDEXNODE_MEDIA_TABLE_SAS_URL)");
-        using var http = Commands.NewHttp(); var table = new RestMediaTable(http, cfg.MediaTableSas);
+        var cfg = NodeConfig.Load(); if (!cfg.HasTable) throw new InvalidOperationException("queue claim needs the media table SAS (INDEXNODE_MEDIA_TABLE_SAS_URL)");
+        using var http = Commands.NewHttp(); var table = cfg.OpenTable(http);
         var node = ReservingNode(a, cfg);
         var ttl = TimeSpan.FromMinutes(int.Parse(a.Get("timeout-minutes") ?? "350"));
         var q = await JobQueue.OpenAsync(store, paths, "claim-list", true, ct, true);
@@ -194,8 +194,8 @@ public static class QueueCommand
     /// <summary>`queue release --ids file.json [--node id]`: clears resNode/resRound/resAt/resUntil on the ids (a JSON list of ids or of {id} objects) this node holds; without --ids, all of this node's reservations (the drain path, a failed upload).</summary>
     static async Task<int> ReleaseListAsync(Args a, CancellationToken ct)
     {
-        var cfg = NodeConfig.Load(); if (string.IsNullOrWhiteSpace(cfg.MediaTableSas)) throw new InvalidOperationException("queue release needs the media table SAS (INDEXNODE_MEDIA_TABLE_SAS_URL)");
-        using var http = Commands.NewHttp(); var table = new RestMediaTable(http, cfg.MediaTableSas);
+        var cfg = NodeConfig.Load(); if (!cfg.HasTable) throw new InvalidOperationException("queue release needs the media table SAS (INDEXNODE_MEDIA_TABLE_SAS_URL)");
+        using var http = Commands.NewHttp(); var table = cfg.OpenTable(http);
         var node = ReservingNode(a, cfg);
         List<string>? ids = a.Get("ids") is { } f ? ReleaseIds(File.ReadAllText(f)) : null;
         int n = await Reservations.ReleaseAsync(table, node, ids, ct);

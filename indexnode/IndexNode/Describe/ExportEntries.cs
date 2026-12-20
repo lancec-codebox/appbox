@@ -113,10 +113,10 @@ public static class ExportEntriesCommand
         var outDir = a.Get("out") ?? throw new ArgumentException("export entries --out <dir> [--only dramaId,..] [--prefix index/]");
         var cfg = NodeConfig.Load();
         if (string.IsNullOrEmpty(cfg.Sas)) throw new InvalidOperationException("no SAS: run 'indexnode config set-sas <url>' or set INDEXNODE_SAS_URL");
-        if (string.IsNullOrWhiteSpace(cfg.MediaTableSas)) throw new InvalidOperationException("export entries needs the media table (no table SAS)");
+        if (!cfg.HasTable) throw new InvalidOperationException("export entries needs the media table (no table SAS)");
         var http = Commands.NewHttp();
         var store = new OpCountingStore(new RestStore(http, cfg.Sas), true);
-        IMediaTable table = new ReadOnlyMediaTable(new RestMediaTable(http, cfg.MediaTableSas));
+        IMediaTable table = new ReadOnlyMediaTable(cfg.OpenTable(http));
         var only = a.Get("only")?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToHashSet(StringComparer.Ordinal);
         var (index, ops) = await ExportEntries.RunAsync(store, table, new Paths(a.Get("prefix") ?? "index/"), outDir, only, CancellationToken.None);
         foreach (var o in ops) Console.WriteLine($"{o.DramaId} ({o.Upload}): {o.Reads} store read(s), {o.Images} image(s)");

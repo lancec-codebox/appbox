@@ -19,6 +19,13 @@ public sealed class NodeConfig
     public string? Sas { get; set; }
     /// <summary>0.13.37: the SAS URL of the Azure Table `media` (https://account.table.core.windows.net/media?...): per-upload facts. Env INDEXNODE_MEDIA_TABLE_SAS_URL overrides it; `config set-media-table-sas` stores it.</summary>
     public string? MediaTableSas { get; set; }
+    /// <summary>2026-12-19: the dh-table Worker (the media table on Cloudflare D1) in place of the Azure table: env INDEXNODE_TABLE_URL (the Worker's base URL) + INDEXNODE_TABLE_KEY (its x-table-key). Both set = the Worker backend wins over the SAS. Env only, never saved.</summary>
+    [System.Text.Json.Serialization.JsonIgnore] public string? TableUrl { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore] public string? TableKey { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore] public bool HasTable => !string.IsNullOrWhiteSpace(TableUrl) || !string.IsNullOrWhiteSpace(MediaTableSas);
+    /// <summary>The media table client of this config: the Worker when INDEXNODE_TABLE_URL is set (a missing key fails here, at startup), else the Azure table through the SAS.</summary>
+    public RestMediaTable OpenTable(HttpClient http, StoreMeter? meter = null)
+        => !string.IsNullOrWhiteSpace(TableUrl) ? RestMediaTable.Worker(http, TableUrl!, TableKey ?? "", meter) : new RestMediaTable(http, MediaTableSas ?? throw new InvalidOperationException("no media table: INDEXNODE_TABLE_URL + INDEXNODE_TABLE_KEY, or the table SAS (INDEXNODE_MEDIA_TABLE_SAS_URL)"), meter);
     public string? NodeId { get; set; }
     public string? NodeName { get; set; }
     public Dictionary<string, int>? Jobs { get; set; }
@@ -119,6 +126,8 @@ public sealed class NodeConfig
         if (!string.IsNullOrWhiteSpace(envSas)) c.Sas = envSas.Trim();
         var envTable = Environment.GetEnvironmentVariable("INDEXNODE_MEDIA_TABLE_SAS_URL");
         if (!string.IsNullOrWhiteSpace(envTable)) c.MediaTableSas = envTable.Trim();
+        c.TableUrl = Environment.GetEnvironmentVariable("INDEXNODE_TABLE_URL")?.Trim(); c.TableKey = Environment.GetEnvironmentVariable("INDEXNODE_TABLE_KEY")?.Trim(); Redact.Register(c.TableKey);
+        if (!string.IsNullOrWhiteSpace(c.TableUrl)) c.OpenTable(new HttpClient());   // startup check: a URL without a key (or a non-https URL) fails here, loudly
         SearchData.Configure(c.Search?.ScanMode, c.Search?.ScanRerank);
         Describe.ConfigMainMinScreen = c.DescribeMainMinScreen; Describe.ConfigMainMax = c.DescribeMainMax;
         Redact.Register(c.Ai?.Key); Redact.Register(c.Serve?.Token); Redact.Register(c.Check?.Token); Redact.Register(Environment.GetEnvironmentVariable("INDEXNODE_SERVE_TOKEN"));

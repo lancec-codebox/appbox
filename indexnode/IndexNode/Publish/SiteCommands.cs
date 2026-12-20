@@ -99,9 +99,9 @@ public static class SiteCommands
             traceMeter = new StoreMeter(); traceMeter.Limits = new StorageLimits { MaxPerStep = 100000, MaxPerMinPerLane = 1000000 };
             long seq = 0; traceMeter.Trace = (site, op, name) => { lock (traceLines) traceLines.Add($"{++seq,3} {op,-7} {name} <- {site}"); };
             // the node's media table (host config MediaTableSas, never printed): reads hit the real table, every write lands under <dir>/table/ (ReadOnlyMediaTable refuses it first); reads on, as on a live node
-            if (!string.IsNullOrWhiteSpace(cfg.MediaTableSas) && !a.Has("no-table"))
+            if (cfg.HasTable && !a.Has("no-table"))
             {
-                IMediaTable real = new RestMediaTable(http, cfg.MediaTableSas);
+                IMediaTable real = cfg.OpenTable(http);
                 MediaTables.Attach(sh, new MeteredMediaTable(new ShadowMediaTable(new ReadOnlyMediaTable(real), od), traceMeter)); MediaTables.SetReads(sh, true);
             }
             raw = new MeteredStore(sh, traceMeter);
@@ -403,7 +403,7 @@ public static class SiteCommands
         var cfg = NodeConfig.Load(); var ct = CancellationToken.None;
         if (string.IsNullOrEmpty(cfg.Sas)) throw new InvalidOperationException("no SAS: run 'indexnode config set-sas <url>' or set INDEXNODE_SAS_URL");
         var ehttp = Commands.NewHttp(); var raw = new RestStore(ehttp, cfg.Sas); var paths = new Paths(a.Get("prefix") ?? "index/");
-        if (!string.IsNullOrWhiteSpace(cfg.MediaTableSas)) MediaTables.Attach(raw, new RestMediaTable(ehttp, cfg.MediaTableSas));   // 0.13.138: the entry write goes to the media table (as the node commands attach it at start)
+        if (cfg.HasTable) MediaTables.Attach(raw, cfg.OpenTable(ehttp));   // 0.13.138: the entry write goes to the media table (as the node commands attach it at start)
         var src = new StoreJob(StageZipStore.Wrap(raw), paths, id);
         async Task<JsonObject?> VideoOf(string u) => await raw.GetAsync(paths.Video(u, "video.json"), ct) is { } b ? JsonNode.Parse(b.Data) as JsonObject : null;
         var video = await VideoOf(id) ?? throw new ArgumentException($"no upload {id} (no videos/{id}/video.json)");
