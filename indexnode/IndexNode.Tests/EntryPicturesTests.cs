@@ -68,6 +68,56 @@ public class EntryPicturesTests
         Assert.Equal(y, EntryPictures.AvoidSub(y, ph, f, [50, 440, 260, 60]));   // the line crosses the face: leave it
         Assert.Equal(y, EntryPictures.AvoidSub(y, ph, f, null));
     }
+
+    // owner, 2026-12-20: a landscape still gets a window chosen by height, so faces are not squashed into the 359x405 panel
+    [Fact] public void A_landscape_still_gets_a_full_height_window_the_panels_shape_centred_on_the_face()
+    {
+        var f = new FaceDet(400, 100, 60, 80, 0, []);                 // face centre x = 430
+        var (x, y, w, h) = EntryPictures.Window(640, 360, f);
+        Assert.True(EntryPictures.IsLandscape(640, 360));
+        Assert.Equal(0, y); Assert.Equal(360, h);
+        Assert.Equal(360.0 * 359 / 405, w, 3);                         // 319.17 px
+        Assert.Equal(430, x + w / 2, 3);
+        Assert.Equal(359.0 / 405, w / h, 3);                           // the panel's aspect: no squash
+    }
+
+    [Theory]
+    [InlineData(10, 0)]                                                // a face at the left edge: clamped to the left side
+    [InlineData(630, 1)]                                               // at the right edge: clamped to the right side
+    public void A_landscape_window_is_clamped_to_the_frames_sides(int faceX, int side)
+    {
+        var (x, _, w, _) = EntryPictures.Window(640, 360, new FaceDet(faceX - 20, 100, 40, 60, 0, []));
+        Assert.Equal(side == 0 ? 0 : 640 - w, x, 3);
+        Assert.InRange(x, 0, 640 - w);
+    }
+
+    [Fact] public void A_portrait_still_keeps_the_full_width_window()
+    {
+        var f = new FaceDet(120, 100, 120, 160, 0, []);
+        var (x, y, w, h) = EntryPictures.Window(360, 640, f);
+        var (cy, ph) = EntryPictures.CropOf(360, 640, f);
+        Assert.False(EntryPictures.IsLandscape(360, 640));
+        Assert.Equal((0.0, cy, 360.0, ph), (x, y, w, h));
+    }
+
+    [Fact] public void A_landscape_panel_without_a_face_is_a_centre_crop_of_the_right_size()
+    {
+        var still = Rgb.Blank(640, 360);
+        var p = EntryPictures.Panel(still, null);
+        Assert.Equal((EntryPictures.PanelW, EntryPictures.PanelH), (p.W, p.H));
+        var face = new FaceDet(0, 360 * 0.3f, 640, 360 * 0.2f, 0, []);   // the no-face stand-in spans the width: centred
+        var (x, _, w, _) = EntryPictures.Window(640, 360, face);
+        Assert.Equal(320, x + w / 2, 3);
+    }
+
+    [Fact] public void A_landscape_panel_keeps_a_face_in_the_middle_of_the_output()
+    {
+        var still = Rgb.Blank(640, 360);
+        for (int yy = 100; yy < 200; yy++) for (int xx = 400; xx < 460; xx++) { int i = (yy * 640 + xx) * 3; still.Data[i] = 255; still.Data[i + 1] = 255; still.Data[i + 2] = 255; }
+        var p = EntryPictures.Panel(still, new FaceDet(400, 100, 60, 100, 0, []));
+        int cx = EntryPictures.PanelW / 2, cy = (int)(150.0 / 360 * EntryPictures.PanelH);
+        Assert.True(p.Data[(cy * p.W + cx) * 3] > 200);                // the white box (the face) sits at the panel's centre column
+    }
 }
 
 public class EntryDramaTests
