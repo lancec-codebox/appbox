@@ -154,6 +154,78 @@ public class DescribeWriteTests
         finally { DescribeStage.ResetCounters(); }
     }
 
+    static TableRow DramaRow(int version, string source, string? describedAt) =>
+        new("drama", "g1", null, new JsonObject { ["entryVersion"] = version, ["entrySource"] = source, ["describedAt"] = describedAt });
+
+    [Fact]
+    public void SkipDescribe_ACurrentRow_IsSkipped_UnlessItIsARedoSubject()
+    {
+        var src = Entry.ExpectedDramaSource();
+        Assert.True(DescribeImport.SkipDescribe(DramaRow(Entry.EntryVersion, src, "2026-12-19T00:00:00Z"), false, null));    // as before
+        Assert.False(DescribeImport.SkipDescribe(DramaRow(Entry.EntryVersion, src, "2026-12-19T00:00:00Z"), true, "2026-12-20T10:00:00Z"));   // redo: described before this run started
+        Assert.True(DescribeImport.SkipDescribe(DramaRow(Entry.EntryVersion, src, "2026-12-20T10:05:00Z"), true, "2026-12-20T10:00:00Z"));    // redone by this run already
+        Assert.False(DescribeImport.SkipDescribe(DramaRow(Entry.EntryVersion, src, "2026-12-20T10:05:00Z"), true, null));
+        Assert.False(DescribeImport.SkipDescribe(DramaRow(Entry.EntryVersion - 1, src, null), false, null));   // an older row is described anyway
+        Assert.False(DescribeImport.SkipDescribe(null, true, null));
+    }
+
+    [Fact]
+    public void RedoLines_AreForcedAddsOfTheDescribeStage_AndTheIdsFileHasAHeader()
+    {
+        var lines = DescribeImport.ForcedDescribeLines(["a", "b"], "2026-12-20T10:00:00Z");
+        Assert.Equal(2, lines.Count);
+        Assert.All(lines, l => { Assert.Equal("add", l.T); Assert.Equal("describe", l.Stage); Assert.True(l.Force); Assert.Equal("describe", l.Job!.Stage); });
+        Assert.Equal(["a", "b"], lines.Select(l => l.S));
+        var p = Path.GetTempFileName(); File.WriteAllText(p, "dramaId\tdescribedUpload\tentryAt\n2wG_rE5OZbQ\t2wG_rE5OZbQ\t2026-12-13\n\n# x\nabc\n");
+        Assert.Equal(["2wG_rE5OZbQ", "abc"], DescribeImport.ReadIds(p).Order());
+    }
+
+    [Fact]
+    public void RedoProblem_IsARepairedRow_WithThePreviousCastCount()
+    {
+        var row = new JsonObject { ["entryProblems"] = "{\"found\":1,\"repaired\":0,\"standing\":1,\"open\":0,\"problems\":[{\"source\":\"check:x\",\"status\":\"stands\"}]}" };
+        DescribeImport.AddRedoProblem(row, 0);
+        var o = JsonNode.Parse((string)row["entryProblems"]!)!.AsObject();
+        Assert.Equal(2, (int)o["found"]!); Assert.Equal(1, (int)o["repaired"]!); Assert.Equal(2, o["problems"]!.AsArray().Count);
+        var r = o["problems"]!.AsArray()[1]!.AsObject();
+        Assert.Equal("repair:redescribe", (string)r["source"]!); Assert.Equal("repaired", (string)r["status"]!); Assert.Equal("re-described; previous cast had 0 rows", (string)r["what"]!);
+        Assert.Equal(3, DescribeImport.CastRows("[{},{},{}]")); Assert.Equal(0, DescribeImport.CastRows(null)); Assert.Equal(0, DescribeImport.CastRows("nope"));
+    }
+
+    /// <summary>--redo-ids: a drama whose row is current (entryVersion 4, same source) is described again for a redo subject only, and its entry carries the repair row, entryVersion 4, a fresh entryAt.</summary>
+    [Fact]
+    public async Task RedoSubject_IsDescribedAgainOverACurrentRow_WithTheRepairRow()
+    {
+        DescribeStage.ResetCounters();
+        try
+        {
+            var (s, t) = await Env(); var template = RunDir();
+            var (plan, bad) = WindowedEntry.Plan(template, "u1", "2026-12-11T00:00:00Z", Path.Combine(Directory.CreateTempSubdirectory("dww").FullName, "w"), false, dramaKey: "u1", problems: []);
+            Assert.True(plan != null, string.Join("; ", bad));
+            plan!.Upload.Row["entryVersion"] = Entry.EntryVersion; plan.Upload.Row["entryCast"] = "[]";   // the empty cast of the 543
+            await Entry.WriteV3CountedAsync(s, new Paths("index/"), t, plan, default);
+            int calls = 0;
+            Task<JsonObject> Fake(string id, string src, string run)
+            {
+                calls++; Directory.CreateDirectory(src); Directory.CreateDirectory(run);
+                foreach (var f in Directory.GetFiles(template)) File.Copy(f, Path.Combine(run, Path.GetFileName(f)), true);
+                return Task.FromResult(JsonNode.Parse(File.ReadAllText(Path.Combine(run, "result.json")))!.AsObject());
+            }
+            await Stage((id, src, run, from, _) => Fake(id, src, run)).RunAsync(Ctx(s, "u1"));
+            Assert.Equal(0, calls);   // not a redo subject: skipped, as before
+            var st = Stage((id, src, run, from, _) => Fake(id, src, run)); st.RedoIds = new HashSet<string> { "u1" };
+            var ctx = Ctx(s, "u1"); await st.RunAsync(ctx);
+            Assert.Equal(1, calls); Assert.Equal(1, DescribeStage.Written); Assert.Equal(StepVersions.DescribeWindowed, ctx.StepVersion);
+            var row = await t.GetAsync(MediaTables.Upload, "u1", ["entryVersion", "entryAt", "entryProblems"], default);
+            Assert.Equal(4, (int)row!.Num("entryVersion")!);
+            Assert.NotEqual("2026-12-11T00:00:00Z", row.Str("entryAt"));
+            Assert.Contains("repair:redescribe", row.Str("entryProblems")); Assert.Contains("previous cast had 0 rows", row.Str("entryProblems"));
+            st.RedoSince = Protocol.NowUtc();   // the same run asked again: the row was just redone, so it is skipped
+            await st.RunAsync(Ctx(s, "u1")); Assert.Equal(1, calls);
+        }
+        finally { DescribeStage.ResetCounters(); }
+    }
+
     [Fact]
     public void CopilotDenied_ExitCodeIsTheResumable76() => Assert.Equal(76, IndexNode.Copilot.CopilotDeniedException.ExitCode);
 

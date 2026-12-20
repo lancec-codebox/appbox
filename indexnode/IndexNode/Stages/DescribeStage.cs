@@ -36,6 +36,11 @@ public sealed class DescribeStage(HttpClient http, DescribeRunConfig cfg, Descri
     /// <summary>Test hook: replaces the windowed model run (id, src, run, from) so the stage's handling of a failed run can be tested without a model.</summary>
     internal Func<string, string, string, string, CancellationToken, Task<JsonObject>>? ModelRun { get; set; }
 
+    /// <summary>--redo-ids (owner 2026-12-20): the subjects re-described even when their drama row already carries this entryVersion and source; null: none.</summary>
+    public IReadOnlySet<string>? RedoIds { get; set; }
+    /// <summary>--redo-ids: the run's start (UTC, yyyy-MM-ddTHH:mm:ssZ); a redo subject whose drama row was described at or after it is skipped, so a restarted run does not redo what it already redid.</summary>
+    public string? RedoSince { get; set; }
+
     /// <summary>0.13.200: this node's progress record (null: none is kept, as in tests); set where the stage is made.</summary>
     public DescribeProgress? Progress { get; set; }
 
@@ -67,7 +72,8 @@ public sealed class DescribeStage(HttpClient http, DescribeRunConfig cfg, Descri
         var table = MediaTables.For(ctx.Store) ?? throw new InvalidOperationException("describe: no media table attached");
         var pickKey = EntryDrama.For(groups, id).DramaKey;
         await StoreMeter.Current.PaceAsync("describe version check", ct);
-        if (DescribeImport.Current(await table.GetAsync(Entry.DramaPartition, pickKey, Entry.VersionFields, ct), Entry.EntryVersion, Entry.ExpectedDramaSource()))
+        bool redo = RedoIds?.Contains(id) == true;
+        if (DescribeImport.SkipDescribe(await table.GetAsync(Entry.DramaPartition, pickKey, DescribeImport.SkipFields, ct), redo, RedoSince))
         { Log.Info($"describe {id}: skip: drama {pickKey} already has entryVersion {Entry.EntryVersion} from this source (no model call)"); ctx.StepVersion = StepVersions.DescribeWindowed; DescribeWork.Slim(dir); return DescribeProgress.Skipped; }
         var prev = Directory.Exists(src) && File.Exists(Path.Combine(run, "claims.windowed.json")) && File.Exists(Path.Combine(run, "result.json")) ? JsonNode.Parse(File.ReadAllText(Path.Combine(run, "result.json"))) as JsonObject : null;
         if ((string?)prev?["state"] == "held") from = (string?)prev["repair"] == "held" ? "critic" : "fixup";   // an earlier held run: the fix-up again from the writer's files, or (0.13.171) only the repair
@@ -113,6 +119,12 @@ public sealed class DescribeStage(HttpClient http, DescribeRunConfig cfg, Descri
         var pick = EntryDrama.For(groups, id);
         var (plan, bad) = DescribeImport.BuildPlan(run, id, Protocol.NowUtc(), Path.Combine(dir, "entry"), cfg.AllowUnfixed == true || refused, pick.DramaKey);
         if (plan == null) throw new InvalidOperationException($"describe {id}: missing input for the entry: {string.Join("; ", bad)}");
+        if (redo)
+        {   // --redo-ids: the entry is written over the old one (entryVersion stays 4, entryAt is now); the problems record says so
+            await StoreMeter.Current.PaceAsync("describe redo previous cast", ct);
+            var old = await table.GetAsync(MediaTables.Upload, id, ["entryCast"], ct);
+            DescribeImport.AddRedoProblem(plan.Upload.Row, DescribeImport.CastRows(old?.Str("entryCast")));
+        }
         var pr = res["problems"] as JsonObject; int pf = (int?)pr?["found"] ?? 0, prp = (int?)pr?["repaired"] ?? 0, pst = (int?)pr?["standing"] ?? 0, pop = (int?)pr?["open"] ?? 0;
         // the SAME write as `describe import` (DescribeImport.CommitAsync: cover, portraits, blobs, upload row, drama row last), each write paced by the store meter
         var (wnotes, _, wops) = await DescribeImport.CommitAsync(ctx.Store, table, ctx.Paths, id, run, plan, Detector, false, p => StoreMeter.Current.PaceAsync("describe write", p), ct);

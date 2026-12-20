@@ -467,6 +467,9 @@ public static class Commands
             });
         }
         IReadOnlySet<string>? shadowOnly = (a.Get("shadow-describe") ?? a.Get("describe-only")) is { } sdIds ? File.ReadAllLines(sdIds).Select(l => l.Trim()).Where(l => l.Length > 0 && !l.StartsWith('#')).ToHashSet(StringComparer.Ordinal) : null;
+        // --redo-ids <file> (owner 2026-12-20): re-describe these subjects even when their drama row is current; the claims are limited to them and their describe lines are forced into the queue (live or shadow)
+        IReadOnlySet<string>? redoIds = a.Get("redo-ids") is { } redoFile ? DescribeImport.ReadIds(redoFile) : null;
+        if (redoIds != null) { shadowOnly = shadowOnly == null ? redoIds : shadowOnly.Union(redoIds).ToHashSet(StringComparer.Ordinal); if (DescribeStage.Current is { } ds) { ds.RedoIds = redoIds; ds.RedoSince = Protocol.NowUtc(); } else { Console.Error.WriteLine("indexnode: --redo-ids needs the describe stage (--stages describe)"); return 2; } }
         var bot = NetworkConfig.Resolve(cfg.Network);   // 2026-12-15: env wins over config
         var opts = new EngineOptions
         {
@@ -505,6 +508,12 @@ public static class Commands
             var at = Protocol.NowUtc();
             await dq.AppendLinesAsync(only.Select(id => QLine.Add(id, "describe", new JobDescriptor { Stage = "describe", JobId = id, Priority = 100, AddedAt = at }, at, force: true)), default);
             Console.Error.WriteLine($"indexnode: shadow describe: {only.Count} upload(s) queued for describe in the overlay only; claims limited to them");
+        }
+        if (redoIds is { Count: > 0 })
+        {
+            await JobQueue.RequireSnapshotAsync(store, paths, default); var rq = new JobQueue(store, paths, "redo-ids"); await rq.LoadAsync(default);
+            await rq.AppendLinesAsync(DescribeImport.ForcedDescribeLines(redoIds, Protocol.NowUtc()), default);
+            Console.Error.WriteLine($"indexnode: --redo-ids: {redoIds.Count} upload(s) re-described even when their drama row is current{(Shadow != null ? " (shadow overlay)" : "")}; claims limited to them");
         }
         var engine = new NodeEngine(store, paths, opts, handlers); engineRef = engine;
 

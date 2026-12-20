@@ -79,6 +79,36 @@ public static class DescribeImport
     public static bool Current(TableRow? row, JsonObject planRow) =>
         row != null && row.Num("entryVersion") is { } v && planRow["entryVersion"] is JsonValue pv && (pv.TryGetValue<int>(out var pvi) ? v == pvi : pv.TryGetValue<double>(out var pvd) && v == pvd) && row.Str("entrySource") is { } s && s == (string?)planRow["entrySource"];
 
+    /// <summary>The fields the live stage's skip check reads (the version fields and when the drama was described).</summary>
+    public static readonly string[] SkipFields = [.. Entry.VersionFields, "describedAt"];
+
+    /// <summary>The live stage's skip decision. Normally: the drama row has this entryVersion and source. A redo subject (--redo-ids) is not skipped for that, only when its row was described at or after <paramref name="redoSince"/> (already redone by this run).</summary>
+    public static bool SkipDescribe(TableRow? row, bool redo, string? redoSince)
+    {
+        if (!Current(row, Entry.EntryVersion, Entry.ExpectedDramaSource())) return false;
+        if (!redo) return true;
+        return redoSince != null && row!.Str("describedAt") is { } at && string.CompareOrdinal(at, redoSince) >= 0;
+    }
+
+    /// <summary>Number of rows in a stored entryCast (0 when missing or not an array).</summary>
+    public static int CastRows(string? entryCast)
+    {
+        try { return !string.IsNullOrWhiteSpace(entryCast) && JsonNode.Parse(entryCast) is JsonArray a ? a.Count : 0; }
+        catch (System.Text.Json.JsonException) { return 0; }
+    }
+
+    /// <summary>--redo-ids: appends the repaired problems row (source repair:redescribe) to the plan's upload row.</summary>
+    public static void AddRedoProblem(JsonObject uploadRow, int previousCastRows) =>
+        uploadRow["entryProblems"] = RepairRecord.AddProblem(uploadRow["entryProblems"] is JsonValue v && v.TryGetValue<string>(out var s) ? s : null, "repair:redescribe", "describe", "entry", $"re-described; previous cast had {previousCastRows} rows");
+
+    /// <summary>The queue lines of a describe run for the listed uploads: a forced add, so a done or failed describe entry is claimable again (live or shadow).</summary>
+    public static List<QLine> ForcedDescribeLines(IEnumerable<string> ids, string at) =>
+        ids.Select(id => QLine.Add(id, "describe", new JobDescriptor { Stage = "describe", JobId = id, Priority = 100, AddedAt = at }, at, force: true)).ToList();
+
+    /// <summary>Reads an ids file: the first tab-separated column of each line; blanks, "#" comments and a "dramaId" header skipped.</summary>
+    public static HashSet<string> ReadIds(string path) =>
+        File.ReadAllLines(path).Select(l => l.Split('\t')[0].Trim()).Where(l => l.Length > 0 && !l.StartsWith('#') && l != "dramaId").ToHashSet(StringComparer.Ordinal);
+
     /// <summary>True when the row carries this entryVersion and entrySource: the live write's check BEFORE any model call (the expected values come from <see cref="Entry.ExpectedDramaSource"/>).</summary>
     public static bool Current(TableRow? row, int version, string source) =>
         row != null && row.Num("entryVersion") is { } v && v == version && row.Str("entrySource") is { } s && s == source;
