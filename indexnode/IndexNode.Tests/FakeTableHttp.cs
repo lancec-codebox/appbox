@@ -17,6 +17,12 @@ public sealed class FakeTableHttp(FakeMediaTable t) : HttpMessageHandler
         var path = Uri.UnescapeDataString(q.RequestUri!.AbsolutePath); Log.Enqueue(q.Method + " " + path);
         var qs = System.Web.HttpUtility.ParseQueryString(q.RequestUri.Query);
         var m = System.Text.RegularExpressions.Regex.Match(path, @"\(PartitionKey='(?<p>[^']*)',RowKey='(?<r>[^']*)'\)");
+        if ((q.Method == HttpMethod.Patch || q.Method == HttpMethod.Put) && m.Success && q.Headers.TryGetValues("If-Match", out var im) && im.First() != "*")
+        {
+            var cp = JsonNode.Parse(await q.Content!.ReadAsStringAsync(ct)) as JsonObject ?? new JsonObject(); cp.Remove("PartitionKey"); cp.Remove("RowKey");
+            var done = q.Method == HttpMethod.Put ? await t.ReplaceIfAsync(m.Groups["p"].Value, m.Groups["r"].Value, cp, im.First(), ct) : await t.MergeIfAsync(m.Groups["p"].Value, m.Groups["r"].Value, cp, im.First(), ct);
+            return R(done ? HttpStatusCode.NoContent : HttpStatusCode.PreconditionFailed);
+        }
         if (q.Method == HttpMethod.Patch && m.Success)
         {
             var props = JsonNode.Parse(await q.Content!.ReadAsStringAsync(ct)) as JsonObject ?? new JsonObject();
