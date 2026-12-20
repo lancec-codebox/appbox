@@ -83,7 +83,7 @@ public sealed partial class RefreshStage(ITools tools, IStore store, Func<DateTi
         {
             var r = await tools.RunYtDlpAsync(end > 0 ? ["--flat-playlist", "--no-warnings", "--playlist-end", end.ToString(), "--print", ListPrint, "--print", SubsPrint, url] : ["--flat-playlist", "--no-warnings", "--print", ListPrint, "--print", SubsPrint, url], ct);
             if (r.ExitCode != 0 && (r.Stderr ?? "").Contains("does not have a", StringComparison.OrdinalIgnoreCase) && r.Stderr!.Contains(" tab", StringComparison.OrdinalIgnoreCase)) continue;   // 0.13.2: a missing tab (a channel with no Shorts tab) is an empty listing, not a failure
-            if (r.ExitCode != 0) { failed++; lastError = r.Stderr; continue; }
+            if (r.ExitCode != 0) { failed++; lastError = string.IsNullOrWhiteSpace(r.Stderr) ? $"yt-dlp exited {r.ExitCode} with no error output (listing {url})" : r.Stderr; continue; }
             foreach (var line in r.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries))
                 if (ParseAbout(line) is { } ab) about = new About(ab.Subscribers is { } subs ? Math.Max(about.Subscribers ?? 0, subs) : about.Subscribers, about.Handle ?? ab.Handle, about.Title ?? ab.Title);
                 else if (ParseLine(line) is { } e && all.All(x => x.Id != e.Id)) all.Add(e);
