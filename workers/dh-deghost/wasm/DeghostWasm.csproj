@@ -40,6 +40,7 @@
     <Compile Include="../../../indexnode/IndexNode.Core/Engine/Traffic.cs" Link="IndexNode/Engine/Traffic.cs" />
     <Compile Include="../../../indexnode/IndexNode.Core/Engine/PermanentFailure.cs" Link="IndexNode/Engine/PermanentFailure.cs" />
     <Compile Include="../../../indexnode/IndexNode.Core/Redact.cs" Link="IndexNode/Redact.cs" />
+    <Compile Include="../../../indexnode/IndexNode.Core/Storage/DataRoot.cs" Link="IndexNode/Storage/DataRoot.cs" />
     <Compile Include="../../../indexnode/IndexNode.Core/ProtocolApiVersion.cs" Link="IndexNode/ProtocolApiVersion.cs" />
     <Compile Include="../../../indexnode/IndexNode.Core/Stages/VideoAggregate.Name.cs" Link="IndexNode/Stages/VideoAggregate.Name.cs" />
   </ItemGroup>

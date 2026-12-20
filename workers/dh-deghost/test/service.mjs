@@ -143,6 +143,17 @@ await scenario('15 wasm memory does not grow with the blob: ready() of a 3 MB an
   const MB = x => +(x / 2 ** 20).toFixed(1); return { startMB: MB(m0), after3MBghostMB: MB(m1), after30MBghostAnd20MoreMB: MB(m2) };
 });
 
+await scenario('16 no breaker: 250 ready calls on 250 distinct blobs inside a minute all succeed', async () => {
+  const names = Array.from({ length: 250 }, (_, i) => `v/many-${i}.bin`);
+  for (let i = 0; i < names.length; i += 25) await Promise.all(names.slice(i, i + 25).map(n => container.getBlockBlobClient(n).upload(Buffer.from('x' + n), 1 + n.length)));
+  const t0 = Date.now(); const out = [];
+  for (const n of names) out.push(await ready(n));
+  const bad = out.filter(o => !o.ok || /breaker/i.test(JSON.stringify(o)));
+  assert(bad.length === 0, `${bad.length} of 250 failed, first: ${JSON.stringify(bad[0])}`);
+  assert(Date.now() - t0 < 60000, 'took over a minute: not a valid breaker test');
+  return { calls: out.length, ms: Date.now() - t0 };
+});
 dev.kill('SIGTERM');
+
 console.log(JSON.stringify({ failed, results }, null, 1));
 process.exit(failed ? 1 : 0);

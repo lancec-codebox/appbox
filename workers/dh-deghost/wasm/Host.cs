@@ -68,11 +68,14 @@ internal static unsafe class Exports
     private static HttpClient? http;
     private static readonly Dictionary<string, RestStore> stores = new();
     private static int nextOp;
+    private static bool meterOff;
 
     static RestStore StoreFor(string sasUrl)
     {
         if (stores.TryGetValue(sasUrl, out var s)) return s;
-        http ??= new HttpClient(new JsFetchHandler()) { Timeout = Timeout.InfiniteTimeSpan };   // no timers in the module: the Worker's own limits bound a request
+        if (!meterOff) { meterOff = true; var big = int.MaxValue / 4; StoreMeter.Current.Limits = new StorageLimits { MaxPerMinPerLane = big, MaxPerStep = big, MaxFailuresPerMin = big, MaxRacedPerMin = big, StepLimits = new(), Cooldown = TimeSpan.Zero }; }   // 2026-12-19: the node's 200 ops/min breaker opened on a 67-file scroll (3 ops per ready); in the Worker it guards nothing, so it can never trip (counting stays)
+        http ??= new HttpClient(new JsFetchHandler())
+ { Timeout = Timeout.InfiniteTimeSpan };   // no timers in the module: the Worker's own limits bound a request
         var opts = new Azure.Storage.Blobs.BlobClientOptions { Transport = new JsTransport(http) };
         opts.Retry.MaxRetries = 0; opts.Retry.NetworkTimeout = Timeout.InfiniteTimeSpan;   // RestStore retries; the SDK must not start timers
         s = new RestStore(http, sasUrl) { SdkOptions = opts, RetryDelay = _ => TimeSpan.Zero };
