@@ -44,10 +44,9 @@ public static class ReviewerEndpoints
     /// <summary>Tests: how a key file is read.</summary>
     public static Func<string, string?>? ReadKeyFile { get; set; }
 
-    /// <summary>The owner's default list: wupeter3 gpt-6.2-sol-1 (Entra token at run time, never a key; owner 2026-12-09 ~10:10 PM PT), then Copilot gpt-6.2-sol direct (GitHub token from INDEXNODE_COPILOT_GITHUB_TOKEN).</summary>
+    /// <summary>The owner's default list (owner 2026-12-20 8:20 AM PT: "we should be using Copilot instead of wupeter"): Copilot gpt-6.2-sol direct (GitHub token from INDEXNODE_COPILOT_GITHUB_TOKEN) only. wupeter3 (gpt-6.2-sol-1, Entra token, never a key) is used only when a config or env explicitly lists it.</summary>
     public static List<ReviewerEndpoint> Default() =>
     [
-        new() { Name = "wupeter3", BaseUrl = FoundryAuth.DefaultBaseUrl, Model = "gpt-6.2-sol-1", Protocol = AiConfig.ApiResponses, Credential = "entra" },   // 2026-12-20: Entra only; the resource disables key auth (403 AuthenticationTypeDisabled), so a key found in env or the key file is never sent
         new() { Name = "copilot", BaseUrl = CopilotAi.BaseUrlSetting, Model = "gpt-6.2-sol", Protocol = AiConfig.ApiResponses, Credential = "copilot:" + CopilotAi.EnvToken },
     ];
 

@@ -5,7 +5,7 @@ using Azure.Core;
 
 namespace IndexNode.Tests;
 
-/// <summary>0.13.177: the describe fix-up reviewer walks an ordered endpoint list (default wupeter3 gpt-6.2-sol-1, then Copilot gpt-6.2-sol), each called directly; one pass, fall through on missing credential, auth, not found, 429, 5xx.</summary>
+/// <summary>0.13.177: the describe fix-up reviewer walks an ordered endpoint list (default Copilot gpt-6.2-sol only since owner 2026-12-20; wupeter3 gpt-6.2-sol-1 only when explicitly listed), each called directly; one pass, fall through on missing credential, auth, not found, 429, 5xx.</summary>
 [Collection("FoundryAuth")]
 public class FoundryReviewerTests
 {
@@ -29,19 +29,31 @@ public class FoundryReviewerTests
     const string OneFix = """{"fixes":[{"n":1,"action":"replace","claim":"C slaps B.","times":["0:10:05"],"why":"0:10:05"}],"roster":[]}""";
 
     static DescribeRunConfig Cfg(Func<string, string?>? flag = null) => DescribeRunConfig.Resolve(null, new AiConfig(), k => k == "fixup" ? "on" : flag?.Invoke(k), _ => null);
-    static DescribeRunConfig KeyCfg() { var c = Cfg(); c.FixupEndpoints = ReviewerEndpoints.Default(); c.FixupEndpoints[0].Credential = "env:PROVIDER_WUPETER3_KEY"; return c; }
+    /// <summary>An explicit list (as a config file would give): wupeter3 first, then the Copilot default.</summary>
+    static List<ReviewerEndpoint> WupThenCopilot() => [new() { Name = "wupeter3", BaseUrl = FoundryAuth.DefaultBaseUrl, Model = "gpt-6.2-sol-1", Protocol = AiConfig.ApiResponses, Credential = "entra" }, .. ReviewerEndpoints.Default()];
+    static DescribeRunConfig WupCfg(Func<string, string?>? flag = null) { var c = Cfg(flag); c.FixupEndpoints = WupThenCopilot(); return c; }
+    static DescribeRunConfig KeyCfg() { var c = Cfg(); c.FixupEndpoints = WupThenCopilot(); c.FixupEndpoints[0].Credential = "env:PROVIDER_WUPETER3_KEY"; return c; }
 
     [Fact]
-    public void Default_list_is_wupeter3_then_copilot_and_holds_no_secrets()
+    public void Default_list_is_copilot_only_and_holds_no_secrets()   // owner 2026-12-20: Copilot, not wupeter3
     {
         var c = Cfg();
         var l = c.FixupList();
-        Assert.Equal(["wupeter3", "copilot"], l.Select(e => e.Name));
-        Assert.Equal(("https://wupeter-wus3-resource.openai.azure.com/openai/v1", "gpt-6.2-sol-1", "responses", "entra"), (l[0].BaseUrl, l[0].Model, l[0].Protocol, l[0].Credential));
-        Assert.Equal(("copilot", "gpt-6.2-sol"), (l[1].BaseUrl, l[1].Model));
+        Assert.Equal(["copilot"], l.Select(e => e.Name));
+        Assert.Equal(("copilot", "gpt-6.2-sol", "responses"), (l[0].BaseUrl, l[0].Model, l[0].Protocol));
+        Assert.DoesNotContain("wupeter", string.Join(" ", l.Select(e => e.Name + e.BaseUrl + e.Model)));
         Assert.Equal(l.Select(e => e.Name), c.RepairList().Select(e => e.Name));
         Assert.Equal("high", c.FixupEffort);
-        Assert.Contains("wupeter3(", c.Describe());
+        Assert.DoesNotContain("wupeter3(", c.Describe());
+    }
+
+    [Fact]
+    public void An_explicit_list_can_still_name_wupeter3_with_its_entra_credential()
+    {
+        var l = WupCfg().FixupList();
+        Assert.Equal(["wupeter3", "copilot"], l.Select(e => e.Name));
+        Assert.Equal(("https://wupeter-wus3-resource.openai.azure.com/openai/v1", "gpt-6.2-sol-1", "responses", "entra"), (l[0].BaseUrl, l[0].Model, l[0].Protocol, l[0].Credential));
+        Assert.Contains("wupeter3(", WupCfg().Describe());
     }
 
     [Fact]
