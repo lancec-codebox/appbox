@@ -43,7 +43,7 @@ public static class RepairFaces
         return ids;
     }
 
-    public static Outcome Repair(JsonArray entryCast, JsonArray entryFaces, JsonArray claims, IReadOnlyDictionary<int, List<double>> allSamples, string? pov, Func<FacePairer.AliasQuestion, bool?>? confirm, FacePairer.Settings? settings = null)
+    public static Outcome Repair(JsonArray entryCast, JsonArray entryFaces, JsonArray claims, IReadOnlyDictionary<int, List<double>> allSamples, string? pov, Func<FacePairer.AliasQuestion, bool?>? confirm, FacePairer.Settings? settings = null, string plot = "")
     {
         var ids = CastIds(entryCast, entryFaces);
         var rows = entryFaces.OfType<JsonObject>().Where(f => f["face"] is JsonValue).ToList();
@@ -61,7 +61,7 @@ public static class RepairFaces
         }
         var looks = rows.Where(r => r["looks"] is JsonObject).ToDictionary(r => (int)r["face"]!, r => (JsonObject)r["looks"]!);
         var mixed = rows.Where(r => r["mixed"] is JsonValue v && v.TryGetValue<bool>(out var b) && b).Select(r => (int)r["face"]!).ToHashSet();
-        var input = new FacePairer.Input { Roster = roster, Claims = claims, Cast = cast, Samples = samples, Looks = looks, Mixed = mixed, Candidates = cands, Pov = pov, Current = current, Confirm = confirm, Settings = settings ?? new() };
+        var input = new FacePairer.Input { Roster = roster, Claims = claims, Cast = cast, Samples = samples, Looks = looks, Mixed = mixed, Candidates = cands, Pov = pov, Plot = plot, Current = current, Confirm = confirm, Settings = settings ?? new() };
         var res = FacePairer.Pair(input);
 
         var owner = res.Owner;   // face -> id
@@ -105,7 +105,7 @@ public static class RepairFaces
             var id = ids[i]; var before = current[id]; var now = after[id]; bool merged = gone.ContainsKey(id);
             if (!merged && before.SequenceEqual(now)) continue;
             var p = res.Picks.GetValueOrDefault(id);
-            var why = merged ? $"same person as {gone[id]}: {p?.Note}" : p?.Face != null ? $"best evidence: face {p.Face} lift {p.Lift:0.00}" + (p.Excluded.Count > 0 ? $"; excluded {string.Join(", ", p.Excluded.Select(e => "f" + e.Face))}" : "")
+            var why = merged ? $"same person as {gone[id]}: {p?.Note}" : p?.Face != null ? (p.Note != null && p.Kept ? p.Note : $"best evidence: face {p.Face} lift {p.Lift:0.00}") + (p.Note != null && !p.Kept ? "; " + p.Note : "") + (p.Excluded.Count > 0 ? $"; excluded {string.Join(", ", p.Excluded.Select(e => "f" + e.Face + " (" + e.Reason + ")"))}" : "")
                 : p != null && p.Excluded.Any(e => before.Contains(e.Face)) ? "stored face excluded: " + p.Excluded.First(e => before.Contains(e.Face)).Reason : p?.Note ?? "no face fits";
             outcomeChanges.Add(new JsonObject { ["index"] = i, ["c"] = id, ["name"] = S(items[i]["character"]?["en"]), ["role"] = S(items[i]["role"]), ["before"] = new JsonArray(before.Select(f => (JsonNode?)f).ToArray()), ["after"] = new JsonArray(now.Select(f => (JsonNode?)f).ToArray()), ["merged"] = merged ? gone[id] : null, ["why"] = why });
         }

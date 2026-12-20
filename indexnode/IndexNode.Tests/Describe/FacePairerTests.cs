@@ -15,8 +15,8 @@ public class FacePairerTests
     static List<Dictionary<string, object>> None => [];
 
     static FacePairer.Input In(JsonArray roster, JsonArray claims, JsonArray cast, Dictionary<int, List<double>> samples, Dictionary<string, List<FacePairer.Candidate>>? cands = null,
-        string? pov = null, Dictionary<int, JsonObject>? looks = null, HashSet<int>? mixed = null, Func<FacePairer.AliasQuestion, bool?>? confirm = null) =>
-        new() { Roster = roster, Claims = Dense(claims), Cast = cast, Samples = samples, Candidates = cands ?? [], Pov = pov, Looks = looks ?? [], Mixed = mixed ?? [], Confirm = confirm };
+        IReadOnlyDictionary<string, List<int>>? cur = null, string? pov = null, Dictionary<int, JsonObject>? looks = null, HashSet<int>? mixed = null, Func<FacePairer.AliasQuestion, bool?>? confirm = null) =>
+        new() { Roster = roster, Claims = Dense(claims), Cast = cast, Samples = samples, Candidates = cands ?? [], Current = cur ?? new Dictionary<string, List<int>>(), Pov = pov, Looks = looks ?? [], Mixed = mixed ?? [], Confirm = confirm };
 
     // real claims cover about a minute (1 to 3 times); a test claim that spans longer stands for several of them
     static JsonArray Dense(JsonArray claims)
@@ -114,18 +114,6 @@ public class FacePairerTests
     }
 
     [Fact]
-    public void A_face_the_clock_excluded_for_the_later_name_stays_with_the_earlier_name_when_the_model_says_no()
-    {
-        var samples = new Dictionary<int, List<double>> { [3] = Range((400, 560), (4500, 4700)), [9] = Range((600, 4400)) };
-        var roster = new JsonArray(Ch("c4", "Zhao Yunzhou", "he"), Ch("c5", "Lai Shun", "he"));
-        var claims = new JsonArray(Cl("Zhao Yunzhou", 4500, 4700));
-        var r = FacePairer.Pair(In(roster, claims, new JsonArray(Cast("c4", "male lead"), Cast("c5", "support")), samples, new() { ["c5"] = [C(3)] }, confirm: _ => false));
-        Assert.Equal(3, r.Picks["c5"].Face); Assert.Null(r.Picks["c4"].Face); Assert.Empty(r.Merges);
-    }
-
-    // a female-POV drama: the male lead has few shots, a villain many. No swap, and no pov row while the heroine holds the most-seen face
-
-    [Fact]
     public void Male_lead_with_few_shots_is_not_swapped_with_a_big_villain_in_a_female_pov_drama()
     {
         var samples = new Dictionary<int, List<double>> { [4] = Range((100, 1500), (3000, 4000)), [5] = Range((1600, 1700), (4100, 4200)), [6] = Range((1700, 2900), (4300, 4800)) };
@@ -152,28 +140,6 @@ public class FacePairerTests
     }
 
     [Fact]
-    public void A_face_long_on_screen_before_the_characters_first_story_time_is_excluded()
-    {
-        var samples = new Dictionary<int, List<double>> { [1] = Range((0, 1500), (3000, 3100)), [2] = Range((3000, 3600)) };
-        var roster = new JsonArray(Ch("c1", "Aa Bb", "she"), Ch("c2", "Cc Dd", "she"));
-        var claims = new JsonArray(Cl("Aa Bb", 0, 1500), Cl("Cc Dd", 3000, 3600));
-        var r = FacePairer.Pair(In(roster, claims, new JsonArray(Cast("c1", "main"), Cast("c2", "main")), samples, new() { ["c2"] = [C(1), C(2)] }));
-        Assert.Equal(2, r.Picks["c2"].Face);
-        Assert.Contains(r.Picks["c2"].Excluded, e => e.Face == 1 && e.Reason.Contains("before the character's first story time"));
-    }
-
-    [Fact]
-    public void A_face_after_the_characters_last_story_time_is_excluded()
-    {
-        var samples = new Dictionary<int, List<double>> { [1] = Range((0, 600), (2000, 3000)), [2] = Range((100, 500)) };
-        var roster = new JsonArray(Ch("c1", "Aa Bb", "she"));
-        var claims = new JsonArray(Cl("Aa Bb", 0, 600));
-        var r = FacePairer.Pair(In(roster, claims, new JsonArray(Cast("c1", "main")), samples, new() { ["c1"] = [C(1), C(2)] }));
-        Assert.Equal(2, r.Picks["c1"].Face);
-        Assert.Contains(r.Picks["c1"].Excluded, e => e.Face == 1 && e.Reason.Contains("after the character's last"));
-    }
-
-    [Fact]
     public void A_mixed_cluster_is_excluded_even_when_listed_first()
     {
         var samples = new Dictionary<int, List<double>> { [1] = Range((0, 800)), [2] = Range((0, 700)) };
@@ -184,17 +150,77 @@ public class FacePairerTests
         Assert.Contains(r.Picks["c1"].Excluded, e => e.Face == 1 && e.Reason.Contains("mixed"));
     }
 
+    // a female-POV drama: the male lead has few shots, a villain many. No swap, and no pov row while the heroine holds the most-seen face
+
+    // v2 (Work Manager 2026-12-20): the clock is a note, never an exclusion
     [Fact]
-    public void Looks_that_contradict_the_roster_exclude_the_face()
+    public void A_stored_face_on_screen_before_the_characters_first_claim_is_kept()
     {
-        var samples = new Dictionary<int, List<double>> { [1] = Range((0, 800)), [2] = Range((0, 700)), [9] = Range((1000, 4000)) };
+        var samples = new Dictionary<int, List<double>> { [1] = Range((0, 1500), (3000, 3100)), [2] = Range((3000, 3600)) };
+        var roster = new JsonArray(Ch("c1", "Aa Bb", "she"), Ch("c2", "Cc Dd", "she"));
+        var claims = new JsonArray(Cl("Aa Bb", 0, 1500), Cl("Cc Dd", 3000, 3200), Cl("Cc Dd", 3200, 3400), Cl("Cc Dd", 3400, 3600), Cl("Cc Dd", 3500, 3600), Cl("Cc Dd", 3550, 3600));
+        var r = FacePairer.Pair(In(roster, claims, new JsonArray(Cast("c1", "main"), Cast("c2", "main")), samples, new() { ["c2"] = [C(1), C(2)] }, cur: new Dictionary<string, List<int>> { ["c1"] = [1], ["c2"] = [2] }));
+        Assert.Equal(2, r.Picks["c2"].Face); Assert.Equal(1, r.Picks["c1"].Face);
+        Assert.DoesNotContain(r.Picks["c1"].Excluded, e => e.Reason.Contains("story time"));
+    }
+
+    [Fact]
+    public void Looks_gender_against_the_roster_is_a_row_and_keeps_the_face()
+    {
+        var samples = new Dictionary<int, List<double>> { [1] = Range((0, 800)), [2] = Range((5000, 5800)), [9] = Range((1000, 4000)) };
         var roster = new JsonArray(Ch("c1", "Aa Bb", "she, a young woman"));
         var claims = new JsonArray(Cl("Aa Bb", 0, 700));
         var looks = new Dictionary<int, JsonObject> { [1] = Look("man", "40s"), [2] = Look("woman") };
-        var r = FacePairer.Pair(In(roster, claims, new JsonArray(Cast("c1", "female lead")), samples, new() { ["c1"] = [C(1)] }, looks: looks));
-        Assert.Equal(2, r.Picks["c1"].Face);
-        Assert.Contains(r.Picks["c1"].Excluded, e => e.Face == 1 && e.Reason.Contains("looks man"));
+        var r = FacePairer.Pair(In(roster, claims, new JsonArray(Cast("c1", "main")), samples, looks: looks, cur: new Dictionary<string, List<int>> { ["c1"] = [1] }));
+        Assert.Equal(1, r.Picks["c1"].Face);
+        Assert.Empty(r.Picks["c1"].Excluded);
+        Assert.Contains(r.Problems, p => ((string)p["what"]!).Contains("looks man"));
     }
 
-    // a female-POV drama: the male lead has few shots, a villain many. No swap, and no pov row while the heroine holds the most-seen face
+    [Fact]
+    public void Looks_gender_moves_a_non_lead_only_to_a_face_with_strong_evidence()
+    {
+        var samples = new Dictionary<int, List<double>> { [1] = Range((5000, 5800)), [2] = Range((0, 800)), [9] = Range((1000, 4000)) };
+        var roster = new JsonArray(Ch("c1", "Aa Bb", "she, a young woman"));
+        var claims = new JsonArray(Cl("Aa Bb", 0, 700));
+        var looks = new Dictionary<int, JsonObject> { [1] = Look("man", "40s"), [2] = Look("woman") };
+        var r = FacePairer.Pair(In(roster, claims, new JsonArray(Cast("c1", "main")), samples, looks: looks, cur: new Dictionary<string, List<int>> { ["c1"] = [1] }));
+        Assert.Equal(2, r.Picks["c1"].Face);
+        Assert.Contains(r.Problems, p => ((string)p["what"]!).Contains("changed from stored face 1"));
+    }
+
+    [Fact]
+    public void A_mixed_stored_face_is_replaced_and_a_lead_keeps_a_stored_face_against_weak_evidence()
+    {
+        var samples = new Dictionary<int, List<double>> { [1] = Range((0, 800)), [2] = Range((0, 700)) };
+        var roster = new JsonArray(Ch("c1", "Aa Bb", "she"));
+        var claims = new JsonArray(Cl("Aa Bb", 0, 700));
+        var r = FacePairer.Pair(In(roster, claims, new JsonArray(Cast("c1", "female lead")), samples, mixed: [1], cur: new Dictionary<string, List<int>> { ["c1"] = [1] }));
+        Assert.Equal(2, r.Picks["c1"].Face);
+        Assert.Contains(r.Picks["c1"].Excluded, e => e.Face == 1 && e.Reason.Contains("mixed"));
+    }
+
+    [Fact]
+    public void An_alias_yes_needs_a_one_line_reason()
+    {
+        var q = new FacePairer.AliasQuestion("c4", "A", "c5", "B", 3, "man", [], []);
+        Assert.False(FacePairer.AliasVerdict(new JsonObject { ["same"] = true, ["why"] = "" }, q));
+        Assert.True(FacePairer.AliasVerdict(new JsonObject { ["same"] = true, ["why"] = "Lai Shun is the prince's disguise" }, q));
+        Assert.Equal("Lai Shun is the prince's disguise", q.Why);
+    }
+
+    // v3: a minor with no stored face never takes a main's stored face on lift alone; a lead keeps its face too
+    [Theory]
+    [InlineData("main")]
+    [InlineData("female lead")]
+    public void A_minor_does_not_take_a_higher_billed_characters_stored_face(string role)
+    {
+        var samples = new Dictionary<int, List<double>> { [1] = Range((0, 300), (2000, 2300)), [9] = Range((0, 4000)) };
+        var roster = new JsonArray(Ch("c1", "Aa Bb", "she"), Ch("c2", "Cc Dd", "he"));
+        var claims = new JsonArray(Cl("Aa Bb", 0, 3000), Cl("Cc Dd", 0, 280), Cl("Cc Dd", 2000, 2280), Cl("Cc Dd", 100, 250), Cl("Cc Dd", 2100, 2250), Cl("Cc Dd", 2200, 2290));
+        var r = FacePairer.Pair(In(roster, claims, new JsonArray(Cast("c1", role), Cast("c2", "minor")), samples, cur: new Dictionary<string, List<int>> { ["c1"] = [1] }));
+        Assert.Equal(1, r.Picks["c1"].Face);
+        Assert.NotEqual(1, r.Picks["c2"].Face);
+        Assert.Contains(r.Problems, p => ((string)p["what"]!).Contains("kept with c1 by billing"));
+    }
 }

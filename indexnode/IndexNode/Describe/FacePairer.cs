@@ -15,13 +15,35 @@ namespace IndexNode;
 /// </summary>
 public static class FacePairer
 {
-    public const string Version = "pairer v1";
+    public const string Version = "pairer v2";
 
     public sealed record Settings(int Window = 120, double TimeTolerance = 180, double TimeShare = 0.10, double AddressRatio = 3, int AddressMin = 8,
-        double TieBand = 0.03, double MinLift = 0.10, int MinHits = 3, double AgeGap = 25, double SpanConflict = 0.6, int Grid = 30, int TimeMinMoments = 5, double ShrinkK = 6);
+        double TieBand = 0.03, double MinLift = 0.10, int MinHits = 3, double AgeGap = 25, double SpanConflict = 0.6, int Grid = 30, int TimeMinMoments = 5, double ShrinkK = 6,
+        double LeadLift = 0.25, double HoldGap = 0.2, double SoftLift = 0.25);
 
     public sealed record Candidate(int Face, string? Why = null);
-    public sealed record AliasQuestion(string KeepId, string KeepName, string DropId, string DropName, int Face, string Looks, IReadOnlyList<string> KeepClaims, IReadOnlyList<string> DropClaims);
+    public sealed record AliasQuestion(string KeepId, string KeepName, string DropId, string DropName, int Face, string Looks, IReadOnlyList<string> KeepClaims, IReadOnlyList<string> DropClaims)
+    {
+        /// <summary>The drama's plot outline, both characters' cast descriptions and how much of each one's moments the face covers (v2: the model gets them all).</summary>
+        public string Plot { get; init; } = ""; public string KeepWho { get; init; } = ""; public string DropWho { get; init; } = ""; public string Evidence { get; init; } = "";
+        /// <summary>The model's one-line reason (set by the asker); a yes without one counts as no.</summary>
+        public string? Why { get; set; }
+    }
+
+    public static string AliasPrompt(AliasQuestion q) =>
+        "Two names from the roster of ONE Chinese short drama have the same best-matching face cluster on screen. Decide whether they are the same person under two names (a disguise, a title, a nickname, a later reveal) or two different people.\n\n"
+        + (q.Plot.Length > 0 ? "Plot outline:\n" + (q.Plot.Length > 3000 ? q.Plot[..3000] + " ..." : q.Plot) + "\n\n" : "")
+        + $"Name A: {q.KeepName} ({q.KeepId}); cast description: {(q.KeepWho.Length > 0 ? q.KeepWho : "(none)")}\nClaims naming A:\n" + (q.KeepClaims.Count > 0 ? string.Join("\n", q.KeepClaims.Select(c => "- " + c)) : "- (none)")
+        + $"\n\nName B: {q.DropName} ({q.DropId}); cast description: {(q.DropWho.Length > 0 ? q.DropWho : "(none)")}\nClaims naming B:\n" + (q.DropClaims.Count > 0 ? string.Join("\n", q.DropClaims.Select(c => "- " + c)) : "- (none)")
+        + $"\n\nThe same face (cluster {q.Face}, looks: {q.Looks}) carries both characters' moments: {q.Evidence}\n\nAre A and B the same person under two names (disguise, title, nickname)? Call record_alias: same = true only when the plot and claims support it, and then why = one line giving the reason; same = false when they are two people.";
+
+    /// <summary>The model's verdict: yes only with a one-line reason.</summary>
+    public static bool? AliasVerdict(JsonNode? answer, AliasQuestion q)
+    {
+        if (answer?["same"] is not JsonValue v || !v.TryGetValue<bool>(out var b)) return null;
+        q.Why = S(answer["why"]).Trim();
+        return b && q.Why.Length == 0 ? false : b;
+    }
 
     /// <summary>Everything one drama gives the pairer. Roster: id, en, aliases, alt, who, times. Claims: {claim, times}. Cast: {c, role}. Samples: face -> sample seconds (main clusters).</summary>
     public sealed class Input
@@ -36,6 +58,8 @@ public static class FacePairer
         public IReadOnlyDictionary<string, List<Candidate>> Candidates { get; init; } = new Dictionary<string, List<Candidate>>();
         /// <summary>"female-pov" or "male-pov", when the tags say so.</summary>
         public string? Pov { get; init; }
+        /// <summary>The drama's plot outline, for the alias question.</summary>
+        public string Plot { get; init; } = "";
         /// <summary>The faces each character holds today (for the before/after view only).</summary>
         public IReadOnlyDictionary<string, List<int>> Current { get; init; } = new Dictionary<string, List<int>>();
         /// <summary>Asks the model whether two characters are one person; null = not answered (counts as no).</summary>
@@ -56,6 +80,8 @@ public static class FacePairer
         public List<(int Face, double Lift, double Share, int Hits)> Scored { get; } = [];
         public int Moments { get; set; }
         public string? Note { get; set; }
+        /// <summary>v2: the stored face was kept (or replaced) by the stored-face rules, not by the plain evidence pass.</summary>
+        public bool Kept { get; set; }
     }
     public sealed record Merge(string Keep, string Drop, int Face, string KeepName, string DropName);
     public sealed class Result
@@ -187,6 +213,8 @@ public static class FacePairer
 
         // 1. hard exclusions
         var alive = new Dictionary<string, List<int>>(); var lateOnly = new Dictionary<string, List<int>>();
+        var soft = new Dictionary<(string, int), string>(); var timeNote = new Dictionary<(string, int), string>();   // v2: looks gender/age are soft signals, the clock is a note
+        bool IsStored(string id, int f) => inp.Current.TryGetValue(id, out var cl) && cl.Contains(f);
         foreach (var c in chars)
         {
             var ok = new List<int>(); var p = picks[c.Id];
@@ -194,16 +222,16 @@ public static class FacePairer
             {
                 string? why = null; bool timeOnly = false; var look = inp.Looks.GetValueOrDefault(f); var s = samples[f];
                 if (inp.Mixed.Contains(f)) why = "cluster is mixed (more than one person)";
-                else if (c.Gender != null && LooksGender(look) is { } lg && lg != c.Gender) why = $"looks {S(look?["gender"])} but roster says {(c.Gender == "f" ? "female" : "male")}";
-                else if (c.Age is { } ra && LooksAge(look) is { } la && Math.Abs(ra - la) >= st.AgeGap) why = $"looks {S(look?["age"])} but roster says about {ra:0}";
-                else if (c.Moments.Count >= st.TimeMinMoments)
+                if (why == null && c.Gender != null && LooksGender(look) is { } lg && lg != c.Gender) soft[(c.Id, f)] = $"looks {S(look?["gender"])} but roster says {(c.Gender == "f" ? "female" : "male")}";
+                else if (why == null && c.Age is { } ra && LooksAge(look) is { } la && Math.Abs(ra - la) >= st.AgeGap) soft[(c.Id, f)] = $"looks {S(look?["age"])} but roster says about {ra:0}";
+                if (why == null && c.Moments.Count >= st.TimeMinMoments)
                 {
                     double first = c.Moments[0], last = c.Moments[^1];
                     int before = s.Count(t => t < first - st.TimeTolerance), after = s.Count(t => t > last + st.TimeTolerance);
-                    if (before >= st.TimeShare * s.Count && before > 0) { why = $"on screen {before} of {s.Count} samples before the character's first story time {Clock(first)} (tolerance {st.TimeTolerance:0} s)"; timeOnly = true; }
-                    else if (after >= st.TimeShare * s.Count && after > 0) { why = $"on screen {after} of {s.Count} samples after the character's last story time {Clock(last)} (tolerance {st.TimeTolerance:0} s)"; timeOnly = true; }
+                    if (before >= st.TimeShare * s.Count && before > 0) { timeNote[(c.Id, f)] = $"on screen {before} of {s.Count} samples before the character's first story time {Clock(first)} (tolerance {st.TimeTolerance:0} s); claims are sparse, so this is when the character was first named"; timeOnly = true; }
+                    else if (after >= st.TimeShare * s.Count && after > 0) { timeNote[(c.Id, f)] = $"on screen {after} of {s.Count} samples after the character's last story time {Clock(last)} (tolerance {st.TimeTolerance:0} s); note only"; timeOnly = true; }
                 }
-                if (why == null && c.Moments.Count > 0)   // a character with no evidence moments of its own has nothing to compare with
+                if (why == null && c.Moments.Count > 0 && !IsStored(c.Id, f))   // v2: never a stored face. A character with no evidence moments of its own has nothing to compare with
                 {
                     var mine = Share(c, f);
                     foreach (var o in chars)
@@ -213,7 +241,8 @@ public static class FacePairer
                         if (oh >= st.AddressMin && Share(o, f) >= st.AddressRatio * Math.Max(mine, 1e-9)) { why = $"on screen during {o.Id} {o.Name}'s moments ({oh} of {o.Moments.Count}, share {Share(o, f):0.00}) far more than during this character's ({Hits(c, f)} of {c.Moments.Count}, share {mine:0.00})"; break; }
                     }
                 }
-                if (why != null) { p.Excluded.Add(new Exclusion(f, why)); if (timeOnly) (lateOnly.TryGetValue(c.Id, out var lo2) ? lo2 : lateOnly[c.Id] = []).Add(f); } else ok.Add(f);
+                if (timeOnly) (lateOnly.TryGetValue(c.Id, out var lo2) ? lo2 : lateOnly[c.Id] = []).Add(f);
+                if (why != null) p.Excluded.Add(new Exclusion(f, why)); else ok.Add(f);
             }
             alive[c.Id] = ok;
             foreach (var f in ok) p.Scored.Add((f, Score(c, f), Share(c, f), Hits(c, f)));
@@ -251,29 +280,30 @@ public static class FacePairer
         var best = chars.Select(c => (C: c, P: pairs.Where(p => p.C == c).OrderByDescending(p => p.Lift).ThenBy(p => p.Idx).ThenBy(p => p.Face).Cast<(Ch C, int Face, double Lift, int Idx, int Hits)?>().FirstOrDefault())).Where(x => x.P != null).ToList();
 
         // 4. alias: characters whose best face is the same cluster
-        var fixedFace = new Dictionary<string, int>(); var dropped = new HashSet<string>(); var rejected = new HashSet<string>();
+        var fixedFace = new Dictionary<string, int>(); var dropped = new HashSet<string>(); var rejected = new HashSet<string>(); var lostFace = new HashSet<(string, int)>();
         var groups = best.GroupBy(x => x.P!.Value.Face).ToDictionary(g => g.Key, g => g.Select(x => (C: x.C, Lift: x.P!.Value.Lift)).ToList());
         // a face that only the clock excluded for a character (its first story time is later: the face was on screen under another name) joins the group of the face's best character, to be confirmed as an alias or not
-        foreach (var c in chars)
-            foreach (var f in lateOnly.GetValueOrDefault(c.Id) ?? [])
-                if (groups.TryGetValue(f, out var gl) && !gl.Any(x => x.C == c) && !Conflict(gl[0].C, c, st, inp.Claims) && Lift(c, f) >= st.MinLift && Hits(c, f) >= st.MinHits) gl.Add((c, Score(c, f)));
         // a face the model tied to a character (a candidate) that is another character's best face: the two may be one person (Lai Shun tied to the face that is Zhao Yunzhou's)
         foreach (var c in chars)
             foreach (var cd in picks[c.Id].Candidates)
-                if (groups.TryGetValue(cd.Face, out var gl2) && !gl2.Any(x => x.C == c) && !Conflict(gl2[0].C, c, st, inp.Claims) && (alive[c.Id].Contains(cd.Face) || lateOnly.GetValueOrDefault(c.Id)?.Contains(cd.Face) == true) && Lift(c, cd.Face) >= -0.02)
+                if (groups.TryGetValue(cd.Face, out var gl2) && !gl2.Any(x => x.C == c) && !Conflict(gl2[0].C, c, st, inp.Claims) && alive[c.Id].Contains(cd.Face) && Lift(c, cd.Face) >= -0.02)
                     gl2.Add((c, Score(c, cd.Face)));
         foreach (var g in groups.Where(g => g.Value.Count > 1))
         {
-            var ordered = g.Value.OrderByDescending(x => x.Lift).ThenByDescending(x => x.C.Moments.Count).ThenBy(x => x.C.Id, StringComparer.Ordinal).Select(x => x.C).ToList();
+            var ordered = g.Value.OrderByDescending(x => Billing(x.C)).ThenByDescending(x => IsStored(x.C.Id, g.Key) ? 1 : 0).ThenByDescending(x => x.Lift).ThenByDescending(x => x.C.Moments.Count).ThenBy(x => x.C.Id, StringComparer.Ordinal).Select(x => x.C).ToList();
             var anchor = ordered[0];
             foreach (var other in ordered.Skip(1))
             {
                 if (dropped.Contains(anchor.Id) || dropped.Contains(other.Id) || fixedFace.ContainsKey(other.Id) || Conflict(anchor, other, st, inp.Claims)) continue;
                 var (keep, drop) = anchor.Moments.Count >= other.Moments.Count ? (anchor, other) : (other, anchor);
                 if (fixedFace.TryGetValue(keep.Id, out var kf) && kf != g.Key) continue;   // already merged onto another face
-                var q = new AliasQuestion(keep.Id, keep.Name, drop.Id, drop.Name, g.Key, LookLine(inp, g.Key), ClaimsOf(keep, inp), ClaimsOf(drop, inp));
+                var q = new AliasQuestion(keep.Id, keep.Name, drop.Id, drop.Name, g.Key, LookLine(inp, g.Key), ClaimsOf(keep, inp), ClaimsOf(drop, inp))
+                {
+                    Plot = inp.Plot, KeepWho = S(keep.Node["who"]), DropWho = S(drop.Node["who"]),
+                    Evidence = $"it is on screen during {Hits(keep, g.Key)} of {keep.Moments.Count} of {keep.Name}'s moments and {Hits(drop, g.Key)} of {drop.Moments.Count} of {drop.Name}'s (the drama-wide rate is {res.Base[g.Key]:0.00})",
+                };
                 bool? ans = inp.Confirm?.Invoke(q);
-                res.AliasQuestions.Add(new JsonObject { ["keep"] = keep.Id, ["drop"] = drop.Id, ["keepName"] = keep.Name, ["dropName"] = drop.Name, ["face"] = g.Key, ["answer"] = ans == null ? "not asked" : ans == true ? "yes" : "no" });
+                res.AliasQuestions.Add(new JsonObject { ["keep"] = keep.Id, ["drop"] = drop.Id, ["keepName"] = keep.Name, ["dropName"] = drop.Name, ["face"] = g.Key, ["answer"] = ans == null ? "not asked" : ans == true ? "yes" : "no", ["why"] = q.Why });
                 if (ans == true)
                 {
                     res.Merges.Add(new Merge(keep.Id, drop.Id, g.Key, keep.Name, drop.Name)); dropped.Add(drop.Id); fixedFace[keep.Id] = g.Key;
@@ -288,7 +318,8 @@ public static class FacePairer
                     // a character the clock had already excluded from this face is simply denied it; one whose best face this was is left unpaired
                     if (best.Any(x => x.C == loser && x.P!.Value.Face == g.Key))
                     {
-                        rejected.Add(loser.Id);
+                        rejected.Add(loser.Id); lostFace.Add((loser.Id, g.Key));
+                        if (IsLead(winner) && !fixedFace.ContainsKey(winner.Id) && Lift(winner, g.Key) >= st.LeadLift) fixedFace[winner.Id] = g.Key;
                         picks[loser.Id].Note = $"best face {g.Key} is also {winner.Id} {winner.Name}'s; the model says they are different people: left unpaired";
                         res.Problems.Add(DescribeProblems.Row("check:pairing", "faces", "cast.face", $"{loser.Id} {loser.Name} and {winner.Id} {winner.Name} both fit face {g.Key} best; not the same person, face given to {winner.Id}; {loser.Id} left unpaired", loser.Id, ["cast.face", "cast.same"]));
                     }
@@ -296,21 +327,87 @@ public static class FacePairer
             }
         }
 
-        // 2b. one face per character, strongest first
+        // 2a. v2: stored faces are kept unless a hard rule removes them (mixed cluster; held by another with a stronger claim: lift gap, or a different roster gender with lift evidence).
+        // Looks gender/age against the roster is a soft signal (a problem row; the face moves only for a different face with lift >= SoftLift). Leads move only for a different face with lift >= LeadLift.
+        var best2 = best.ToDictionary(x => x.C.Id, x => x.P!.Value.Face);
+        (Ch? O, string? Why) Holder(Ch c, int f)
+        {
+            double mine = c.Moments.Count == 0 ? 0 : Lift(c, f);
+            foreach (var o in chars)
+            {
+                if (o == c || dropped.Contains(o.Id) || o.Moments.Count < (IsStored(o.Id, f) ? 1 : st.AddressMin) || !best2.TryGetValue(o.Id, out var ob) || ob != f || Hits(o, f) < st.MinHits) continue;
+                double ol = Lift(o, f);
+                // v3: billing order lead > main > supporting > minor. A lead keeps a stored face against any lift rule; a lower-billed character never takes a face from a higher-billed one on lift alone.
+                if (IsStored(c.Id, f) && (IsLead(c) || Billing(o) < Billing(c))) continue;
+                if (ol - mine >= st.HoldGap) return (o, $"held by {o.Id} {o.Name} with stronger evidence (lift {ol:0.00} against {mine:0.00}, gap at least {st.HoldGap:0.0})");
+                if (c.Gender != null && o.Gender != null && c.Gender != o.Gender && ol >= st.MinLift && ol > mine) return (o, $"face belongs to {o.Id} {o.Name}, a character of a different roster gender, with lift evidence ({ol:0.00} against {mine:0.00})");
+            }
+            return (null, null);
+        }
+        static int Billing(Ch c) => c.Role switch { "female lead" or "male lead" or "second female lead" or "second male lead" => 3, "main" => 2, "supporting" => 1, _ => 0 };
+        static bool IsLead(Ch c) => c.Role is "female lead" or "male lead" or "second female lead" or "second male lead";
+        void Row(Ch c, string what) => res.Problems.Add(DescribeProblems.Row("check:pairing", "faces", "cast.face", what, c.Id, ["cast.face", "cast.same"]));
+        var pinned = new List<(Ch C, int Face, double Lift)>();
+        foreach (var c in chars)
+        {
+            if (dropped.Contains(c.Id) || fixedFace.ContainsKey(c.Id)) continue;
+            var stored = (inp.Current.GetValueOrDefault(c.Id) ?? []).Where(samples.ContainsKey).Where(f => !lostFace.Contains((c.Id, f))).Distinct().ToList();
+            if (stored.Count == 0) continue;
+            var p = picks[c.Id]; int? sf = null;
+            foreach (var f in stored)
+            {
+                var hard = inp.Mixed.Contains(f) ? "cluster is mixed (more than one person)" : Holder(c, f).Why;
+                if (hard == null) { sf = f; break; }
+                p.Excluded.Add(new Exclusion(f, hard));
+            }
+            if (sf == null) { Row(c, $"{c.Id} {c.Name}: the stored face is excluded by a hard rule ({p.Excluded.Last().Reason}); paired by evidence instead"); continue; }
+            double sl = c.Moments.Count == 0 ? 0 : Lift(c, sf.Value); int use = sf.Value; string? note = null;
+            // the best different face by evidence that nobody stronger holds
+            int? nf = null; double nl = 0;
+            foreach (var f in alive[c.Id]) if (f != use && c.Moments.Count > 0 && Hits(c, f) >= st.MinHits && Lift(c, f) > nl && Holder(c, f).O == null) { nf = f; nl = Lift(c, f); }
+            bool lead = IsLead(c); bool softHit = soft.TryGetValue((c.Id, use), out var softWhy);
+            if (nf != null && nl > sl && !lead && softHit && nl >= st.SoftLift)
+            {
+                note = $"changed from stored face {use} (lift {sl:0.00}) to face {nf} (lift {nl:0.00}); {softWhy}";
+                Row(c, $"{c.Id} {c.Name}: {note}");
+                p.Excluded.Add(new Exclusion(use, "replaced by a face with stronger evidence")); use = nf.Value; sl = nl;
+            }
+            else
+            {
+                if (softHit) Row(c, $"{c.Id} {c.Name}: stored face {use} {softWhy}; kept (roster gender and looks can both be wrong; no other face has lift >= {st.SoftLift:0.00}{(nf != null ? $", best other f{nf} {nl:0.00}" : "")})");
+                if (lead && nf != null && nl >= st.MinLift) Row(c, $"{c.Id} {c.Name} ({c.Role}): keeps stored face {use} (lift {sl:0.00}); face {nf} has lift {nl:0.00}, below {st.LeadLift:0.00}, not enough to move a lead");
+                if (timeNote.TryGetValue((c.Id, use), out var tn)) Row(c, $"{c.Id} {c.Name}: stored face {use} kept; {tn}");
+                note = "stored face kept";
+            }
+            p.Note = note; p.Kept = true; pinned.Add((c, use, sl));
+        }
+        // 2b. one face per character, strongest first (pinned stored faces first)
         var holder = new Dictionary<int, string>(); var chosen = new Dictionary<string, (int Face, double Lift)>();
         foreach (var kv in fixedFace) { holder[kv.Value] = kv.Key; var k = ById(kv.Key)!; chosen[kv.Key] = (kv.Value, Score(k, kv.Value)); }
+        foreach (var pn in pinned.OrderByDescending(x => Billing(x.C)).ThenByDescending(x => x.Lift).ThenBy(x => x.C.Id, StringComparer.Ordinal))
+        {
+            if (holder.TryGetValue(pn.Face, out var hh)) { picks[pn.C.Id].Excluded.Add(new Exclusion(pn.Face, $"held by {hh} {ById(hh)!.Name} with stronger evidence (lift {chosen[hh].Lift:0.00} against {pn.Lift:0.00})")); picks[pn.C.Id].Kept = false; continue; }
+            holder[pn.Face] = pn.C.Id; chosen[pn.C.Id] = (pn.Face, pn.Lift);
+        }
         foreach (var p in pairs.OrderByDescending(p => p.Lift).ThenBy(p => p.Idx).ThenByDescending(p => p.Hits).ThenBy(p => p.Face).ThenBy(p => p.C.Id, StringComparer.Ordinal))
         {
-            if (chosen.ContainsKey(p.C.Id) || dropped.Contains(p.C.Id) || rejected.Contains(p.C.Id)) continue;
+            if (chosen.ContainsKey(p.C.Id) || dropped.Contains(p.C.Id) || lostFace.Contains((p.C.Id, p.Face))) continue;
             if (holder.TryGetValue(p.Face, out var h))
             {
                 var hp = chosen[h];
                 picks[p.C.Id].Excluded.Add(new Exclusion(p.Face, $"held by {h} {ById(h)!.Name} with stronger evidence (lift {hp.Lift:0.00} against {p.Lift:0.00})"));
+                if (Billing(ById(h)!) > Billing(p.C) && p.Lift > hp.Lift && inp.Current.GetValueOrDefault(h)?.Contains(p.Face) == true)
+                    Row(p.C, $"{p.C.Id} {p.C.Name} ({(p.C.Role.Length > 0 ? p.C.Role : "no role")}) fits face {p.Face} better (lift {p.Lift:0.00}) than {h} {ById(h)!.Name} ({ById(h)!.Role}, lift {hp.Lift:0.00}); kept with {h} by billing; {p.C.Id} left unpaired");
                 continue;
             }
             holder[p.Face] = p.C.Id; chosen[p.C.Id] = (p.Face, p.Lift);
         }
-        foreach (var (id, (f, lift)) in chosen) { var pk = picks[id]; pk.Face = f; pk.Lift = lift; pk.Status = "paired"; }
+        foreach (var (id, (f, lift)) in chosen)
+        {
+            var pk = picks[id]; pk.Face = f; pk.Lift = lift; pk.Status = "paired";
+            if (!pk.Kept && pk.Excluded.Count > 0 && (inp.Current.GetValueOrDefault(id)?.Any(s => pk.Excluded.Any(e => e.Face == s)) ?? false))
+                pk.Note ??= $"stored face excluded ({pk.Excluded.First(e => inp.Current[id].Contains(e.Face)).Reason}); face {f} by elimination and evidence (lift {lift:0.00})";
+        }
         foreach (var c in chars) { picks[c.Id].Face ??= null; res.Picks[c.Id] = picks[c.Id]; }
 
         // 3. soft prior: the POV lead should hold the most-seen face
