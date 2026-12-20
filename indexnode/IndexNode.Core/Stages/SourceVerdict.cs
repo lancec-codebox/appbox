@@ -24,10 +24,31 @@ public static class SourceVerdict
         public string? Model { get; set; }
         public int Sample { get; set; }
         public string? At { get; set; }
+        /// <summary>The post-rule that capped the model's verdict, if any.</summary>
+        public string? Cap { get; set; }
+    }
+
+    /// <summary>What the upload rows say about a source: uploads the per-upload classify accepted, uploads held as AI and uploads probed.</summary>
+    public sealed record Facts(int Accepted, int AiHeld, int Probed);
+
+    static readonly System.Text.RegularExpressions.Regex AiWording = new(@"(?<![A-Za-z])(AI|AIGC)(?![A-Za-z])|人工智能|AI生成", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    /// <summary>The evidence cap (owner): a source with an upload the per-upload classify accepted is at most mixed (never not-drama); ai needs the probes to have held at least half of the probed uploads or explicit AI wording in the name, description or titles, else it is mixed. The model's reason is kept; <see cref="Result.Cap"/> names the rule.</summary>
+    public static Result Cap(Result r, Item it)
+    {
+        var f = it.Facts; if (f == null) return r;
+        if (r.Verdict == NotDrama && f.Accepted >= 1) { r.Verdict = Mixed; r.Cap = $"accepted: {f.Accepted} upload(s) accepted, not-drama capped to mixed"; }
+        else if (r.Verdict == AiGenerated)
+        {
+            bool probes = f.Probed > 0 && f.AiHeld * 2 >= f.Probed;
+            bool words = AiWording.IsMatch(it.Name) || (it.Description != null && AiWording.IsMatch(it.Description)) || it.Titles.Any(t => AiWording.IsMatch(t.Title));
+            if (!probes && !words) { r.Verdict = Mixed; r.Cap = $"ai-evidence: held {f.AiHeld} of {f.Probed} probed and no AI wording, ai capped to mixed"; }
+        }
+        return r;
     }
 
     /// <summary>One source to judge.</summary>
-    public sealed record Item(string Id, string Kind, string Name, string? Description, IReadOnlyList<(string Title, double? Duration)> Titles, string? Evidence = null);
+    public sealed record Item(string Id, string Kind, string Name, string? Description, IReadOnlyList<(string Title, double? Duration)> Titles, string? Evidence = null, Facts? Facts = null);
 
     public static bool IsValid(string? v) => v is Drama or NotDrama or Mixed or AiGenerated;
 
@@ -114,7 +135,7 @@ public static class SourceVerdict
     public static bool Apply(JobDescriptor job, Result r, bool redo = false)
     {
         if (job.Verdict != null && !redo) return false;
-        job.Verdict = r.Verdict; job.VerdictAt = r.At; job.VerdictReason = r.Reason; job.VerdictModel = r.Model; job.VerdictSample = r.Sample; return true;
+        job.Verdict = r.Verdict; job.VerdictAt = r.At; job.VerdictReason = r.Reason; job.VerdictModel = r.Model; job.VerdictSample = r.Sample; job.VerdictCap = r.Cap; return true;
     }
 
     /// <summary>Asks for the verdicts of <paramref name="items"/>, several to a call (a call's prompt stays under <see cref="PromptBudget"/> characters); a call that fails or leaves a source out loses only those sources.</summary>
@@ -134,7 +155,7 @@ public static class SourceVerdict
             try
             {
                 var (ans, model) = await ai(Prompt(b), ct);
-                foreach (var kv in Parse(ans, b.Select(i => i.Id).ToList(), model, b.ToDictionary(i => i.Id, i => i.Titles.Count), b.ToDictionary(i => i.Id, i => i.Kind), at, problems)) got[kv.Key] = kv.Value;
+                foreach (var kv in Parse(ans, b.Select(i => i.Id).ToList(), model, b.ToDictionary(i => i.Id, i => i.Titles.Count), b.ToDictionary(i => i.Id, i => i.Kind), at, problems)) got[kv.Key] = Cap(kv.Value, b.First(i => i.Id == kv.Key));
             }
             catch (Exception e) when (e is not OperationCanceledException) { problems.Add($"a call for {b.Count} source(s) ({b[0].Id}...) failed: {Redact.Sas(e.Message)}"); }
         }
@@ -142,6 +163,6 @@ public static class SourceVerdict
     }
 
     /// <summary>The listing's entries as the sample for one source.</summary>
-    public static Item ItemOf(JobDescriptor job, IEnumerable<(string? Title, double? Duration)> newestFirst, string? description = null, string? evidence = null) =>
-        new(job.JobId, job.Kind ?? "channel", job.ChannelTitle ?? job.Name ?? job.JobId, description, Sample(newestFirst.Where(t => !string.IsNullOrWhiteSpace(t.Title)).Select(t => (t.Title!, t.Duration)).ToList()), evidence);
+    public static Item ItemOf(JobDescriptor job, IEnumerable<(string? Title, double? Duration)> newestFirst, string? description = null, string? evidence = null, Facts? facts = null) =>
+        new(job.JobId, job.Kind ?? "channel", job.ChannelTitle ?? job.Name ?? job.JobId, description, Sample(newestFirst.Where(t => !string.IsNullOrWhiteSpace(t.Title)).Select(t => (t.Title!, t.Duration)).ToList()), evidence, facts);
 }

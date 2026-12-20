@@ -306,6 +306,7 @@ public sealed class JobDescriptor
     public string? VerdictAt { get; set; }
     public string? VerdictReason { get; set; }
     public string? VerdictModel { get; set; }
+    public string? VerdictCap { get; set; }
     public int? VerdictSample { get; set; }
     /// <summary>On a download job: the watch job that found the video.</summary>
     public string? Source { get; set; }

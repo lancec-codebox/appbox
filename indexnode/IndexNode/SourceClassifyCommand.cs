@@ -27,7 +27,7 @@ public static class SourceClassifyCommand
     });
 
     /// <summary>The evidence for the prompt: per-upload accepted / rejected, the top rejected kinds with up to 3 example titles each, and the AI holds (the face + frame probes) on the source's uploads.</summary>
-    public static string Evidence(JobQueue queue, IEnumerable<string> memberIds)
+    public static (string Text, SourceVerdict.Facts Facts) Evidence(JobQueue queue, IEnumerable<string> memberIds)
     {
         var rej = new Dictionary<string, List<string>>(StringComparer.Ordinal); int acc = 0, rejN = 0, aiHeld = 0, probed = 0;
         queue.Read(st =>
@@ -56,7 +56,7 @@ public static class SourceClassifyCommand
         sb.AppendLine(acc + rejN == 0 ? "per-upload classify so far: no decisions yet" : $"per-upload classify so far: {acc} accepted, {rejN} rejected");
         foreach (var kv in rej.OrderByDescending(k => k.Value.Count).Take(4)) sb.AppendLine($"  rejected as \"{kv.Key}\": e.g. " + string.Join(" / ", kv.Value.Select(x => "\"" + x + "\"")));
         sb.AppendLine(probed == 0 ? "AI holds (face+frame probes): none of its uploads probed yet" : $"AI holds (face+frame probes): {aiHeld} of {probed} probed uploads held as AI");
-        return sb.ToString();
+        return (sb.ToString(), new SourceVerdict.Facts(acc, aiHeld, probed));
     }
 
     /// <summary>drama should mostly agree with accepted uploads, not-drama with rejected ones; mixed is not tested.</summary>
@@ -93,7 +93,7 @@ public static class SourceClassifyCommand
             members[id] = known.Select(k => k.Id).ToList();
             if (known.Count == 0) { Console.Error.WriteLine($"{id}: no member rows; skipped"); continue; }
             var j2 = Sources.Clone(job); j2.JobId = id;
-            items.Add(SourceVerdict.ItemOf(j2, known.Select(k => (k.Title, k.Duration)), null, Evidence(queue, members[id])));
+            { var ev = Evidence(queue, members[id]); items.Add(SourceVerdict.ItemOf(j2, known.Select(k => (k.Title, k.Duration)), null, ev.Text, ev.Facts)); }
         }
         var at = Protocol.NowUtc();
         var (got, problems) = await SourceVerdict.AskAsync(ask, items, at, default);
@@ -105,8 +105,8 @@ public static class SourceClassifyCommand
             if (!got.TryGetValue(id, out var r)) continue;
             var (acc, rej) = Decisions(queue, members[id]); var ag = Agreement(r.Verdict, acc, rej);
             lines.Add(new Line(id, job.Priority, job.Kind ?? "", job.Name ?? job.ChannelTitle ?? id, r.Verdict, r.Reason, r.Sample, members[id].Count, acc, rej, ag));
-            res[id] = JsonSerializer.SerializeToNode(new { r.Verdict, r.Reason, r.Model, r.Sample, r.At, job.Priority, job.Kind, name = job.Name, trusted = job.Trusted == true, halted, members = members[id].Count, accepted = acc, rejected = rej, agreement = ag });
-            Console.WriteLine($"{id}  pri {job.Priority,4}  {job.Kind,-8}  {r.Verdict,-9}  {job.Name}  | {r.Reason}  | uploads {members[id].Count}, per-upload accepted {acc} rejected {rej}: {ag}");
+            res[id] = JsonSerializer.SerializeToNode(new { r.Verdict, r.Reason, r.Model, r.Sample, r.At, r.Cap, job.Priority, job.Kind, name = job.Name, trusted = job.Trusted == true, halted, members = members[id].Count, accepted = acc, rejected = rej, agreement = ag });
+            Console.WriteLine($"{id}  pri {job.Priority,4}  {job.Kind,-8}  {r.Verdict,-9}  {job.Name}  | {r.Reason}{(r.Cap != null ? " [cap " + r.Cap + "]" : "")}  | uploads {members[id].Count}, per-upload accepted {acc} rejected {rej}: {ag}");
         }
         if (outDir != null)
         {
