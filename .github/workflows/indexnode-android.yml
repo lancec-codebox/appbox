@@ -119,48 +119,19 @@ jobs:
     concurrency: indexnode-android-release
     env:
       GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
+      RELEASES_REPO: dhindex/releases
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: indexnode-android
           path: out
-      - name: Host release (new version only)
+      - name: Publish to this repository (old URLs)
+        run: bash .github/scripts/indexnode-android-release.sh "$GITHUB_REPOSITORY" "${{ needs.build.outputs.host }}" "${{ needs.build.outputs.plugin }}" "${{ needs.build.outputs.ui }}"
+      - name: Publish to RELEASES_REPO (public releases repo)
+        # Dual publish during the transition (docs/releases-dhindex.md). GITHUB_TOKEN cannot write another repo: RELEASES_TOKEN does.
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
         run: |
-          set -euo pipefail
-          TAG="indexnode-android-v${{ needs.build.outputs.host }}"
-          if gh release view "$TAG" >/dev/null 2>&1; then echo "$TAG exists: no host release"; else
-            gh release create "$TAG" out/indexnode-android.apk --latest=false --title "$TAG" --notes "IndexNode for Android host ${{ needs.build.outputs.host }} (bundled plugin ${{ needs.build.outputs.plugin }})"
-          fi
-      - name: Plugin on the rolling release (new version only)
-        run: |
-          set -euo pipefail
-          TAG="indexnode-android-plugin"
-          NEW="${{ needs.build.outputs.plugin }}"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            CUR="$(gh release download "$TAG" --pattern manifest.json -O - 2>/dev/null | sed -nE 's/.*"version":"([^"]+)".*/\1/p')" || CUR=""
-            if [ "$CUR" = "$NEW" ]; then echo "plugin $NEW is already on $TAG"; else
-              gh release upload "$TAG" out/IndexNode.Plugin.dll out/manifest.json --clobber
-            fi
-          else
-            gh release create "$TAG" out/IndexNode.Plugin.dll out/manifest.json --latest=false --title "IndexNode Android plugin (rolling)" --notes "The newest plugin DLL and its manifest. The app checks manifest.json before each run."
-          fi
-      - name: Page on the rolling release (new version only)
-        run: |
-          set -euo pipefail
-          TAG="indexnode-android-plugin"
-          NEW="${{ needs.build.outputs.ui }}"
-          CUR="$(gh release download "$TAG" --pattern ui.json -O - 2>/dev/null | sed -nE 's/.*"version":"([^"]+)".*/\1/p')" || CUR=""
-          # the page first, then the manifest that names it: an app that reads the manifest in between still finds the page its hash describes or refuses it
-          if [ "$CUR" = "$NEW" ]; then echo "page $NEW is already on $TAG"; else gh release upload "$TAG" out/ui.html --clobber; gh release upload "$TAG" out/ui.json --clobber; fi
-      - name: host.json on the rolling release (when the published APK is this build's version and its hash differs from what is there)
-        run: |
-          set -euo pipefail
-          TAG="indexnode-android-plugin"; HOSTTAG="indexnode-android-v${{ needs.build.outputs.host }}"
-          # the hash must be the PUBLISHED apk's (an earlier run of the same version made that release; this run's APK is not what users download)
-          gh release download "$HOSTTAG" --pattern indexnode-android.apk -O published.apk
-          SHA="$(sha256sum published.apk | cut -d' ' -f1)"; BYTES="$(stat -c %s published.apk)"
-          printf '{"version":"%s","apk":"https://github.com/%s/releases/download/%s/indexnode-android.apk","sha256":"%s","bytes":%s}\n' "${{ needs.build.outputs.host }}" "$GH_REPO" "$HOSTTAG" "$SHA" "$BYTES" > host.json
-          cat host.json
-          CUR="$(gh release download "$TAG" --pattern host.json -O - 2>/dev/null || true)"
-          if [ "$CUR" = "$(cat host.json)" ]; then echo "host.json is current"; else gh release upload "$TAG" host.json --clobber; fi
+          if [ -z "$GH_TOKEN" ]; then echo "::warning::RELEASES_TOKEN is not set: $RELEASES_REPO not updated"; exit 0; fi
+          bash .github/scripts/indexnode-android-release.sh "$RELEASES_REPO" "${{ needs.build.outputs.host }}" "${{ needs.build.outputs.plugin }}" "${{ needs.build.outputs.ui }}"

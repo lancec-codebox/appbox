@@ -17,7 +17,7 @@ public sealed record UiManifest(string version, string sha256, string page, stri
 /// </summary>
 public sealed class UiManager
 {
-    public const string RollingManifestUrl = "https://github.com/lancec-codebox/appbox/releases/download/indexnode-android-plugin/ui.json";
+    public const string RollingManifestUrl = HostUpdate.ReleasesBase + "indexnode-android-plugin/ui.json";
     public const int MaxPageBytes = 4 * 1024 * 1024;
 
     readonly string dir; readonly Version host; readonly object gate = new();

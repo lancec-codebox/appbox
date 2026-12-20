@@ -108,7 +108,7 @@ Traffic: each node counts the bytes it moves (youtubeIn, storageRead, storageWri
 ## Setup on Windows
 
 
-1. Install the .NET 10 runtime. Download `indexnode-<version>-win-x64.exe` from the [releases](https://github.com/lancec-codebox/appbox/releases) (tags `indexnode-v*`), check it against its `.sha256`, and rename it to `indexnode.exe`.
+1. Install the .NET 10 runtime. Download `indexnode-<version>-win-x64.exe` from the [releases](https://github.com/dhindex/releases/releases) (tags `indexnode-v*`), check it against its `.sha256`, and rename it to `indexnode.exe`.
 2. `indexnode config set-sas <container SAS URL>`.
 3. **Brave profile.** Use a dedicated Brave profile for the node, not your daily one: `indexnode config set browser.profile-dir <folder>`, then `indexnode browser login` once and sign in to the site. The node drives it over the DevTools protocol (no Playwright, whose Node driver App Control may block).
 4. **yt-dlp.** If App Control blocks `yt-dlp.exe`, run `indexnode tools install --ytdlp-zipapp` to install the Python zipapp build (needs Python); it records the result as `ytdlp.command` itself.

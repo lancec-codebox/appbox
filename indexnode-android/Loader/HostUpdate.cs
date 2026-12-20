@@ -10,13 +10,18 @@ public sealed record HostOffer(string Version, string ApkUrl, string Sha256, lon
 /// <summary>
 /// 0.1.5: the app updates itself from inside the app, like Medusa. The rules without Android (tested on Linux): what host.json must say, when it is an update,
 /// how the downloaded file is verified, and what an install result means. CI writes host.json next to the plugin manifest when it publishes a new host version:
-/// {"version":"0.1.5","apk":"https://github.com/lancec-codebox/appbox/releases/download/indexnode-android-v0.1.5/indexnode-android.apk","sha256":"&lt;64 hex&gt;","bytes":N,"notes":"..."}
+/// {"version":"0.1.5","apk":"https://github.com/dhindex/releases/releases/download/indexnode-android-v0.1.5/indexnode-android.apk","sha256":"&lt;64 hex&gt;","bytes":N,"notes":"..."}
 /// </summary>
 public static partial class HostUpdate
 {
-    public const string RollingUrl = "https://github.com/lancec-codebox/appbox/releases/download/indexnode-android-plugin/host.json";
-    /// <summary>An APK is only ever taken from this repository's releases.</summary>
-    public const string AllowedPrefix = "https://github.com/lancec-codebox/appbox/releases/download/";
+    /// <summary>The one place that names the releases repository (docs/releases-dhindex.md). PluginManager and UiManager build their URLs from it.</summary>
+    public const string ReleasesBase = "https://github.com/dhindex/releases/releases/download/";
+    /// <summary>The previous releases repository. Installs from before the switch read host.json there once; it names an APK under this prefix. Remove it (and keep only ReleasesBase) when the docs say the old repository stopped being published.</summary>
+    public const string LegacyReleasesBase = "https://github.com/lancec-codebox/appbox/releases/download/";
+    public const string RollingUrl = ReleasesBase + "indexnode-android-plugin/host.json";
+    /// <summary>An APK is only ever taken from this repository's releases (the new one, or the old one during the transition).</summary>
+    public const string AllowedPrefix = ReleasesBase;
+    public static bool Allowed(string url) => url.StartsWith(ReleasesBase, StringComparison.Ordinal) || url.StartsWith(LegacyReleasesBase, StringComparison.Ordinal);
 
     [GeneratedRegex("^[0-9a-fA-F]{64}$")] private static partial Regex Hex64();
 
@@ -32,7 +37,7 @@ public static partial class HostUpdate
         catch (System.Text.Json.JsonException) { throw new FormatException("host.json is not JSON"); }
         var version = (string?)j["version"]; var apk = (string?)j["apk"]; var sha = (string?)j["sha256"];
         if (!Version.TryParse(version, out _)) throw new FormatException("host.json has no version");
-        if (apk == null || !apk.StartsWith(AllowedPrefix, StringComparison.Ordinal) || !apk.EndsWith(".apk", StringComparison.Ordinal)) throw new FormatException("host.json names an APK outside this repository's releases");
+        if (apk == null || !Allowed(apk) || !apk.EndsWith(".apk", StringComparison.Ordinal)) throw new FormatException("host.json names an APK outside this repository's releases");
         if (sha == null || !Hex64().IsMatch(sha)) throw new FormatException("host.json has no SHA-256");
         if (!Newer(version, installed)) return null;
         return new HostOffer(version!, apk, sha.ToLowerInvariant(), (long?)j["bytes"] ?? -1, (string?)j["notes"]);

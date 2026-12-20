@@ -8,14 +8,14 @@ public class HostUpdateTests
 {
     const string Sha = "e77fce9b3eb46eaf323707319a3baea583e9a2250d5b54c6f230faea3c044a28";
     static string Json(string version, string? apk = null, string? sha = Sha, long bytes = 5) =>
-        $$"""{"version":"{{version}}","apk":"{{apk ?? $"https://github.com/lancec-codebox/appbox/releases/download/indexnode-android-v{version}/indexnode-android.apk"}}","sha256":{{(sha == null ? "null" : "\"" + sha + "\"")}},"bytes":{{bytes}}}""";
+        $$"""{"version":"{{version}}","apk":"{{apk ?? $"https://github.com/dhindex/releases/releases/download/indexnode-android-v{version}/indexnode-android.apk"}}","sha256":{{(sha == null ? "null" : "\"" + sha + "\"")}},"bytes":{{bytes}}}""";
 
     [Fact]
     public void A_newer_host_json_is_an_offer_and_the_same_or_an_older_one_is_not()
     {
         var o = HostUpdate.Parse(Json("0.1.5"), "0.1.4")!;
         Assert.Equal("0.1.5", o.Version); Assert.Equal(Sha, o.Sha256); Assert.Equal(5, o.Bytes);
-        Assert.Equal("https://github.com/lancec-codebox/appbox/releases/download/indexnode-android-v0.1.5/indexnode-android.apk", o.ApkUrl);
+        Assert.Equal("https://github.com/dhindex/releases/releases/download/indexnode-android-v0.1.5/indexnode-android.apk", o.ApkUrl);
         Assert.Null(HostUpdate.Parse(Json("0.1.5"), "0.1.5"));
         Assert.Null(HostUpdate.Parse(Json("0.1.4"), "0.1.5"));
         Assert.NotNull(HostUpdate.Parse(Json("0.1.10"), "0.1.9"));   // numbers, not text
@@ -27,13 +27,23 @@ public class HostUpdateTests
     public void A_host_json_with_an_apk_from_elsewhere_or_without_a_hash_is_refused()
     {
         Assert.Throws<FormatException>(() => HostUpdate.Parse(Json("0.1.5", apk: "https://example.com/indexnode-android.apk"), "0.1.4"));
-        Assert.Throws<FormatException>(() => HostUpdate.Parse(Json("0.1.5", apk: "http://github.com/lancec-codebox/appbox/releases/download/x/indexnode-android.apk"), "0.1.4"));
-        Assert.Throws<FormatException>(() => HostUpdate.Parse(Json("0.1.5", apk: "https://github.com/lancec-codebox/appbox/releases/download/x/readme.txt"), "0.1.4"));
+        Assert.Throws<FormatException>(() => HostUpdate.Parse(Json("0.1.5", apk: "http://github.com/dhindex/releases/releases/download/x/indexnode-android.apk"), "0.1.4"));
+        Assert.Throws<FormatException>(() => HostUpdate.Parse(Json("0.1.5", apk: "https://github.com/dhindex/releases/releases/download/x/readme.txt"), "0.1.4"));
         Assert.Throws<FormatException>(() => HostUpdate.Parse(Json("0.1.5", sha: null), "0.1.4"));
         Assert.Throws<FormatException>(() => HostUpdate.Parse(Json("0.1.5", sha: "abc"), "0.1.4"));
         Assert.Throws<FormatException>(() => HostUpdate.Parse(Json("newest"), "0.1.4"));
         Assert.Throws<FormatException>(() => HostUpdate.Parse("Not Found", "0.1.4"));
         Assert.Throws<FormatException>(() => HostUpdate.Parse("[]", "0.1.4"));
+    }
+
+    [Fact]
+    public void During_the_transition_an_apk_from_the_old_or_the_new_releases_is_accepted_and_nothing_else()
+    {
+        Assert.NotNull(HostUpdate.Parse(Json("0.1.5", apk: "https://github.com/lancec-codebox/appbox/releases/download/indexnode-android-v0.1.5/indexnode-android.apk"), "0.1.4"));   // old install reading the old host.json
+        Assert.NotNull(HostUpdate.Parse(Json("0.1.5", apk: HostUpdate.ReleasesBase + "indexnode-android-v0.1.5/indexnode-android.apk"), "0.1.4"));
+        Assert.Throws<FormatException>(() => HostUpdate.Parse(Json("0.1.5", apk: "https://github.com/dhindex/appbox/releases/download/x/indexnode-android.apk"), "0.1.4"));
+        Assert.Equal(HostUpdate.ReleasesBase + "indexnode-android-plugin/host.json", HostUpdate.RollingUrl);
+        Assert.StartsWith(HostUpdate.ReleasesBase, PluginManager.RollingManifestUrl); Assert.StartsWith(HostUpdate.ReleasesBase, UiManager.RollingManifestUrl);
     }
 
     [Fact]

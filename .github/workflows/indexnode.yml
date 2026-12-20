@@ -81,6 +81,8 @@ jobs:
       cancel-in-progress: false
     env:
       GH_TOKEN: ${{ github.token }}
+      # the repository IndexNode releases are published to (besides this one, until docs/releases-dhindex.md says stop)
+      RELEASES_REPO: dhindex/releases
       VERSION: ${{ needs.plan.outputs.version }}
       TAG: indexnode-v${{ needs.plan.outputs.version }}
     steps:
@@ -122,19 +124,15 @@ jobs:
           cp "out/gpu-linux-x64/indexnode" "dist/indexnode-$VERSION-linux-x64-gpu"
           (cd dist && for f in indexnode-*; do sha256sum "$f" > "$f.sha256"; done)
           ls -l dist
-      - name: Publish release
+      - name: Publish release (old repo, this repository's token)
         if: steps.free.outputs.free == 'true'
+        # --target makes gh create the tag at this commit; also moves indexnode-latest (static URLs, latest.json last)
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/indexnode-publish.sh" "$GITHUB_REPOSITORY" dist
+      - name: Publish release (RELEASES_REPO, public releases repo)
+        if: steps.free.outputs.free == 'true'
+        # Dual publish during the transition (docs/releases-dhindex.md). GITHUB_TOKEN cannot write another repo: RELEASES_TOKEN does.
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
         run: |
-          set -euo pipefail
-          # notes: this version's section of RELEASE-NOTES.md ("## 0.8.7"), else generated
-          awk -v h="## $VERSION" '$0 == h {on=1; next} /^## / {on=0} on' RELEASE-NOTES.md > "$RUNNER_TEMP/notes.md"
-          if grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md"; then NOTES=(--notes-file "$RUNNER_TEMP/notes.md"); else NOTES=(--generate-notes); fi
-          # --target makes gh create the tag at this commit
-          if ! gh release create "$TAG" dist/* --target "$GITHUB_SHA" --title "IndexNode $VERSION" "${NOTES[@]}" --latest=false; then
-            if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" >/dev/null 2>&1; then echo "$TAG was created meanwhile: nothing to do"; exit 0; fi
-            exit 1
-          fi
-      - name: Update indexnode-latest (static URLs)
-        if: steps.free.outputs.free == 'true'
-        # fixed release + tag moved to this commit; binaries under version-free names, latest.json last
-        run: bash "$GITHUB_WORKSPACE/.github/scripts/indexnode-latest.sh" dist "$VERSION" "$GITHUB_SHA"
+          if [ -z "$GH_TOKEN" ]; then echo "::warning::RELEASES_TOKEN is not set: $RELEASES_REPO not updated (the lander publishes from the artifacts)"; exit 0; fi
+          bash "$GITHUB_WORKSPACE/.github/scripts/indexnode-publish.sh" "$RELEASES_REPO" dist

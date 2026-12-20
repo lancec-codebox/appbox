@@ -12,7 +12,10 @@ namespace IndexNode;
 /// </summary>
 public static class EnsureCommand
 {
-    const string Repo = "lancec-codebox/appbox";
+    /// <summary>The one place that names the releases repository (docs/releases-dhindex.md); Tools.cs builds the ffmpeg mirror URL from it, IndexNode.csproj repeats it for the sherpa download.</summary>
+    internal const string Repo = "dhindex/releases";
+    /// <summary>The previous repository: versions released before the switch exist only there, so ensure falls back to it when a release is missing in Repo. Drop when docs/releases-dhindex.md says so.</summary>
+    internal const string LegacyRepo = "lancec-codebox/appbox";
 
     public static async Task<int> RunAsync(Args a)
     {
@@ -37,9 +40,13 @@ public static class EnsureCommand
         if (!dev && File.Exists(exe) && File.Exists(exe + ".ok")) { Console.WriteLine(exe); return 0; }
 
         Directory.CreateDirectory(dir);
-        var baseUrl = $"https://github.com/{Repo}/releases/download/{(dev ? "indexnode-dev" : $"indexnode-v{version}")}/{asset}";
-        
-        var sumResp = await http.GetAsync(baseUrl + ".sha256", ct);
+        var baseUrl = ""; HttpResponseMessage sumResp = null!;
+        foreach (var repo in new[] { Repo, LegacyRepo })   // versions from before the switch exist only in the old repository
+        {
+            baseUrl = $"https://github.com/{repo}/releases/download/{(dev ? "indexnode-dev" : $"indexnode-v{version}")}/{asset}";
+            sumResp = await http.GetAsync(baseUrl + ".sha256", ct);
+            if (sumResp.IsSuccessStatusCode) break;
+        }
         if (!sumResp.IsSuccessStatusCode) { Console.Error.WriteLine($"ensure: release indexnode-v{version} has no {asset} (HTTP {(int)sumResp.StatusCode})"); return 3; }
         var expected = (await sumResp.Content.ReadAsStringAsync(ct)).Split(' ', StringSplitOptions.RemoveEmptyEntries)[0].Trim().ToLowerInvariant();
         if (dev && File.Exists(exe) && File.Exists(exe + ".ok") && (await File.ReadAllTextAsync(exe + ".ok", ct)).Trim() == expected) { Console.WriteLine(exe); return 0; }
@@ -74,7 +81,10 @@ public static class EnsureCommand
     /// the repo's own "latest" release is Medusa's). The versioned release of that version is then downloaded and checked as before.</summary>
     static async Task<string> LatestAsync(HttpClient http, CancellationToken ct)
     {
-        using var doc = JsonDocument.Parse(await http.GetStringAsync($"https://github.com/{Repo}/releases/download/indexnode-latest/latest.json", ct));
+        string json;
+        try { json = await http.GetStringAsync($"https://github.com/{Repo}/releases/download/indexnode-latest/latest.json", ct); }
+        catch (HttpRequestException) { json = await http.GetStringAsync($"https://github.com/{LegacyRepo}/releases/download/indexnode-latest/latest.json", ct); }
+        using var doc = JsonDocument.Parse(json);
         var v = doc.RootElement.GetProperty("version").GetString() ?? "";
         if (!Version.TryParse(v, out _)) throw new InvalidOperationException($"indexnode-latest/latest.json has no usable version ({v})");
         return v;

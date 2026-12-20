@@ -14,7 +14,7 @@ public sealed record UpdateResult(string Outcome, string? Version, string? Detai
 /// </summary>
 public sealed class PluginManager
 {
-    public const string RollingManifestUrl = "https://github.com/lancec-codebox/appbox/releases/download/indexnode-android-plugin/manifest.json";
+    public const string RollingManifestUrl = HostUpdate.ReleasesBase + "indexnode-android-plugin/manifest.json";
 
     private readonly string dir;
     private readonly Func<(Manifest Manifest, byte[] Dll)?> bundled;

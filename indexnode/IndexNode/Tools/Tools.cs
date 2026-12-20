@@ -25,7 +25,7 @@ public sealed class Tools(HttpClient http, NodeConfig? config = null) : ITools
     public const string FfmpegVersion = "n9.0.2-982-g836df4e858";
     public sealed record FfmpegAsset(string Url, string Sha256, bool Zip);
     public const string FfmpegMirrorTag = "tools-ffmpeg-" + FfmpegVersion;
-    private const string FfmpegBase = "https://github.com/lancec-codebox/appbox/releases/download/" + FfmpegMirrorTag + "/ffmpeg-" + FfmpegVersion + "-";
+    private const string FfmpegBase = "https://github.com/" + EnsureCommand.Repo + "/releases/download/" + FfmpegMirrorTag + "/ffmpeg-" + FfmpegVersion + "-";
 
     public static FfmpegAsset FfmpegFor(bool windows, bool arm) => windows
         ? new(FfmpegBase + "win64-gpl-9.0.zip", "a9c7e217d2fdbac732c90aa080bda550a75240f2c290ecb7d09cc78a5ef17679", true)
