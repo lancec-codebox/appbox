@@ -22,7 +22,7 @@ public static class ListingStep
 
     public sealed record Options(string Node, string? Round, double FreshHours = DefaultFreshHours, double BudgetMinutes = DefaultBudgetMinutes, bool Dry = false, string? Source = null, int MaxSources = 0);
 
-    public sealed record SourceResult(string Id, string Outcome, int Listed = 0, int New = 0, int Returned = 0, int Unavailable = 0, int Gone = 0, int Rows = 0, int Batches = 0, bool Full = false, string? Error = null);
+    public sealed record SourceResult(string Id, string Outcome, int Listed = 0, int New = 0, int Returned = 0, int Unavailable = 0, int Gone = 0, int Rows = 0, int Batches = 0, bool Full = false, string? Error = null, List<string>? Detail = null);
 
     public sealed record Summary(string Node, string? Round, string At, bool Dry, int Sources, int Stale, int Listed, int Held, int LostClaim, int Failed, bool BudgetStop, int New, int Returned, int Unavailable, int Gone, int Rows, double Seconds, string? RoundRow, List<SourceResult> Results)
     {
@@ -112,12 +112,26 @@ public static class ListingStep
                 await SourceTable.ApplyAsync(table, id, plan, ct);
                 if (kind == "channel" && (plan.Gone.Count > 0 || plan.Returned.Count > 0)) await SourceTable.MarkUploadsAsync(table, id, plan.Gone, plan.Returned, at, ct);
             }
-            return new SourceResult(id, "listed", plan.Listed, plan.New.Count, plan.Returned.Count, plan.Unavailable.Count + plan.Gone.Count, plan.Gone.Count, plan.Changes.Count, Batches(plan.Changes.Count), plan.Full);
+            return new SourceResult(id, "listed", plan.Listed, plan.New.Count, plan.Returned.Count, plan.Unavailable.Count + plan.Gone.Count, plan.Gone.Count, plan.Changes.Count, Batches(plan.Changes.Count), plan.Full, null, dry ? Describe(plan, known, entries) : null);
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {
             return new SourceResult(id, "failed", Error: Redact.Sas(e.Message.Length > 300 ? e.Message[..300] : e.Message));
         }
+    }
+
+    /// <summary>Dry run: which fields the planned member changes touch (a histogram), and up to 5 samples: planned value against the row now and what the listing says.</summary>
+    static List<string> Describe(SourceTable.Plan plan, IReadOnlyDictionary<string, SourceTable.Known> known, IReadOnlyList<ListedEntry> entries)
+    {
+        var d = new List<string> { $"changes: {plan.Changes.Count} member row(s); new {plan.New.Count}, missed {plan.Missed.Count}, gone {plan.Gone.Count}, returned {plan.Returned.Count}; members in table {known.Count}, listed {plan.Listed}" };
+        d.Add("fields touched: " + string.Join(", ", plan.Changes.SelectMany(c => c.Props.Select(p => p.Key)).GroupBy(k => k).OrderByDescending(g => g.Count()).Select(g => g.Key + "=" + g.Count())));
+        var byId = entries.GroupBy(e => e.Id).ToDictionary(g => g.Key, g => g.First());
+        foreach (var (rk, props) in plan.Changes.Where(c => !plan.New.Contains(c.RowKey)).Take(5))
+        {
+            var k = known.GetValueOrDefault(rk); byId.TryGetValue(rk, out var e);
+            d.Add($"  {rk}: write {props.ToJsonString()} | row now title={System.Text.Json.JsonSerializer.Serialize(k?.Title)} duration={k?.Duration} pub={k?.Pub}/{k?.PubSource} misses={k?.Misses} gone={k?.GoneAt} | listing title={e?.Title?.Length}ch duration={e?.Duration} pub={e?.Pub}/{e?.PubSource}");
+        }
+        return d;
     }
 
     public static int Batches(int changes) => (changes + SourceTable.BatchSize - 1) / SourceTable.BatchSize;
@@ -127,12 +141,15 @@ public static class ListingStep
         var l = new List<string>();
         if (s.RoundRow != null) l.Add($"round {s.Round}: row {s.RoundRow}");
         foreach (var r in s.Results)
+        {
             l.Add(r.Outcome switch
             {
                 "listed" => $"{r.Id}: {r.Listed} listed{(r.Full ? "" : " (look-back only)")}, {r.New} new, {r.Returned} back, {r.Unavailable} newly unavailable ({r.Gone} gone); {r.Rows} member row(s) in {r.Batches} batch(es) of up to {SourceTable.BatchSize} + 1 source merge",
                 "failed" => $"{r.Id}: FAILED {r.Error}",
                 _ => $"{r.Id}: {r.Outcome}",
             });
+            if (r.Detail != null) l.AddRange(r.Detail);
+        }
         l.Add($"listing: {s.Stale} of {s.Sources} source(s) stale; {s.Listed} listed, {s.Held} held by another node, {s.LostClaim} lost the claim, {s.Failed} failed{(s.BudgetStop ? ", time budget reached" : "")}; {s.Rows} member row(s) {(s.Dry ? "would be written (dry run: nothing written)" : "written")}, {s.New} new, {s.Unavailable} newly unavailable, {s.Returned} back, {s.Seconds:0.#} s");
         return [.. l];
     }
