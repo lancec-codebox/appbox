@@ -31,7 +31,16 @@ public interface IMediaTable
 }
 
 /// <summary>What the conformance command needs beyond the node's calls: delete (batched, If-Match *) to clean its scratch partition. Only the REST client and the test fake have it.</summary>
+/// <summary>Conditional row writes (If-Match on the row's ETag): the compare-and-swap of a reservation. false = the row changed (412) or is gone (404).</summary>
+public interface IReservableTable : IMediaTable
+{
+    Task<bool> MergeIfAsync(string partition, string rowKey, JsonObject props, string etag, CancellationToken ct);
+    /// <summary>Replace the whole row (properties not named are dropped): how a reservation's fields are cleared.</summary>
+    Task<bool> ReplaceIfAsync(string partition, string rowKey, JsonObject props, string etag, CancellationToken ct);
+}
+
 public interface IMediaTableAdmin : IMediaTable
+
 {
     Task DeleteBatchAsync(string partition, IReadOnlyList<string> rowKeys, CancellationToken ct);
 }
@@ -80,7 +89,7 @@ public sealed class MeteredMediaTable(IMediaTable inner, StoreMeter? meter = nul
 }
 
 /// <summary>Azure Table REST with a table SAS URL (https://&lt;account&gt;.table.core.windows.net/media?&lt;sas&gt;): x-ms-version 2020-12-06, JSON nometadata. No SDK.</summary>
-public sealed class RestMediaTable : IMediaTableAdmin
+public sealed class RestMediaTable : IMediaTableAdmin, IReservableTable
 {
     public const string ApiVersion = "2020-12-06";
     readonly HttpClient http; readonly string origin, table, sasQuery, sasUrl; readonly StoreMeter? meter;
@@ -200,6 +209,15 @@ public sealed class RestMediaTable : IMediaTableAdmin
         foreach (var line in resp.Split('\n')) if (line.StartsWith("HTTP/1.1 ", StringComparison.Ordinal) && !line.StartsWith("HTTP/1.1 2", StringComparison.Ordinal)) throw new StorageException(400, "TableError", Scrub("Delete batch failed: " + resp));
     }
 
+    public Task<bool> MergeIfAsync(string partition, string rowKey, JsonObject props, string etag, CancellationToken ct) => IfAsync(HttpMethod.Patch, partition, rowKey, props, etag, "merge-if", ct);
+    public Task<bool> ReplaceIfAsync(string partition, string rowKey, JsonObject props, string etag, CancellationToken ct) => IfAsync(HttpMethod.Put, partition, rowKey, props, etag, "replace-if", ct);
+    async Task<bool> IfAsync(HttpMethod m, string partition, string rowKey, JsonObject props, string etag, string what, CancellationToken ct)
+    {
+        using var r = await SendAsync(() => { var q = Req(m, Entity(partition, rowKey)); q.Headers.TryAddWithoutValidation("If-Match", etag); q.Content = Body(partition, rowKey, props, true); return q; }, $"{what} {partition}/{rowKey}", ct);
+        if (r.StatusCode is HttpStatusCode.PreconditionFailed or HttpStatusCode.NotFound) return false;
+        if (!r.IsSuccessStatusCode) throw await Fail(r, what);
+        return true;
+    }
     public async Task<TableRow?> GetAsync(string partition, string rowKey, IReadOnlyCollection<string>? select, CancellationToken ct)
     {
         using var r = await SendAsync(() => Req(HttpMethod.Get, Entity(partition, rowKey), select is { Count: > 0 } ? "$select=" + Uri.EscapeDataString(string.Join(',', select)) : null), $"get {partition}/{rowKey}", ct);

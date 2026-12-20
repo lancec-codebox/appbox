@@ -171,18 +171,40 @@ public static class QueueCommand
         var root = await JobQueue.ResolveAsync(store, paths, ct); var q = new JobQueue(store, root.DownloadWork, "whatif") { ReadOnly = true }; await q.LoadAsync(ct); return q;
     }
 
-    /// <summary>`queue claim --n 25 --out list.json`: the work list of a two-step node, from the download queue as it is now (the next n runnable download entries, in claim order). It writes the JSON list only: the queue's claims are 60 s leases a heartbeat keeps, so a list-and-exit step cannot hold them; durable reservations arrive with the D1 claim Worker, which fills the same list file.</summary>
+    /// <summary>`queue claim --n 25 --out list.json [--node id] [--timeout-minutes 350]`: the work list of a two-step node. The next runnable download entries of the queue (in claim order) are RESERVED on their member rows in the media table
+    /// (resNode / resRound / resAt / resUntil, the D1 spec's names; resUntil = now + the job's timeout, no heartbeat) with a compare-and-swap on the row's ETag: a 412 means another claimer took it, so it is skipped and the next candidate is tried. Only the reserved ones are listed.</summary>
     static async Task<int> ClaimListAsync(Args a, IStore store, Paths paths, CancellationToken ct)
     {
-        int n = int.Parse(a.Get("n") ?? "25"); var outFile = a.Get("out") ?? throw new ArgumentException("queue claim --n 25 --out list.json");
+        int n = int.Parse(a.Get("n") ?? "25"); var outFile = a.Get("out") ?? throw new ArgumentException("queue claim --n 25 --out list.json [--node id] [--timeout-minutes 350]");
+        var cfg = NodeConfig.Load(); if (string.IsNullOrWhiteSpace(cfg.MediaTableSas)) throw new InvalidOperationException("queue claim needs the media table SAS (INDEXNODE_MEDIA_TABLE_SAS_URL)");
+        using var http = Commands.NewHttp(); var table = new RestMediaTable(http, cfg.MediaTableSas);
+        var node = ReservingNode(a, cfg);
+        var ttl = TimeSpan.FromMinutes(int.Parse(a.Get("timeout-minutes") ?? "350"));
         var q = await JobQueue.OpenAsync(store, paths, "claim-list", true, ct, true);
         var look = await q.LookAsync(s => s == "download", null, ct);
-        var items = look.Candidates.SelectMany(c => c.Runnable.Where(e => e.Stage == "download").Select(e => (c.Subject, e))).Take(n)
-            .Select(x => new System.Text.Json.Nodes.JsonObject { ["id"] = x.Subject.Id, ["source"] = x.e.Job?.ChannelName, ["url"] = x.e.Job?.Url ?? "https://www.youtube.com/watch?v=" + x.Subject.Id, ["maxHeight"] = x.e.Job?.MaxHeight, ["format"] = x.e.Job?.Format }).ToArray();
+        var cands = look.Candidates.SelectMany(c => c.Runnable.Where(e => e.Stage == "download").Select(e => (c.Subject, e))).Take(Math.Max(n * 4, n + 20)).ToList();
+        var got = await Reservations.ClaimAsync(table, cands.Select(x => x.Subject.Id).ToList(), n, node, ttl, () => DateTimeOffset.UtcNow, a.Get("round"), ct);
+        var byId = cands.ToDictionary(x => x.Subject.Id, x => x.e);
+        var items = got.Select(g => new System.Text.Json.Nodes.JsonObject { ["id"] = g.Id, ["source"] = g.Source, ["url"] = byId[g.Id].Job?.Url ?? "https://www.youtube.com/watch?v=" + g.Id, ["maxHeight"] = byId[g.Id].Job?.MaxHeight, ["format"] = byId[g.Id].Job?.Format }).ToArray();
         File.WriteAllText(outFile, new System.Text.Json.Nodes.JsonArray(items).ToJsonString());
-        Console.WriteLine($"queue claim: {items.Length} item(s) listed in {outFile} (listed, not reserved)");
+        Console.WriteLine($"queue claim: {items.Length} item(s) reserved for {node} until {Reservations.Iso(DateTimeOffset.UtcNow + ttl)} ({cands.Count} candidates), list in {outFile}");
         return 0;
     }
+
+    /// <summary>`queue release --ids file.json [--node id]`: clears resNode/resRound/resAt/resUntil on the ids (a JSON list of ids or of {id} objects) this node holds; without --ids, all of this node's reservations (the drain path, a failed upload).</summary>
+    static async Task<int> ReleaseListAsync(Args a, CancellationToken ct)
+    {
+        var cfg = NodeConfig.Load(); if (string.IsNullOrWhiteSpace(cfg.MediaTableSas)) throw new InvalidOperationException("queue release needs the media table SAS (INDEXNODE_MEDIA_TABLE_SAS_URL)");
+        using var http = Commands.NewHttp(); var table = new RestMediaTable(http, cfg.MediaTableSas);
+        var node = ReservingNode(a, cfg);
+        List<string>? ids = a.Get("ids") is { } f ? ReleaseIds(File.ReadAllText(f)) : null;
+        int n = await Reservations.ReleaseAsync(table, node, ids, ct);
+        Console.WriteLine($"queue release: {n} reservation(s) of {node} cleared{(ids != null ? $" (of {ids.Count} id(s) named)" : "")}");
+        return 0;
+    }
+    static string ReservingNode(Args a, NodeConfig cfg) => a.Get("node") ?? (Environment.GetEnvironmentVariable("GITHUB_RUN_ID") is { Length: > 0 } rid ? "gh-" + rid + "-" + (Environment.GetEnvironmentVariable("GITHUB_RUN_ATTEMPT") ?? "1") : cfg.NodeId ?? Environment.MachineName);
+    public static List<string> ReleaseIds(string json) => (System.Text.Json.Nodes.JsonNode.Parse(json)?.AsArray() ?? []).Select(x => x is System.Text.Json.Nodes.JsonValue ? (string)x! : (string)x!["id"]!).ToList();
+
 
     public static async Task<int> RunAsync(Args a, IStore? remote = null)
     {
@@ -191,6 +213,7 @@ public static class QueueCommand
         if (a.Positional.FirstOrDefault() == "split") return await SplitAsync(a, store, paths, dry, cts.Token);
         if (a.Positional.FirstOrDefault() == "whatif") return await WhatIfAsync(a, store, paths, cts.Token);
         if (a.Positional.FirstOrDefault() == "claim") return await ClaimListAsync(a, store, paths, cts.Token);
+        if (a.Positional.FirstOrDefault() == "release") return await ReleaseListAsync(a, cts.Token);
           if (a.Positional.FirstOrDefault() == "compact") return await CompactAsync(a, store, paths, cts.Token);
         if (a.Positional.FirstOrDefault() == "rebuild-snapshot")
         {   // 0.13.35: replay the sealed segments and put back the done entries the old compaction dropped (conditional on the snapshot's ETag)

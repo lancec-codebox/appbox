@@ -2,7 +2,7 @@
 #   claim (the only step with the table SAS) -> compute (no storage variable in its environment; refuses to start otherwise) -> upload (NODE_KEY + stage URL only) -> node log artifact.
 # Two job kinds: "downloader" (behind NordVPN, --download-only: video + sample files) and "compute" (no VPN, --video stage: pulls the video from R2 staging).
 # Repo secrets: NORDVPN_ACCESS_TOKEN (downloader only), INDEXNODE_CLAIM_SAS (table SAS, claim step only), INDEXNODE_CHECK_TOKEN, STAGE_NODE_KEY.
-# NOTE: `indexnode queue claim` currently only LISTS candidates (no reservation rows yet); the D1 Worker replaces it without changing compute/upload.
+# Reservations: `queue claim` writes resNode/resRound/resAt/resUntil on the member rows (If-Match on the ETag; a 412 skips the row); resUntil = now + 350 min, no heartbeat. `queue release` clears them (the last step, table SAS only).
 name: fleet-two-step
 run-name: two-step ${{ inputs.kind }} ${{ inputs.run }} (${{ inputs.version }})
 on:
@@ -91,7 +91,7 @@ jobs:
         run: |
           set -euo pipefail
           export PATH=$HOME/bin:$PATH INDEXNODE_CONFIG_DIR=$HOME/.config/indexnode-claim; mkdir -p "$INDEXNODE_CONFIG_DIR" ~/work
-          indexnode queue claim --n "$CLAIM" --out ~/work/list.json
+          indexnode queue claim --n "$CLAIM" --out ~/work/list.json --timeout-minutes 350 --round "$RUN"
           python3 -c 'import json;print(len(json.load(open("/home/runner/work/list.json"))),"item(s) claimed")' 2>/dev/null || true
       # ---- compute: no storage variable here (the step refuses to start otherwise), no config with a SAS ----
       - name: Compute
@@ -119,6 +119,16 @@ jobs:
           export PATH=$HOME/bin:$PATH
           indexnode node upload --from ~/work/out --stage-url "$STAGE_URL" --node-key-env NODE_KEY 2>&1 | tee -a ~/work/node.log
           exit ${PIPESTATUS[0]}
+      # ---- release: the reservations of items that were not finished (drained, failed) go back; the table SAS only here ----
+      - name: Release unfinished reservations
+        if: always()
+        env:
+          INDEXNODE_MEDIA_TABLE_SAS_URL: ${{ secrets.INDEXNODE_CLAIM_SAS }}
+        run: |
+          set -uo pipefail
+          export PATH=$HOME/bin:$PATH INDEXNODE_CONFIG_DIR=$HOME/.config/indexnode-claim
+          f=$HOME/work/out/released.done.json; [ -f "$f" ] || f=$HOME/work/out/released.json
+          [ -f "$f" ] && indexnode queue release --ids "$f" 2>&1 | tee -a ~/work/node.log || echo "nothing to release" | tee -a ~/work/node.log
       - name: Node log
         if: always()
         uses: actions/upload-artifact@v4

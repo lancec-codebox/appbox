@@ -4,7 +4,7 @@ using System.Text.Json.Nodes;
 namespace IndexNode.Tests;
 
 /// <summary>An in-memory Azure Table `media`: merge, insert-or-merge, point reads, queries with $filter (eq ne ge gt le lt, and, or, parentheses; strings, booleans, numbers, datetime'...'), $select and continuation pages, and batches (at most 100 rows of one partition). Counts every request in Requests.</summary>
-public sealed class FakeMediaTable : IMediaTableAdmin
+public sealed class FakeMediaTable : IMediaTableAdmin, IReservableTable
 {
     readonly object gate = new();
     readonly SortedDictionary<(string P, string R), (JsonObject Props, DateTimeOffset Ts)> rows = new();
@@ -37,6 +37,23 @@ public sealed class FakeMediaTable : IMediaTableAdmin
         return Task.CompletedTask;
     }
 
+    public int Conflicts;
+    string? EtagOf(string p, string r) { lock (gate) return rows.TryGetValue((p, r), out var v) ? "W/\"datetime'" + Uri.EscapeDataString(v.Ts.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffffffZ", CultureInfo.InvariantCulture)) + "'\"" : null; }
+    /// <summary>Called just before a conditional write: lets a test make another claimer win the row.</summary>
+    public Action<string, string>? BeforeConditional;
+    public Task<bool> MergeIfAsync(string p, string r, JsonObject props, string etag, CancellationToken ct) => If(p, r, props, etag, true);
+    public Task<bool> ReplaceIfAsync(string p, string r, JsonObject props, string etag, CancellationToken ct) => If(p, r, props, etag, false);
+    Task<bool> If(string p, string r, JsonObject props, string etag, bool merge)
+    {
+        BeforeConditional?.Invoke(p, r);
+        lock (gate)
+        {
+            Req(); Log.Add((merge ? "merge-if" : "replace-if", p, r, (JsonObject)props.DeepClone()));
+            if (EtagOf(p, r) is not { } cur) return Task.FromResult(false);
+            if (etag != "*" && etag != cur) { Conflicts++; return Task.FromResult(false); }
+            Put(p, r, props, merge); return Task.FromResult(true);
+        }
+    }
     void Put(string p, string r, JsonObject props, bool merge)
     {
         var cur = rows.TryGetValue((p, r), out var have) && merge ? (JsonObject)have.Props.DeepClone() : new JsonObject();
