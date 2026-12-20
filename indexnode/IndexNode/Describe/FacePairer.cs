@@ -28,6 +28,8 @@ public static class FacePairer
         public string Plot { get; init; } = ""; public string KeepWho { get; init; } = ""; public string DropWho { get; init; } = ""; public string Evidence { get; init; } = "";
         /// <summary>The model's one-line reason (set by the asker); a yes without one counts as no.</summary>
         public string? Why { get; set; }
+        /// <summary>Owner, 2026-12-20: the third answer, "same face, different people" (face-swap, disguise, possession, twins): the one-face-one-character rule is lifted for the pair. Set only with a one-line reason that quotes the outline or a claim.</summary>
+        public bool Shared { get; set; }
     }
 
     public static string AliasPrompt(AliasQuestion q) =>
@@ -35,13 +37,24 @@ public static class FacePairer
         + (q.Plot.Length > 0 ? "Plot outline:\n" + (q.Plot.Length > 3000 ? q.Plot[..3000] + " ..." : q.Plot) + "\n\n" : "")
         + $"Name A: {q.KeepName} ({q.KeepId}); cast description: {(q.KeepWho.Length > 0 ? q.KeepWho : "(none)")}\nClaims naming A:\n" + (q.KeepClaims.Count > 0 ? string.Join("\n", q.KeepClaims.Select(c => "- " + c)) : "- (none)")
         + $"\n\nName B: {q.DropName} ({q.DropId}); cast description: {(q.DropWho.Length > 0 ? q.DropWho : "(none)")}\nClaims naming B:\n" + (q.DropClaims.Count > 0 ? string.Join("\n", q.DropClaims.Select(c => "- " + c)) : "- (none)")
-        + $"\n\nThe same face (cluster {q.Face}, looks: {q.Looks}) carries both characters' moments: {q.Evidence}\n\nAre A and B the same person under two names (disguise, title, nickname)? Call record_alias: same = true only when the plot and claims support it, and then why = one line giving the reason; same = false when they are two people.";
+        + $"\n\nThe same face (cluster {q.Face}, looks: {q.Looks}) carries both characters' moments: {q.Evidence}\n\nAre A and B the same person under two names (disguise, title, nickname)? Call record_alias with ONE of three answers: (1) same = true when they are one person under two names, why = one line giving the reason; (2) same = false when they are two people with their own faces; (3) same = false and shared = true when they are two different people who share ONE face on screen (a face-swap, a disguise or face-changing technique, possession, twins played by one actor), why = one line that QUOTES the outline or a claim above (at least four words in a row, copied) saying so.";
+
+    /// <summary>True when the reason quotes the outline or one of the claims: four words in a row (case and punctuation ignored) that occur in the source text.</summary>
+    public static bool Quotes(string why, AliasQuestion q)
+    {
+        static string[] W(string s) => System.Text.RegularExpressions.Regex.Matches(s.ToLowerInvariant(), @"[\p{L}\p{N}']+").Select(m => m.Value).ToArray();
+        var w = W(why); if (w.Length < 4) return false;
+        var src = " " + string.Join(" ", W(q.Plot + " " + string.Join(" ", q.KeepClaims) + " " + string.Join(" ", q.DropClaims) + " " + q.KeepWho + " " + q.DropWho)) + " ";
+        for (int i = 0; i + 4 <= w.Length; i++) if (src.Contains(" " + string.Join(" ", w[i..(i + 4)]) + " ")) return true;
+        return false;
+    }
 
     /// <summary>The model's verdict: yes only with a one-line reason.</summary>
     public static bool? AliasVerdict(JsonNode? answer, AliasQuestion q)
     {
         if (answer?["same"] is not JsonValue v || !v.TryGetValue<bool>(out var b)) return null;
         q.Why = S(answer["why"]).Trim();
+        q.Shared = !b && answer["shared"] is JsonValue sv && sv.TryGetValue<bool>(out var sb) && sb && Quotes(q.Why, q);
         return b && q.Why.Length == 0 ? false : b;
     }
 
@@ -82,6 +95,10 @@ public static class FacePairer
         public string? Note { get; set; }
         /// <summary>v2: the stored face was kept (or replaced) by the stored-face rules, not by the plain evidence pass.</summary>
         public bool Kept { get; set; }
+        /// <summary>Owner, 2026-12-20: faces this character holds besides <see cref="Face"/> (the lead's own original face, kept as a secondary face when the primary is a face shared with another character).</summary>
+        public List<int> Also { get; } = [];
+        /// <summary>The primary face is shared with another character (the third alias answer).</summary>
+        public bool Shared { get; set; }
     }
     public sealed record Merge(string Keep, string Drop, int Face, string KeepName, string DropName);
     public sealed class Result
@@ -93,7 +110,7 @@ public static class FacePairer
         public Dictionary<int, double> Base { get; } = [];
         public int? MostSeen { get; set; }
         /// <summary>face -> character id the pairing gives it to (merged drops excluded).</summary>
-        public Dictionary<int, string> Owner => Picks.Values.Where(p => p.Face != null && p.Status == "paired").ToDictionary(p => p.Face!.Value, p => p.C);
+        public Dictionary<int, string> Owner { get { var d = new Dictionary<int, string>(); foreach (var p in Picks.Values.Where(p => p.Face != null && p.Status == "paired").OrderBy(p => p.Shared ? 1 : 0)) d[p.Face!.Value] = p.C; return d; } }
 
         public JsonObject ToJson(Input inp)
         {
@@ -101,7 +118,7 @@ public static class FacePairer
             foreach (var p in Picks.Values)
                 ch.Add(new JsonObject
                 {
-                    ["c"] = p.C, ["name"] = p.Name, ["face"] = p.Face, ["lift"] = p.Lift == null ? null : Math.Round(p.Lift.Value, 3), ["status"] = p.Status, ["moments"] = p.Moments, ["note"] = p.Note,
+                    ["c"] = p.C, ["name"] = p.Name, ["face"] = p.Face, ["lift"] = p.Lift == null ? null : Math.Round(p.Lift.Value, 3), ["status"] = p.Status, ["moments"] = p.Moments, ["note"] = p.Note, ["also"] = p.Also.Count == 0 ? null : new JsonArray(p.Also.Select(a => (JsonNode?)a).ToArray()), ["shared"] = p.Shared ? true : null,
                     ["before"] = new JsonArray((inp.Current.GetValueOrDefault(p.C) ?? []).Select(f => (JsonNode?)f).ToArray()),
                     ["excluded"] = new JsonArray(p.Excluded.Select(e => (JsonNode?)new JsonObject { ["face"] = e.Face, ["reason"] = e.Reason }).ToArray()),
                     ["candidates"] = new JsonArray(p.Candidates.Select(e => (JsonNode?)new JsonObject { ["face"] = e.Face, ["why"] = e.Why }).ToArray()),
@@ -409,6 +426,36 @@ public static class FacePairer
                 pk.Note ??= $"stored face excluded ({pk.Excluded.First(e => inp.Current[id].Contains(e.Face)).Reason}); face {f} by elimination and evidence (lift {lift:0.00})";
         }
         foreach (var c in chars) { picks[c.Id].Face ??= null; res.Picks[c.Id] = picks[c.Id]; }
+
+        // 2b. owner, 2026-12-20: the POV lead whose face is not the most-seen face, while the most-seen face is another character's stored face and the lead is on screen with it far more than with her own:
+        // ask whether they are two people with one face (a face-swap or disguise). Yes: both hold the face, the lead's primary face is the most-seen one, her own face stays a secondary face when it is from the opening.
+        if (inp.Pov is { Length: > 0 } pov0 && inp.Confirm != null && res.MostSeen is { } ms0)
+        {
+            var role0 = pov0.StartsWith("female", StringComparison.OrdinalIgnoreCase) ? "female lead" : pov0.StartsWith("male", StringComparison.OrdinalIgnoreCase) ? "male lead" : null;
+            var ld = role0 == null ? null : chars.FirstOrDefault(c => c.Role == role0);
+            if (ld != null && picks[ld.Id] is { Status: "paired", Face: { } own } lp && own != ms0 && Hits(ld, ms0) > Hits(ld, own) && Hits(ld, ms0) >= st.MinHits)
+            {
+                var other0 = chars.FirstOrDefault(o => o != ld && picks[o.Id].Status == "paired" && picks[o.Id].Face == ms0 && IsStored(o.Id, ms0));
+                if (other0 != null)
+                {
+                    var q0 = new AliasQuestion(ld.Id, ld.Name, other0.Id, other0.Name, ms0, LookLine(inp, ms0), ClaimsOf(ld, inp), ClaimsOf(other0, inp))
+                    {
+                        Plot = inp.Plot, KeepWho = S(ld.Node["who"]), DropWho = S(other0.Node["who"]),
+                        Evidence = $"it is the most-seen face of the drama and is on screen during {Hits(ld, ms0)} of {ld.Moments.Count} of {ld.Name}'s moments (her own marked face {own}: {Hits(ld, own)}) and {Hits(other0, ms0)} of {other0.Moments.Count} of {other0.Name}'s",
+                    };
+                    bool? a0 = inp.Confirm(q0);
+                    res.AliasQuestions.Add(new JsonObject { ["keep"] = ld.Id, ["drop"] = other0.Id, ["keepName"] = ld.Name, ["dropName"] = other0.Name, ["face"] = ms0, ["answer"] = a0 == null ? "not asked" : a0 == true ? "yes" : q0.Shared ? "same face, different people" : "no", ["why"] = q0.Why });
+                    if (a0 == false && q0.Shared)
+                    {
+                        bool opening = samples.TryGetValue(own, out var os) && os.Count > 0 && os.Min() < 600;
+                        lp.Also.Clear(); if (opening) lp.Also.Add(own);
+                        lp.Face = ms0; lp.Lift = Lift(ld, ms0); lp.Shared = true; picks[other0.Id].Shared = true;
+                        lp.Note = $"face {ms0} shared with {other0.Id} {other0.Name} (same face, different people: {q0.Why}); primary by the POV prior (most-seen face); " + (opening ? $"own face {own} kept as a secondary face (first seen at {os!.Min():0} s)" : $"marked face {own} dropped (not from the opening)");
+                        picks[other0.Id].Note = $"keeps face {ms0}, which {ld.Id} {ld.Name} shares";
+                    }
+                }
+            }
+        }
 
         // 3. soft prior: the POV lead should hold the most-seen face
         if (inp.Pov is { Length: > 0 } pov)

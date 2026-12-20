@@ -209,7 +209,18 @@ public class FacePairerTests
         Assert.Equal("Lai Shun is the prince's disguise", q.Why);
     }
 
-    // v3: a minor with no stored face never takes a main's stored face on lift alone; a lead keeps its face too
+    // owner, 2026-12-20: the third alias answer, "same face, different people": only with a reason that quotes the outline or a claim
+      [Fact]
+      public void The_shared_face_answer_needs_a_quote_from_the_outline_or_a_claim()
+      {
+          var q = new FacePairer.AliasQuestion("c1", "Ye", "c2", "Zhao", 0, "woman", ["Ye uses a Western Regions face-changing technique to take Zhao's appearance."], []) { Plot = "A general lives as the dead princess." };
+          Assert.False(FacePairer.AliasVerdict(new JsonObject { ["same"] = false, ["shared"] = true, ["why"] = "they look alike" }, q)); Assert.False(q.Shared);
+          Assert.False(FacePairer.AliasVerdict(new JsonObject { ["same"] = false, ["shared"] = true, ["why"] = "" }, q)); Assert.False(q.Shared);
+          Assert.False(FacePairer.AliasVerdict(new JsonObject { ["same"] = false, ["shared"] = true, ["why"] = "uses a Western Regions face-changing technique" }, q)); Assert.True(q.Shared);
+          Assert.False(FacePairer.AliasVerdict(new JsonObject { ["same"] = false, ["why"] = "uses a Western Regions face-changing technique" }, q)); Assert.False(q.Shared);
+      }
+
+      // v3: a minor with no stored face never takes a main's stored face on lift alone; a lead keeps its face too
     [Theory]
     [InlineData("main")]
     [InlineData("female lead")]
