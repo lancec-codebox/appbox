@@ -228,17 +228,19 @@ public static class QueueCommand
         var node = ReservingNode(a, cfg);
         if (cfg.OpenQueue(http) is { } wq)
         {
-            var items = a.Get("ids") is { } wf ? ReleaseItems(File.ReadAllText(wf)) : null;
+            var items = IdsFile(a) is { } wf ? ReleaseItems(File.ReadAllText(wf)) : null;
             int c = await wq.ReleaseAsync(node, items, ct);
             Console.WriteLine($"queue release: {c} reservation(s) of {node} cleared{(items != null ? $" (of {items.Count} id(s) named)" : "")} (dh-table Worker)");
             return 0;
         }
         var table = cfg.OpenTable(http);
-        List<string>? ids = a.Get("ids") is { } f ? ReleaseIds(File.ReadAllText(f)) : null;
+        List<string>? ids = IdsFile(a) is { } f ? ReleaseIds(File.ReadAllText(f)) : null;
         int n = await Reservations.ReleaseAsync(table, node, ids, ct);
         Console.WriteLine($"queue release: {n} reservation(s) of {node} cleared{(ids != null ? $" (of {ids.Count} id(s) named)" : "")}");
         return 0;
     }
+    /// <summary>The --ids file: "ids" is one of the parser's value-less flags, so `--ids file.json` leaves the file as the next positional (and `--ids=file.json` gives it as the value).</summary>
+    static string? IdsFile(Args a) => !a.Has("ids") ? null : a.Get("ids") is { } v && v != "true" ? v : a.Positional.Skip(1).FirstOrDefault() ?? throw new ArgumentException("queue release --ids <file.json>");
     static string ReservingNode(Args a, NodeConfig cfg) => a.Get("node") ?? (Environment.GetEnvironmentVariable("GITHUB_RUN_ID") is { Length: > 0 } rid ? "gh-" + rid + "-" + (Environment.GetEnvironmentVariable("GITHUB_RUN_ATTEMPT") ?? "1") : cfg.NodeId ?? Environment.MachineName);
     /// <summary>The release list for the Worker: ids, or {id, source} objects (a claim's output list); a missing source = the id in whichever source the node holds it.</summary>
     public static List<(string? Source, string Id)> ReleaseItems(string json) => (System.Text.Json.Nodes.JsonNode.Parse(json)?.AsArray() ?? []).Select(x => x is System.Text.Json.Nodes.JsonValue ? ((string?)null, (string)x!) : ((string?)x!["source"], (string)x!["id"]!)).ToList();
