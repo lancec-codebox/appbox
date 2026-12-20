@@ -1,3 +1,7 @@
+## 0.13.221
+
+Classify at the source: a source (channel or playlist) gets a verdict of drama, not-drama or mixed from per-upload evidence (micro-drama target and negative list, an evidence cap, the AI probe counted as information). A not-drama verdict halts the source; the operator can override it with `indexnode sources verdict set`. The classify default is copilot with gpt-6-luna. See indexnode/docs/media-table.md (verdictCap).
+
 ## 0.13.220
 
 Cast ids that an answer writes as character names are mapped to roster ids before the repairs and merges (Cast.ResolveByName / MapNames), so a name no longer drops the entry. Two-step runner node: `node compute` / `node upload` with a fake stage client aligned to the dh-stage Worker (presign / complete / status, per-folder uploads with destPrefix index/videos/<id>), queue claim reservations (resNode, resRound, resAt, resUntil, If-Match CAS) with `queue release` and a claim list, and the draft fleet-two-step.yml workflow. Nothing in the fleet uses it yet.
