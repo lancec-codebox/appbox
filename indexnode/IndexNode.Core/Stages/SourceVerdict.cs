@@ -12,7 +12,7 @@ namespace IndexNode;
 /// </summary>
 public static class SourceVerdict
 {
-    public const string Drama = "drama", NotDrama = "not-drama", Mixed = "mixed";
+    public const string Drama = "drama", NotDrama = "not-drama", Mixed = "mixed", AiGenerated = "ai";
     public const int SampleMax = 40, PromptBudget = 24_000, MinPlaylistReason = 12;
     /// <summary>What a node needs to ask: the prompt in, the model's JSON object and its name out. Set by the node that has an AI endpoint (null: no verdicts are asked).</summary>
     public static Func<string, CancellationToken, Task<(JsonObject Answer, string Model)>>? Ai { get; set; }
@@ -27,9 +27,9 @@ public static class SourceVerdict
     }
 
     /// <summary>One source to judge.</summary>
-    public sealed record Item(string Id, string Kind, string Name, string? Description, IReadOnlyList<(string Title, double? Duration)> Titles);
+    public sealed record Item(string Id, string Kind, string Name, string? Description, IReadOnlyList<(string Title, double? Duration)> Titles, string? Evidence = null);
 
-    public static bool IsValid(string? v) => v is Drama or NotDrama or Mixed;
+    public static bool IsValid(string? v) => v is Drama or NotDrama or Mixed or AiGenerated;
 
     /// <summary>Up to <paramref name="max"/> titles: the newest half in listing order (newest first), then a spread across the rest of the list.</summary>
     public static List<(string Title, double? Duration)> Sample(IReadOnlyList<(string Title, double? Duration)> newestFirst, int max = SampleMax)
@@ -46,22 +46,26 @@ public static class SourceVerdict
     public static string Prompt(IEnumerable<Item> items)
     {
         var sb = new StringBuilder();
-        sb.AppendLine("You judge whole YouTube sources (channels and playlists) for a catalogue of Chinese short dramas (vertical micro-dramas, usually published as one long video of all episodes, 1-3 hours, or as long multi-episode parts; in any language, dubbed ones count).");
-        sb.AppendLine("For each source below, decide from its name, its description (when given) and the sample of its titles (newest first, then a spread across the list; length in minutes) what kind of content it carries:");
-        sb.AppendLine("- \"drama\": the source publishes scripted dramas (whole dramas or their multi-episode parts); the odd trailer or clip among them does not change that.");
-        sb.AppendLine("- \"not-drama\": the source is not a drama source at all (news, music, gaming, vlogs, commentary, reviews, recaps, kids, sports, AI-generated or slideshow content, and so on).");
-        sb.AppendLine("- \"mixed\": drama and other content are both common, so each upload has to be judged on its own. Channels generally carry a single type of content; playlists can be mixed.");
+        sb.AppendLine("You judge whole YouTube sources (channels and playlists) for a catalogue of Chinese short dramas.");
+        sb.AppendLine("OUR TARGET: complete Chinese short / vertical dramas (micro-dramas), usually uploaded as ONE full-length compilation of all episodes or as a few long parts (typically 1-3 hours); any language, dubbed ones count.");
+        sb.AppendLine("NOT OUR TARGET: episodes of ordinary TV series from platform channels (YOUKU, Tencent/WeTV, Huanyu, MangoTV and the like), clips, recaps, trailers, highlights, variety shows, music.");
+        sb.AppendLine("For each source below, decide from its name, its description (when given), the sample of its titles (newest first, then a spread; length in minutes) and the evidence lines (what the per-upload classify already decided for its uploads, and the AI-hold probe results) what kind of content it carries:");
+        sb.AppendLine("- \"drama\": the source publishes our target (complete micro-dramas, whole or as long parts); the odd trailer or clip does not change that. Do NOT say drama for a source that mostly carries TV-series episodes, clips, recaps, trailers, highlights, variety or music, and do not say drama when the evidence shows most of its uploads were rejected as such.");
+        sb.AppendLine("- \"ai\": the source publishes AI-generated short dramas. Look for AI signals: AI / AIGC / AI-generated / synthetic wording in titles or the description, and a high hold rate of the face + frame AI probes in the evidence. Judge by the signals, not by genre alone.");
+        sb.AppendLine("- \"not-drama\": not a drama source at all (news, music, gaming, vlogs, commentary, reviews, kids, sports, slideshows, and so on).");
+        sb.AppendLine("- \"mixed\": target dramas and other content (TV-series episodes, clips, recaps, ...) are both common, so each upload has to be judged on its own. Channels generally carry a single type of content; playlists can be mixed. When in doubt between drama and mixed, say mixed.");
         sb.AppendLine("Give a one-line reason of a few words that names the evidence.");
         sb.AppendLine();
         foreach (var it in items)
         {
             sb.AppendLine($"### source {it.Id} | {it.Kind} | {Clean(it.Name, 120)}");
             if (!string.IsNullOrWhiteSpace(it.Description)) sb.AppendLine("description: " + Clean(it.Description, 400));
+            if (!string.IsNullOrWhiteSpace(it.Evidence)) sb.AppendLine(it.Evidence.TrimEnd());
             sb.AppendLine($"titles ({it.Titles.Count}; length | title):");
             foreach (var (t, dur) in it.Titles) sb.AppendLine($"{(dur is { } x ? $"{x / 60:F0} min" : "length unknown")} | {Clean(t, 140)}");
             sb.AppendLine();
         }
-        sb.AppendLine("Answer with ONE JSON object: {\"sources\":[{\"id\":\"\",\"verdict\":\"drama|not-drama|mixed\",\"reason\":\"one short line\"}]}, one entry per source, ids exactly as given.");
+        sb.AppendLine("Answer with ONE JSON object: {\"sources\":[{\"id\":\"\",\"verdict\":\"drama|ai|not-drama|mixed\",\"reason\":\"one short line\"}]}, one entry per source, ids exactly as given.");
         return sb.ToString();
     }
 
@@ -77,7 +81,7 @@ public static class SourceVerdict
             if (res.ContainsKey(id)) { problems?.Add($"{id}: answered twice"); continue; }
             var v = (o["verdict"] as JsonValue)?.TryGetValue<string>(out var vs) == true ? vs.Trim().ToLowerInvariant().Replace("not_drama", NotDrama).Replace("not drama", NotDrama) : null;
             var reason = Clean(o["reason"] is JsonValue rv && rv.TryGetValue<string>(out var rs) ? rs : null, 200);
-            if (!IsValid(v)) { problems?.Add($"{id}: verdict '{v}' is not drama, not-drama or mixed"); continue; }
+            if (!IsValid(v)) { problems?.Add($"{id}: verdict '{v}' is not drama, ai, not-drama or mixed"); continue; }
             if (reason.Length == 0) { problems?.Add($"{id}: no reason"); continue; }
             var r = new Result { Verdict = v!, Reason = reason, Model = model, Sample = sampleSizes.GetValueOrDefault(id), At = at };
             res[id] = Settle(r, kinds.GetValueOrDefault(id) ?? "channel");
@@ -120,7 +124,7 @@ public static class SourceVerdict
         var batches = new List<List<Item>>(); var cur = new List<Item>(); int size = 0;
         foreach (var it in items)
         {
-            int n = it.Titles.Sum(t => t.Title.Length + 14) + 600;
+            int n = it.Titles.Sum(t => t.Title.Length + 14) + 600 + (it.Evidence?.Length ?? 0);
             if (cur.Count > 0 && (cur.Count >= perCall || size + n > PromptBudget)) { batches.Add(cur); cur = []; size = 0; }
             cur.Add(it); size += n;
         }
@@ -138,6 +142,6 @@ public static class SourceVerdict
     }
 
     /// <summary>The listing's entries as the sample for one source.</summary>
-    public static Item ItemOf(JobDescriptor job, IEnumerable<(string? Title, double? Duration)> newestFirst, string? description = null) =>
-        new(job.JobId, job.Kind ?? "channel", job.ChannelTitle ?? job.Name ?? job.JobId, description, Sample(newestFirst.Where(t => !string.IsNullOrWhiteSpace(t.Title)).Select(t => (t.Title!, t.Duration)).ToList()));
+    public static Item ItemOf(JobDescriptor job, IEnumerable<(string? Title, double? Duration)> newestFirst, string? description = null, string? evidence = null) =>
+        new(job.JobId, job.Kind ?? "channel", job.ChannelTitle ?? job.Name ?? job.JobId, description, Sample(newestFirst.Where(t => !string.IsNullOrWhiteSpace(t.Title)).Select(t => (t.Title!, t.Duration)).ToList()), evidence);
 }
