@@ -55,7 +55,7 @@ public static class NodeUpload
     public static (string UploadId, string? DestPrefix, string Leaf) Split(string id, string name)
     {
         var i = name.LastIndexOf('/'); if (i < 0) return (id, null, name);
-        var dir = name[..i]; return (id + "." + dir.Replace('/', '.'), $"index/{id}/{dir}", name[(i + 1)..]);
+        var dir = name[..i]; return (id + "." + dir.Replace('/', '.'), (id.StartsWith("_stage-test-", StringComparison.Ordinal) ? "index/_stage-test/" : "index/videos/") + $"{id}/{dir}", name[(i + 1)..]);
     }
 
     public static async Task<IdSummary> UploadOneAsync(StageClient client, string dir, string id, UploadOptions opt, CancellationToken ct)
