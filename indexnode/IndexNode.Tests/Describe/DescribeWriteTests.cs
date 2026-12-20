@@ -158,6 +158,15 @@ public class DescribeWriteTests
         new("drama", "g1", null, new JsonObject { ["entryVersion"] = version, ["entrySource"] = source, ["describedAt"] = describedAt });
 
     [Fact]
+    public void ReviewerErrorDetail_HasStatus_Body200_AndTheCredentialForEntra()
+    {
+        var x = new AiHttpException("403 from the AI endpoint: " + new string('e', 400), 403);
+        var s = ReviewerEndpoints.ErrorDetail(x, true);
+        Assert.StartsWith("HTTP 403, body: eeee", s); Assert.Contains("; credential: ", s); Assert.True(s.Length < 330);
+        Assert.DoesNotContain("; credential", ReviewerEndpoints.ErrorDetail(x, false));
+    }
+
+    [Fact]
     public void SkipDescribe_ACurrentRow_IsSkipped_UnlessItIsARedoSubject()
     {
         var src = Entry.ExpectedDramaSource();
@@ -220,7 +229,7 @@ public class DescribeWriteTests
             Assert.Equal(4, (int)row!.Num("entryVersion")!);
             Assert.NotEqual("2026-12-11T00:00:00Z", row.Str("entryAt"));
             Assert.Contains("repair:redescribe", row.Str("entryProblems")); Assert.Contains("previous cast had 0 rows", row.Str("entryProblems"));
-            st.RedoSince = Protocol.NowUtc();   // the same run asked again: the row was just redone, so it is skipped
+            st.RedoSince = Protocol.Utc(DateTimeOffset.UtcNow.AddMinutes(-1));   // the run started a minute ago and the row was just redone, so it is skipped (timestamps have one-second resolution)
             await st.RunAsync(Ctx(s, "u1")); Assert.Equal(1, calls);
         }
         finally { DescribeStage.ResetCounters(); }

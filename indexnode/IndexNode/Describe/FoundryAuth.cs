@@ -20,6 +20,12 @@ public static class FoundryAuth
         && (u.Host.EndsWith(".services.ai.azure.com", StringComparison.OrdinalIgnoreCase) || u.Host.EndsWith(".openai.azure.com", StringComparison.OrdinalIgnoreCase) || u.Host.EndsWith(".cognitiveservices.azure.com", StringComparison.OrdinalIgnoreCase));
 
     static readonly Lazy<TokenCredential> credential = new(() => new DefaultAzureCredential(new DefaultAzureCredentialOptions { ExcludeInteractiveBrowserCredential = true }));
+    /// <summary>The credential type DefaultAzureCredential selected ("AzureCliCredential", ...), read from the Azure.Identity event "... credential selected"; null until a token was fetched, or when the events were not seen.</summary>
+    public static string? SelectedCredential { get; private set; }
+    static readonly Azure.Core.Diagnostics.AzureEventSourceListener listener = new((e, m) =>
+    {
+        if (e.EventSource.Name == "Azure-Identity" && m.Contains("credential selected", StringComparison.OrdinalIgnoreCase)) SelectedCredential = m.Length > 160 ? m[..160] : m;
+    }, System.Diagnostics.Tracing.EventLevel.Informational);
     static readonly SemaphoreSlim gate = new(1, 1);
     static AccessToken cached;
 
