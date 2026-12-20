@@ -8,7 +8,7 @@ namespace IndexNode;
 /// (those were squashed into the 359x405 panel before the landscape window). The loose candidate stills were slimmed after describe, so the source is frames.zip (every described upload has it):
 /// its frames/manifest.json gives the frame size (landscape = w &gt; h), and the still of a cover face is the frame at the candidate's time (cast/cand_&lt;face&gt;.json keeps k and t), read BY BYTE RANGE
 /// (the chunk's NNNN.json, then that one JPEG inside NNNN.mjpeg, the way FrameChunks/SheetCommand read a shot). A landscape entry is rebuilt with <see cref="EntryPictures.AddAsync"/> (the faces come from the stored
-/// candidate boxes, no detector). No cast or claims are touched. An entry without a frames.zip is counted as "no source". Apply (entryVersion bump) is not enabled in this build: a dry run counts the entries
+/// candidate boxes, no detector). No cast or claims are touched. An entry without a frames.zip is counted as "no source". Without --dry-run it applies, one upload at a time (cover blob, then one row merge with entryVersion + 1 and a repair:pictures problem row); --ids and --limit pick the uploads. A dry run counts the entries
 /// and writes before/after covers for the first --samples (default 5) landscape ones.
 /// </summary>
 public static class RepairPicturesCommand
@@ -77,12 +77,44 @@ public static class RepairPicturesCommand
         }
     }
 
+    /// <summary>`describe repair-pictures --find-landscape [N=5] [--scan M=200] --out-local &lt;dir&gt;`: the first M drama ids of the export's entries folder (sorted by name), only each frames.zip's manifest read (the zip's head, its directory, the manifest: a few range reads), paced under 150 reads a minute, stopping at N landscape entries. Writes landscape-ids.txt.</summary>
+    static async Task<int> FindAsync(Args a, CancellationToken ct)
+    {
+        int want = a.Get("find-landscape") is { } fv && int.TryParse(fv, out var fn) ? fn : 5, scan = a.Get("scan") is { } sv ? int.Parse(sv) : 200;
+        var outDir = a.Get("out-local") ?? throw new ArgumentException("--find-landscape needs --out-local <dir>"); Directory.CreateDirectory(outDir);
+        var export = a.Get("export") ?? "Q:/src/workspace/drama-index/entries-export-20261219";
+        var dramas = (File.Exists(Path.Combine(export, "ids.txt")) ? File.ReadAllLines(Path.Combine(export, "ids.txt")).Select(l => l.Trim()).Where(l => l.Length > 0) : Directory.GetFiles(Path.Combine(export, "entries", "v1", "d"), "*.json").Select(f => Path.GetFileNameWithoutExtension(f)!).OrderBy(x => x, StringComparer.Ordinal)).Take(scan).ToList();
+        var cfg = NodeConfig.Load(); if (string.IsNullOrEmpty(cfg.Sas)) throw new InvalidOperationException("--find-landscape needs INDEXNODE_SAS_URL");
+        var http = Commands.NewHttp(); var paths = new Paths(a.Get("prefix") ?? "index/"); var store = new OpCountingStore(new RestStore(http, cfg.Sas), true);
+        var found = new List<string>(); int looked = 0, portrait = 0, noSource = 0, failed = 0; var sw = System.Diagnostics.Stopwatch.StartNew();
+        foreach (var d in dramas)
+        {
+            if (found.Count >= want) break;
+            string id; try { id = RepairFacesCommand.Resolve(d, export); } catch (Exception e) { failed++; Console.WriteLine($"{d}: {e.Message}"); continue; }
+            int before = store.Reads;
+            try
+            {
+                using var step = StoreMeter.Current.BeginStep(StepBudget, "repair-pictures find " + id, "repair-pictures", id);
+                var fz = await FramesZip.OpenAsync(store, paths, id, ct); looked++;
+                if (fz == null || fz.W <= 0 || fz.H <= 0) { noSource++; Console.WriteLine($"{d} ({id}): no source"); }
+                else if (fz.W > fz.H) { found.Add(d); Console.WriteLine($"{d} ({id}): LANDSCAPE {fz.W}x{fz.H}"); }
+                else portrait++;
+            }
+            catch (Exception e) { failed++; Console.WriteLine($"{d}: FAILED {RepairFacesCommand.Redact(e.Message)}"); }
+            await Task.Delay((int)Math.Max(0, (store.Reads - before) * 60000.0 / 140));   // under 150 reads a minute
+        }
+        await File.WriteAllLinesAsync(Path.Combine(outDir, "landscape-ids.txt"), found, ct);
+        Console.WriteLine($"find-landscape: looked at {looked} of the first {dramas.Count}: {found.Count} landscape, {portrait} portrait, {noSource} no source, {failed} failed; store reads {store.Reads} in {sw.Elapsed.TotalSeconds:F0}s (writes {store.Writes})");
+        return 0;
+    }
+
     public static async Task<int> RunAsync(Args a)
     {
         var ct = CancellationToken.None;
         bool dry = a.Has("dry-run") || a.Has("dry");
         if (!a.Has("landscape")) throw new ArgumentException("describe repair-pictures needs --landscape (the only repair this build has)");
         var outDir = a.Get("out-local"); if (dry && outDir == null) throw new ArgumentException("describe repair-pictures --dry-run needs --out-local <dir>");
+        if (a.Has("find-landscape")) return await FindAsync(a, ct);
         var ids = new List<string>(); var pos = a.Positional.Skip(1).ToList();
         if (a.Get("dry-run") is { } dv && dv != "true") pos.Insert(0, dv);
         if (a.Has("ids")) { var idf = a.Get("ids") is { } iv && iv != "true" ? iv : pos.FirstOrDefault() ?? throw new ArgumentException("--ids <file>"); if (a.Get("ids") == "true" && pos.Count > 0) pos.RemoveAt(0); ids.AddRange(File.ReadAllLines(idf).Select(l => l.Trim()).Where(l => l.Length > 0 && !l.StartsWith('#'))); }
@@ -96,14 +128,14 @@ public static class RepairPicturesCommand
         var store = new OpCountingStore(new RestStore(http, cfg.Sas), dry);
         IMediaTable table = dry ? new ReadOnlyMediaTable(new RestMediaTable(http, cfg.MediaTableSas)) : new RestMediaTable(http, cfg.MediaTableSas);
         if (outDir != null) Directory.CreateDirectory(outDir);
-        int seen = 0, landscape = 0, portrait = 0, noSource = 0, noCover = 0, failed = 0, shown = 0; var report = new JsonArray();
+        int applied = 0, seen = 0, landscape = 0, portrait = 0, noSource = 0, noCover = 0, failed = 0, shown = 0; var report = new JsonArray();
         foreach (var raw0 in ids)
         {
             var id = RepairFacesCommand.Resolve(raw0, a.Get("export"));
             try
             {
                 using var step = StoreMeter.Current.BeginStep(StepBudget, "repair-pictures " + id, "repair-pictures", id);
-                var row = await table.GetAsync(MediaTables.Upload, id, ["entryCast", "entryFaces", "entryVersion", "entryCover", "entryCoverCast"], ct) ?? throw new InvalidOperationException($"{id}: no upload row");
+                var row = await table.GetAsync(MediaTables.Upload, id, ["entryCast", "entryFaces", "entryVersion", "entryCover", "entryCoverCast", "entryProblems"], ct) ?? throw new InvalidOperationException($"{id}: no upload row");
                 if (row.Num("entryVersion") is not { } v || v < 1) throw new InvalidOperationException($"{id}: no entry");
                 seen++;
                 var fz = await FramesZip.OpenAsync(store, paths, id, ct);
@@ -121,12 +153,19 @@ public static class RepairPicturesCommand
                     if (before != null) await File.WriteAllBytesAsync(Path.Combine(outDir, id + "-cover-before.jpg"), before, ct);
                     await File.WriteAllBytesAsync(Path.Combine(outDir, id + "-cover-after.jpg"), after, ct); shown++;
                 }
-                if (!dry) throw new NotSupportedException("apply is not enabled in this build: run with --dry-run");
+                if (!dry && res.Blobs.TryGetValue(EntryPictures.CoverBlob, out var cover))
+                {   // apply, one upload at a time: the new cover first, then one merge of the row (cover fields, entryVersion + 1, the repair in the problems record)
+                    await store.PutAsync(paths.Video(id, EntryPictures.CoverBlob), cover, null, null, false, ct, null);
+                    var what = $"cover re-cut from the landscape stills ({fz.W}x{fz.H}), faces no longer squashed: {string.Join(", ", res.Cover.Select(c => $"{c.Role} {c.Name} face {c.Face}"))}";
+                    var props = RepairRecord.Props(row, new JsonObject { ["entryCover"] = plan.Row["entryCover"]?.DeepClone(), ["entryCoverWhy"] = plan.Row["entryCoverWhy"]?.DeepClone(), ["entryCoverCast"] = plan.Row["entryCoverCast"]?.DeepClone() }, "repair:pictures", "cover", "cover", what + "; why: the cover was cut from a landscape still squashed into the 359x405 panel");
+                    await table.MergeAsync(MediaTables.Upload, id, props, ct); applied++;
+                    Console.WriteLine($"{id}: applied (entryVersion {v} -> {props["entryVersion"]})");
+                }
             }
-            catch (Exception e) when (e is not NotSupportedException) { failed++; Console.WriteLine($"{id}: FAILED {RepairFacesCommand.Redact(e.Message)}"); }
+            catch (Exception e) { failed++; Console.WriteLine($"{id}: FAILED {RepairFacesCommand.Redact(e.Message)}"); }
         }
         if (outDir != null) await File.WriteAllTextAsync(Path.Combine(outDir, "landscape.repair.json"), new JsonObject { ["seen"] = seen, ["landscape"] = landscape, ["portrait"] = portrait, ["noSource"] = noSource, ["noCover"] = noCover, ["failed"] = failed, ["entries"] = report }.ToJsonString(Roster.Pretty), ct);
-        Console.WriteLine($"totals: {seen} entr(y/ies): {landscape} landscape ({noCover} without a cover), {portrait} portrait, {noSource} no source, {failed} failed; {shown} before/after cover pair(s); store reads {store.Reads} (writes {store.Writes})");
+        Console.WriteLine($"totals: {seen} entr(y/ies): {landscape} landscape ({noCover} without a cover), {portrait} portrait, {noSource} no source, {failed} failed, {applied} applied; {shown} before/after cover pair(s); store reads {store.Reads} (writes {store.Writes})");
         return failed == 0 ? 0 : 1;
     }
 }

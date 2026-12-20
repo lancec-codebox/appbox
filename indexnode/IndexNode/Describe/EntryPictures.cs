@@ -46,11 +46,19 @@ public static class EntryPictures
     public static bool IsLandscape(int w, int h) => (double)w * PanelH > (double)h * PanelW;
 
     /// <summary>Owner, 2026-12-20: the full window over a still. Portrait (or panel-shaped) stills: today's full-width window (<see cref="CropOf"/>). Landscape stills: full height, width = h*359/405, centred on the face's x centre and clamped to the frame's sides; no zoom, the sides are trimmed, so faces are not squashed. Returns (x, y, width, height).</summary>
-    public static (double X, double Y, double W, double H) Window(int w, int h, FaceDet f)
+    public static (double X, double Y, double W, double H) Window(int w, int h, FaceDet f, double[]? sub = null)
     {
         if (!IsLandscape(w, h)) { var (y, ph) = CropOf(w, h, f); return (0, y, w, ph); }
         double pw = Math.Min(w, h * (double)PanelW / PanelH); double cx = f.X + f.W / 2;
-        return (Math.Min(Math.Max(0, cx - pw / 2), w - pw), 0, pw, h);
+        double x0 = Math.Min(Math.Max(0, cx - pw / 2), w - pw);
+        // owner, 2026-12-20: a burned-in subtitle line (the candidate's sub box) inside the window: the window gets shorter so it ends above the line (the face, with an 8% margin, must stay in), its width follows from the panel's aspect.
+        if (sub is { Length: 4 } && sub[3] > 0 && sub[1] > 0 && sub[1] < h && sub[0] < x0 + pw && sub[0] + sub[2] > x0)
+        {
+            double top = sub[1], nh = top, npw = Math.Min(w, nh * PanelW / PanelH);
+            double nx = Math.Min(Math.Max(0, cx - npw / 2), w - npw);
+            if (f.Y - 0.08 * f.H >= 0 && f.Y + f.H <= top && f.X >= nx && f.X + f.W <= nx + npw) return (nx, 0, npw, nh);   // else the face would no longer fit: leave the line
+        }
+        return (x0, 0, pw, h);
     }
 
     /// <summary>The detection belonging to the candidate (nearest its stored box centre); null when the still has no face.</summary>
@@ -76,7 +84,7 @@ public static class EntryPictures
     public static Rgb Panel(Rgb still, FaceDet? f, double[]? sub = null)
     {
         var face = f ?? new FaceDet(0, still.H * 0.3f, still.W, still.H * 0.2f, 0, []);   // no face found: the upper part of the still
-        var (x, y, pw, ph) = Window(still.W, still.H, face);
+        var (x, y, pw, ph) = Window(still.W, still.H, face, f != null ? sub : null);
         if (f != null && !IsLandscape(still.W, still.H)) y = AvoidSub(y, ph, face, sub);   // landscape: full height, nothing to move vertically
         return Imaging.CropResizeLanczos(still, x, y, pw, ph, PanelW, PanelH);
     }
