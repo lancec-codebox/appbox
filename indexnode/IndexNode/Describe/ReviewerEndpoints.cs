@@ -94,6 +94,13 @@ public static class ReviewerEndpoints
         return (new AiClient(http, c), null);
     }
 
+    /// <summary>The log detail of a reviewer HTTP error: status, the body's first 200 characters (the exception text carries the redacted body; no headers) and, for an Entra endpoint, the credential type DefaultAzureCredential selected.</summary>
+    public static string ErrorDetail(AiHttpException x, bool entra)
+    {
+        var m = x.Message; int i = m.IndexOf(": ", StringComparison.Ordinal); var body = i >= 0 ? m[(i + 2)..] : m;
+        return $"HTTP {x.Status}, body: {(body.Length > 200 ? body[..200] : body).ReplaceLineEndings(" ")}" + (entra ? $"; credential: {FoundryAuth.SelectedCredential ?? "unknown (no selection event seen)"}" : "");
+    }
+
     /// <summary>One pass of the list: the first answer wins. Returns the answer, the client that answered (usage), the entry, the attempts (name: why) and the last error.</summary>
     public static async Task<(JsonObject? Answer, AiClient? Client, ReviewerEndpoint? By, List<string> Tried, Exception? Last, List<string> Filtered)> CallAsync(
         IReadOnlyList<ReviewerEndpoint> list, HttpClient http, string? effort, string? key, Func<string, string?> env, string prompt, string tool, CancellationToken ct, HttpClient? copilotHttp = null)
@@ -107,7 +114,7 @@ public static class ReviewerEndpoints
             try { return (await client.JsonAsync(e.Model, JsonValue.Create(prompt), tool, ct, filterFailsOver: i < list.Count - 1), client, e, tried, null, filtered); }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch (AiHttpException x) when (IsFilterRefusal(x)) { tried.Add($"{e.Name}: HTTP 400 content filter"); filtered.Add($"{e.Name}: {x.Message}"); last = x; }   // 0.13.204: the next endpoint may take the prompt
-            catch (AiHttpException x) when (FallsThrough(x.Status)) { tried.Add($"{e.Name}: HTTP {x.Status}"); last = x; }
+            catch (AiHttpException x) when (FallsThrough(x.Status)) { tried.Add($"{e.Name}: HTTP {x.Status}"); last = x; Log.Info($"describe reviewer {e.Name}: {ErrorDetail(x, FoundryAuth.IsFoundry(e.BaseUrl))}"); }   // 2026-12-20: status, the body's error code/message (200 characters, no headers) and the credential type DefaultAzureCredential selected
             catch (AiIncompleteException x) when (x.Reason == "content_filter") { tried.Add($"{e.Name}: content_filter after {x.Partial.Length} characters"); last = x; }   // 0.13.202: next endpoint (the last one keeps JsonAsync's own retries on a filter cut, so a cut reaches here only after them)
             catch (FormatException x) when (i == list.Count - 1) { tried.Add($"{e.Name}: {x.Message}"); last = x; }   // 0.13.202: the last endpoint's own tries ran out (e.g. the filter every time): the error names every endpoint tried
             catch (CopilotDeniedException x) { tried.Add($"{e.Name}: copilot denied ({x.Status})"); last = x; }
