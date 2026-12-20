@@ -217,4 +217,36 @@ public class TwoStepTests : IDisposable
         var l = WorkItem.Load(f); Assert.Equal(["x1", "x2", "x3"], l.Select(i => i.Id)); Assert.Equal("stage", l[1].Video); Assert.Equal(480, l[2].MaxHeight);
         File.WriteAllText(f, """{"items":[{"id":"z"}]}"""); Assert.Single(WorkItem.Load(f));
     }
+
+    [Theory]
+    [InlineData("AZURE_EXTENSION_DIR", "/opt/az/cli_extensions")]
+    [InlineData("AZURE_CONFIG_DIR", "/root/.azure")]
+    [InlineData("AZURE_CORE_COLLECT_TELEMETRY", "false")]
+    [InlineData("PATH", "/usr/bin:/bin")]
+    [InlineData("NODE_KEY", "abc123")]
+    [InlineData("GITHUB_SERVER_URL", "https://github.com")]
+    public void Guard_allows_harmless_variables(string name, string value) =>
+        Assert.Empty(StorageGuard.Violations([new KeyValuePair<string, string?>(name, value)]));
+
+    [Theory]
+    [InlineData("INDEXNODE_SAS", "x")]
+    [InlineData("INDEXNODE_TABLE_URL", "x")]
+    [InlineData("INDEXNODE_STORE", "x")]
+    [InlineData("MY_SECRET", "x")]
+    [InlineData("AZURE_STORAGE_KEY", "x")]
+    [InlineData("AZURE_STORAGE_CONNECTION_STRING", "x")]
+    [InlineData("GH_TOKEN", "x")]
+    [InlineData("HARMLESS", "https://acct.blob.core.windows.net/c?sv=2022&sig=abc")]
+    [InlineData("HARMLESS", "DefaultEndpointsProtocol=https;AccountKey=abc==")]
+    [InlineData("HARMLESS", "SharedAccessSignature=sv=1")]
+    [InlineData("HARMLESS", "https://host/path?x=1")]
+    public void Guard_refuses_credential_shaped_variables_and_names_them(string name, string value) =>
+        Assert.Equal([name], StorageGuard.Violations([new KeyValuePair<string, string?>(name, value)]));
+
+    [Fact]
+    public void Guard_allows_a_variable_whose_value_is_an_existing_directory()
+    {
+        Assert.Empty(StorageGuard.Violations([new KeyValuePair<string, string?>("TOOL_HOME", Path.GetTempPath()), new KeyValuePair<string, string?>("CACHE_KEY_DIR", Path.GetTempPath())]));
+    }
 }
+

@@ -16,19 +16,25 @@ public sealed record WorkItem(string Id, string? Source = null, string? Url = nu
     }
 }
 
-/// <summary>The safety property of the compute step (designs/r2-staging.md: runner nodes never talk to Azure): it refuses to start when any storage credential is in its environment.</summary>
+/// <summary>The safety property of the compute step (designs/r2-staging.md: runner nodes never talk to Azure): it refuses to start when a variable in its environment looks like a storage credential (by its name or its value).</summary>
 public static class StorageGuard
 {
-    /// <summary>Names (never values) of the environment variables that carry a storage credential: INDEXNODE_*SAS*/TABLE/STORAGE variables and anything AZURE*.</summary>
+    /// <summary>Names (never values) of the environment variables that look like a storage credential, by name or by value. AZURE_EXTENSION_DIR, AZURE_CONFIG_DIR, AZURE_CORE_* and any value that is an existing directory are allowed; NODE_KEY is the stage Worker's key (not a storage credential) and is allowed.</summary>
     public static List<string> Violations(IEnumerable<KeyValuePair<string, string?>> env) =>
-        env.Where(kv => !string.IsNullOrWhiteSpace(kv.Value) && Bad(kv.Key)).Select(kv => kv.Key).OrderBy(k => k, StringComparer.OrdinalIgnoreCase).ToList();
+        env.Where(kv => !string.IsNullOrWhiteSpace(kv.Value) && Bad(kv.Key, kv.Value!)).Select(kv => kv.Key).OrderBy(k => k, StringComparer.OrdinalIgnoreCase).ToList();
 
-    static bool Bad(string name)
+    static readonly System.Text.RegularExpressions.Regex NameRx = new(@"(SAS|_KEY|TOKEN|SECRET|CONNECTION_STRING|CREDENTIAL|ACCOUNT_KEY)|^INDEXNODE_.*(SAS|TABLE|STORE)", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+    static readonly System.Text.RegularExpressions.Regex ValueRx = new(@"sig=|AccountKey=|SharedAccessSignature|https?://[^\s?]*\?\S", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    public static bool Bad(string name, string value)
     {
         var n = name.ToUpperInvariant();
-        if (n.StartsWith("AZURE")) return true;
-        if (n.StartsWith("INDEXNODE_") && (n.Contains("SAS") || n.Contains("TABLE") || n.Contains("STORAGE") || n.Contains("ACCOUNT_KEY") || n.Contains("CONNECTION"))) return true;
-        return n.Contains("SAS_URL") || n.Contains("STORAGE_ACCOUNT") || n.Contains("STORAGE_CONNECTION");
+        if (n is "AZURE_EXTENSION_DIR" or "AZURE_CONFIG_DIR" || n.StartsWith("AZURE_CORE_") || n == "NODE_KEY") return false;
+        try { if (value.IndexOfAny(Path.GetInvalidPathChars()) < 0 && Directory.Exists(value)) return false; } catch { }
+        if (NameRx.IsMatch(name)) return true;
+
+        if (ValueRx.IsMatch(value)) return true;
+        return false;
     }
 
     public static List<string> Violations() =>
