@@ -16,7 +16,21 @@ public class FacePairerTests
 
     static FacePairer.Input In(JsonArray roster, JsonArray claims, JsonArray cast, Dictionary<int, List<double>> samples, Dictionary<string, List<FacePairer.Candidate>>? cands = null,
         string? pov = null, Dictionary<int, JsonObject>? looks = null, HashSet<int>? mixed = null, Func<FacePairer.AliasQuestion, bool?>? confirm = null) =>
-        new() { Roster = roster, Claims = claims, Cast = cast, Samples = samples, Candidates = cands ?? [], Pov = pov, Looks = looks ?? [], Mixed = mixed ?? [], Confirm = confirm };
+        new() { Roster = roster, Claims = Dense(claims), Cast = cast, Samples = samples, Candidates = cands ?? [], Pov = pov, Looks = looks ?? [], Mixed = mixed ?? [], Confirm = confirm };
+
+    // real claims cover about a minute (1 to 3 times); a test claim that spans longer stands for several of them
+    static JsonArray Dense(JsonArray claims)
+    {
+        var o = new JsonArray();
+        foreach (var c in claims.OfType<JsonObject>())
+        {
+            var t = ((JsonArray)c["times"]!).Select(x => FacePairerTestsSecs((string)x!)).ToList();
+            if (t.Count == 0) continue;
+            for (double a = t[0]; a <= t[^1]; a += 60) o.Add(new JsonObject { ["claim"] = c["claim"]!.DeepClone(), ["times"] = new JsonArray(Hms(a), Hms(Math.Min(a + 40, t[^1]))) });
+        }
+        return o;
+    }
+    static double FacePairerTestsSecs(string s) { var p = s.Split(':').Select(int.Parse).ToArray(); return p[0] * 3600 + p[1] * 60 + p[2]; }
 
     static FacePairer.Candidate C(int f) => new(f, "model");
 
