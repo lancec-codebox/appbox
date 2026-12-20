@@ -95,7 +95,8 @@ public class TwoStepTests : IDisposable
         var lines = new List<string>();
         var sum = await NodeUpload.UploadAsync(new StageClient(http, stage.Url, Key, NoWait), Path.Combine(root, "out"), new UploadOptions(), lines.Add, default);
         Assert.Equal(6, sum.Files); Assert.Equal(5000 + 3000 + 200 + 1500 + 900 + 100, sum.Bytes);
-        foreach (var f in NodeUpload.FilesOf(Path.Combine(root, "out"), "a1")) { var sp = NodeUpload.Split("a1", f.Name); Assert.Equal(File.ReadAllBytes(f.Path), File.ReadAllBytes(stage.ObjectPath(sp.UploadId, sp.Leaf))); }
+        foreach (var f in NodeUpload.FilesOf(Path.Combine(root, "out"), "a1")) { var sp = NodeUpload.Split("a1", f.Name); Assert.Equal(File.ReadAllBytes(f.Path), sp.DestPrefix?.EndsWith("/pieces") == true ? stage.PieceStore["a1/" + sp.Leaf] : File.ReadAllBytes(stage.ObjectPath(sp.UploadId, sp.Leaf))); }
+        Assert.Equal(1, stage.PiecePuts); Assert.False(stage.Has("a1.pieces", "codes.bin"), "pieces are D1 rows, not staged objects");
         Assert.Matches(@"^upload a1: 5 file\(s\) \(0 already there\), 10600 bytes, [\d.]+ s$", lines[0]);
         Assert.Contains("upload total: 2 item(s), 6 file(s)", lines[^1]);
         Assert.DoesNotContain(lines, l => l.Contains("sig=") || l.Contains("SECRET") || l.Contains("http"));
@@ -118,7 +119,7 @@ public class TwoStepTests : IDisposable
         using var stage = new FakeStage(Path.Combine(root, "stage"), Key); using var http = new HttpClient();
         Item("_stage-test-x1", ("video.mp4", 100), ("pieces/codes.bin", 64));
         await NodeUpload.UploadAsync(new StageClient(http, stage.Url, Key, NoWait), Path.Combine(root, "out"), new UploadOptions(), _ => { }, default);
-        Assert.True(stage.Has("_stage-test-x1", "video.mp4")); Assert.True(stage.Has("_stage-test-x1.pieces", "codes.bin")); Assert.Equal("index/_stage-test/_stage-test-x1/pieces", stage.LastDestPrefix);
+        Assert.True(stage.Has("_stage-test-x1", "video.mp4")); Assert.True(stage.PieceStore.ContainsKey("_stage-test-x1/codes.bin")); Assert.False(stage.Has("_stage-test-x1.pieces", "codes.bin"));
     }
 
     // ---------------------------------------------------------------- multipart
@@ -168,13 +169,13 @@ public class TwoStepTests : IDisposable
         using var stage = new FakeStage(Path.Combine(root, "stage"), Key); using var http = new HttpClient();
         var dir = Item("i1", ("a.bin", 100), ("b.bin", 200), ("pieces/codes.bin", 64)); var client = new StageClient(http, stage.Url, Key, NoWait);
         var lines = new List<string>(); await NodeUpload.UploadAsync(client, Path.Combine(root, "out"), new UploadOptions(), lines.Add, default);
-        Assert.Equal(3, stage.Puts);
+        Assert.Equal(2, stage.Puts); Assert.Equal(1, stage.PiecePuts);
         lines.Clear(); await NodeUpload.UploadAsync(client, Path.Combine(root, "out"), new UploadOptions(), lines.Add, default);
-        Assert.Equal(3, stage.Puts); Assert.Contains("0 file(s) (3 already there)", lines[0]);
+        Assert.Equal(2, stage.Puts); Assert.Equal(1, stage.PiecePuts); Assert.Contains("0 file(s) (3 already there)", lines[0]);
         // a new file appears (and a changed size counts as not complete): only those go
         File.WriteAllBytes(Path.Combine(dir, "c.bin"), new byte[30]); File.WriteAllBytes(Path.Combine(dir, "a.bin"), new byte[101]);
         lines.Clear(); await NodeUpload.UploadAsync(client, Path.Combine(root, "out"), new UploadOptions(), lines.Add, default);
-        Assert.Equal(5, stage.Puts); Assert.Contains("2 file(s) (2 already there)", lines[0]);
+        Assert.Equal(4, stage.Puts); Assert.Equal(1, stage.PiecePuts); Assert.Contains("2 file(s) (2 already there)", lines[0]);
     }
 
     // ---------------------------------------------------------------- drain

@@ -41,10 +41,12 @@ public static class NodeUpload
         return Directory.GetFiles(root, "*", SearchOption.AllDirectories).Select(f => (Name: Path.GetRelativePath(root, f).Replace('\\', '/'), Path: f, Size: new FileInfo(f).Length)).OrderBy(f => f.Name, StringComparer.Ordinal).ToList();
     }
 
-    public static async Task<Summary> UploadAsync(StageClient client, string dir, UploadOptions opt, Action<string> say, CancellationToken ct)
+    /// <summary>`afterItem(false)` runs after every item's upload, `afterItem(true)` once at the end (the consolidator: threshold-gated after an item, whatever is left at the end).</summary>
+    public static async Task<Summary> UploadAsync(StageClient client, string dir, UploadOptions opt, Action<string> say, CancellationToken ct, Func<bool, Task>? afterItem = null)
     {
         var total = Stopwatch.StartNew(); var done = new List<IdSummary>();
-        foreach (var id in Ids(dir)) { ct.ThrowIfCancellationRequested(); done.Add(await UploadOneAsync(client, dir, id, opt, ct)); var s = done[^1]; say($"upload {id}: {s.Files} file(s) ({s.Skipped} already there), {s.Bytes} bytes, {s.Seconds:F1} s"); }
+        foreach (var id in Ids(dir)) { ct.ThrowIfCancellationRequested(); done.Add(await UploadOneAsync(client, dir, id, opt, ct)); var s = done[^1]; say($"upload {id}: {s.Files} file(s) ({s.Skipped} already there), {s.Bytes} bytes, {s.Seconds:F1} s"); if (afterItem != null) await afterItem(false); }
+        if (afterItem != null) await afterItem(true);
         int released = await ReleaseAsync(client, dir, say, ct);
         var sum = new Summary(done, released, total.Elapsed.TotalSeconds);
         say($"upload total: {done.Count} item(s), {sum.Files} file(s), {sum.Bytes} bytes, {released} released, {sum.Seconds:F1} s");
@@ -66,6 +68,16 @@ public static class NodeUpload
         foreach (var g in groups)
         {
             var (uploadId, destPrefix) = g.Key;
+            if (destPrefix != null && destPrefix.EndsWith("/pieces", StringComparison.Ordinal))
+            {   // code pieces are D1 rows, not objects: PUT /pieces/<id>/<file name>; what the Worker already holds with the same size is skipped
+                var held = (await client.PieceStatusAsync(id, ct)).ToDictionary(x => x.Type, x => x.Size, StringComparer.Ordinal);
+                foreach (var x in g.Select(x => (Leaf: x.S.Leaf, x.F.Path, x.F.Size)))
+                {
+                    if (held.TryGetValue(x.Leaf, out var sz) && sz == x.Size) { skipped++; continue; }
+                    await client.PutPieceAsync(id, x.Leaf, x.Path, ct); files++; bytes += x.Size;
+                }
+                continue;
+            }
             var have = (await client.StatusAsync(uploadId, ct)).Where(f => f.Staged).ToDictionary(f => f.Name, f => f.Size, StringComparer.Ordinal);
             var todo = g.Select(x => (Leaf: x.S.Leaf, x.F.Path, x.F.Size)).Where(f => !(have.TryGetValue(f.Leaf, out var sz) && sz == f.Size)).ToList();
             skipped += g.Count() - todo.Count;
@@ -120,7 +132,13 @@ public static class NodeUpload
         using var cts = new CancellationTokenSource(); Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
         using var http = Commands.NewHttp();
         var opt = new UploadOptions(); if (a.Get("part-mb") is { } pm) opt = opt with { PartSize = long.Parse(pm) << 20 }; if (a.Get("multipart-over-mb") is { } mo) opt = opt with { MultipartOver = long.Parse(mo) << 20 };
-        try { await UploadAsync(new StageClient(http, url, key), from, opt, Console.WriteLine, cts.Token); return 0; }
+        var stage = new StageClient(http, url, key); Func<bool, Task>? hook = null;
+        if (a.Has("consolidate"))
+        {   // --consolidate [--threshold-mb 10 --segment-cap-mb 100]: after each item when the D1 tail passes the threshold, and at the end for whatever is left
+            var co = Consolidate.FromArgs(a); var store = new R2SegmentStore(stage, http);
+            hook = async last => { var r = await Consolidate.RunAsync(stage, store, last ? co with { ThresholdBytes = 1 } : co, Console.WriteLine, cts.Token); _ = r; };
+        }
+        try { await UploadAsync(stage, from, opt, Console.WriteLine, cts.Token, hook); return 0; }
         catch (StageException e) { Console.Error.WriteLine("node upload: " + e.Message); return 1; }
     }
 }

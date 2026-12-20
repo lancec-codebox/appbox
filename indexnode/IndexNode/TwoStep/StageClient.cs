@@ -12,7 +12,7 @@ namespace IndexNode;
 /// Nothing here ever prints a URL with its signature: every message that leaves this class goes through <see cref="Scrub"/>.
 /// Contract: workers/stage in dramahound-table (branch stage-worker), README and src/index.mjs: presign, complete, video, status. There is no release route: a reservation goes back through `queue release`.
 /// </summary>
-public sealed class StageClient(HttpClient http, string baseUrl, string nodeKey, Func<TimeSpan, CancellationToken, Task>? delay = null)
+public sealed class StageClient(HttpClient http, string baseUrl, string nodeKey, Func<TimeSpan, CancellationToken, Task>? delay = null) : IPiecesApi
 {
     public const int Retries = 3;
     public static readonly TimeSpan Backoff = TimeSpan.FromSeconds(2);
@@ -119,6 +119,73 @@ public sealed class StageClient(HttpClient http, string baseUrl, string nodeKey,
             catch (IOException) when (attempt < Retries) { await wait(Backoff * Math.Pow(2, attempt), ct); }
         }
     }
+
+    // ---- /pieces: code pieces as D1 rows (workers/stage/src/pieces.mjs, docs/pieces-d1.md) ----
+
+    /// <summary>PUT /pieces/&lt;uploadId&gt;/&lt;type&gt;: the file's bytes; the Worker splits them into 1 MB rows and replaces the (upload, type) rows in one batch, so a retry is safe.</summary>
+    public async Task PutPieceAsync(string uploadId, string type, string path, CancellationToken ct)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                var bytes = await File.ReadAllBytesAsync(path, ct);
+                using var req = new HttpRequestMessage(HttpMethod.Put, root + "/pieces/" + Uri.EscapeDataString(uploadId) + "/" + Uri.EscapeDataString(type)) { Content = new ByteArrayContent(bytes) };
+                req.Headers.Add("x-node-key", nodeKey); req.Content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+                using var resp = await http.SendAsync(req, ct);
+                if ((int)resp.StatusCode >= 500 && attempt < Retries) { await wait(Backoff * Math.Pow(2, attempt), ct); continue; }
+                if (!resp.IsSuccessStatusCode) throw new StageException($"PUT pieces/{uploadId}/{type}: HTTP {(int)resp.StatusCode} {Scrub((await resp.Content.ReadAsStringAsync(ct)).Take(200).Aggregate("", (x, c) => x + c))}", (int)resp.StatusCode);
+                return;
+            }
+            catch (HttpRequestException) when (attempt < Retries) { await wait(Backoff * Math.Pow(2, attempt), ct); }
+        }
+    }
+
+    /// <summary>GET /pieces/&lt;uploadId&gt;: the (type, total bytes) the Worker holds for an upload; none (404) is an empty list.</summary>
+    public async Task<List<(string Type, long Size)>> PieceStatusAsync(string uploadId, CancellationToken ct)
+    {
+        JsonNode r;
+        try { r = await CallAsync(HttpMethod.Get, "/pieces/" + Uri.EscapeDataString(uploadId), null, ct); }
+        catch (StageException e) when (e.Status == 404) { return []; }
+        return (r["rows"]?.AsArray() ?? []).GroupBy(x => (string)x!["type"]!).Select(g => (g.Key, g.Sum(x => (long)x!["size"]!))).ToList();
+    }
+
+    public async Task<PiecesTail> TailAsync(int limit, CancellationToken ct)
+    {
+        var r = await CallAsync(HttpMethod.Get, "/pieces/tail?limit=" + limit, null, ct);
+        return new PiecesTail((r["rows"]?.AsArray() ?? []).Select(x => new PieceRow((long)x!["id"]!, (string)x["upload"]!, (string)x["type"]!, (int)x["chunk"]!, (long)x["size"]!)).ToList(), (long)(r["uncoveredBytes"] ?? 0), (long)(r["uncoveredRows"] ?? 0), r["complete"]?.GetValue<bool>() ?? true);
+    }
+
+    /// <summary>GET /pieces/rows?ids=: the rows' bytes concatenated in id order (the caller passes at most 64 ids).</summary>
+    public async Task<byte[]> RowsAsync(IReadOnlyList<long> ids, CancellationToken ct)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                using var req = new HttpRequestMessage(HttpMethod.Get, root + "/pieces/rows?ids=" + string.Join(',', ids)); req.Headers.Add("x-node-key", nodeKey);
+                using var resp = await http.SendAsync(req, ct);
+                if ((int)resp.StatusCode >= 500 && attempt < Retries) { await wait(Backoff * Math.Pow(2, attempt), ct); continue; }
+                if (!resp.IsSuccessStatusCode) throw new StageException($"GET pieces/rows: HTTP {(int)resp.StatusCode}", (int)resp.StatusCode);
+                return await resp.Content.ReadAsByteArrayAsync(ct);
+            }
+            catch (HttpRequestException) when (attempt < Retries) { await wait(Backoff * Math.Pow(2, attempt), ct); }
+        }
+    }
+
+    public async Task<bool> ClaimAsync(string holder, CancellationToken ct)
+    {
+        try { await CallAsync(HttpMethod.Post, "/pieces/consolidate/claim", new JsonObject { ["holder"] = holder }, ct); return true; }
+        catch (StageException e) when (e.Status == 409) { return false; }
+    }
+    public async Task ReleaseAsync(string holder, CancellationToken ct) => await CallAsync(HttpMethod.Post, "/pieces/consolidate/release", new JsonObject { ["holder"] = holder }, ct);
+    public async Task<int> CoverAsync(string holder, string segment, IReadOnlyList<long> rows, JsonNode ranges, CancellationToken ct) =>
+        (int)((await CallAsync(HttpMethod.Post, "/pieces/cover", new JsonObject { ["holder"] = holder, ["segment"] = segment, ["rows"] = new JsonArray(rows.Select(i => (JsonNode)i).ToArray()), ["ranges"] = ranges }, ct))["covered"] ?? 0);
+    public async Task<int> PruneAsync(string holder, string segment, CancellationToken ct) =>
+        (int)((await CallAsync(HttpMethod.Post, "/pieces/prune", new JsonObject { ["holder"] = holder, ["segment"] = segment, ["verified"] = true }, ct))["deleted"] ?? 0);
+    /// <summary>POST /pieces/segment-url: a presigned URL for one object of the search bucket (GET, PUT or HEAD).</summary>
+    public async Task<string> SegmentUrlAsync(string key, string method, CancellationToken ct) =>
+        (string?)(await CallAsync(HttpMethod.Post, "/pieces/segment-url", new JsonObject { ["key"] = key, ["method"] = method }, ct))["url"] ?? throw new StageException("segment-url: no url in the answer", 502);
 
     public static async Task<string> Md5Async(string path, CancellationToken ct)
     {
