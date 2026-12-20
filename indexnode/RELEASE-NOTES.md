@@ -1,3 +1,7 @@
+## 0.13.220
+
+Cast ids that an answer writes as character names are mapped to roster ids before the repairs and merges (Cast.ResolveByName / MapNames), so a name no longer drops the entry. Two-step runner node: `node compute` / `node upload` with a fake stage client aligned to the dh-stage Worker (presign / complete / status, per-folder uploads with destPrefix index/videos/<id>), queue claim reservations (resNode, resRound, resAt, resUntil, If-Match CAS) with `queue release` and a claim list, and the draft fleet-two-step.yml workflow. Nothing in the fleet uses it yet.
+
 ## 0.13.219
 
 storage-proxy: a local proxy to Blob and Table with a 5-minute ledger (append blob), X-Stage/X-Upload attribution, an egress budget with a read-deny list, and a token-bucket request limit; nodes accept plain loopback store/table addresses, send X-Stage/X-Upload, and turn their per-minute and failure breakers off under a loopback address (per-step budget kept); INDEXNODE_STORE_PROXY=1 launches the proxy from run/serve. See indexnode/docs/storage-proxy.md. The flaky ChildLimits lease-timing test is skipped.
