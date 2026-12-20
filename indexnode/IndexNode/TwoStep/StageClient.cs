@@ -10,12 +10,7 @@ namespace IndexNode;
 /// <summary>
 /// The client of the dh-stage Worker (designs/r2-staging.md): a runner node talks to R2 only, through short-lived presigned URLs this Worker issues. The node key goes in `x-node-key`.
 /// Nothing here ever prints a URL with its signature: every message that leaves this class goes through <see cref="Scrub"/>.
-/// Contract used (the response shapes are this client's reading of the design; the Worker follows them):
-///   POST /stage/presign  {uploadId, kind?: "pieces", files:[{name,size,parts}]}   -> {files:[{name, urls:[one per part]}]}   (a file already complete is answered with {name, complete:true})
-///   POST /stage/complete {uploadId, kind?, files:[{name,size,md5,parts?:[{n,etag}]}]} -> {ok, files:[{name, ok, reason?}]}
-///   GET  /stage/status/&lt;id&gt;                 -> {files:[{name,size,complete}]}
-///   POST /stage/release  {uploadId, reason?}  -> {ok}
-///   GET  /stage/video/&lt;id&gt;                  -> {url}   (a presigned R2 GET)
+/// Contract: workers/stage in dramahound-table (branch stage-worker), README and src/index.mjs: presign, complete, video, status. There is no release route: a reservation goes back through `queue release`.
 /// </summary>
 public sealed class StageClient(HttpClient http, string baseUrl, string nodeKey, Func<TimeSpan, CancellationToken, Task>? delay = null)
 {
@@ -52,20 +47,30 @@ public sealed class StageClient(HttpClient http, string baseUrl, string nodeKey,
         }
     }
 
-    public sealed record FileAsk(string Name, long Size, int Parts);
-    public sealed record Presigned(string Name, bool Complete, string[] Urls);
+    public sealed record FileAsk(string Name, long Size, int Parts, long PartSize = 0);
+    public sealed record PartUrl(int N, long Size, string Url);
+    public sealed record Presigned(string Name, bool Multipart, string? Url, IReadOnlyList<PartUrl> Parts);
     public sealed record FileDone(string Name, long Size, string Md5, IReadOnlyList<(int N, string Etag)>? Parts = null);
-    public sealed record StatusFile(string Name, long Size, bool Complete);
+    /// <summary>One file of /stage/status: state is presigned | pending | copying | staged | done | failed (done also means the staging object is gone: it is in Azure).</summary>
+    public sealed record StatusFile(string Name, long Size, string State) { public bool Staged => State is "pending" or "copying" or "staged" or "done"; }
 
-    public async Task<List<Presigned>> PresignAsync(string uploadId, IEnumerable<FileAsk> files, bool pieces, CancellationToken ct)
+    /// <summary>POST /stage/presign {uploadId, destPrefix?, files:[{name,size,parts?,partSize?}]}: one presigned PUT per object, or per part above 100 MB (the Worker sets the part size).</summary>
+    public async Task<List<Presigned>> PresignAsync(string uploadId, string? destPrefix, IEnumerable<FileAsk> files, CancellationToken ct)
     {
-        var body = new JsonObject { ["uploadId"] = uploadId, ["files"] = new JsonArray(files.Select(f => (JsonNode)new JsonObject { ["name"] = f.Name, ["size"] = f.Size, ["parts"] = f.Parts }).ToArray()) };
-        if (pieces) body["kind"] = "pieces";
+        var body = new JsonObject { ["uploadId"] = uploadId, ["files"] = new JsonArray(files.Select(f =>
+        {
+            var o = new JsonObject { ["name"] = f.Name, ["size"] = f.Size };
+            if (f.Parts > 1) { o["parts"] = f.Parts; if (f.PartSize > 0) o["partSize"] = f.PartSize; }
+            return (JsonNode)o;
+        }).ToArray()) };
+        if (destPrefix != null) body["destPrefix"] = destPrefix;
         var r = await CallAsync(HttpMethod.Post, "/stage/presign", body, ct);
-        return (r["files"]?.AsArray() ?? []).Select(x => new Presigned((string)x!["name"]!, x["complete"]?.GetValue<bool>() == true, (x["urls"]?.AsArray() ?? []).Select(u => (string)u!).ToArray())).ToList();
+        return (r["files"]?.AsArray() ?? []).Select(x => new Presigned((string)x!["name"]!, x["multipart"]?.GetValue<bool>() == true, (string?)x["url"],
+            (x["parts"]?.AsArray() ?? []).Select(p => new PartUrl((int)p!["partNumber"]!, (long)p["size"]!, (string)p["url"]!)).ToList())).ToList();
     }
 
-    public async Task<JsonNode> CompleteAsync(string uploadId, IEnumerable<FileDone> files, bool pieces, CancellationToken ct)
+    /// <summary>POST /stage/complete {uploadId, files:[{name,size,md5,parts?:[{partNumber,etag}]}]}: the Worker verifies and starts the Azure copy; any problem is a 409 with the list and nothing is enqueued.</summary>
+    public async Task<JsonNode> CompleteAsync(string uploadId, IEnumerable<FileDone> files, CancellationToken ct)
     {
         var body = new JsonObject
         {
@@ -73,27 +78,25 @@ public sealed class StageClient(HttpClient http, string baseUrl, string nodeKey,
             ["files"] = new JsonArray(files.Select(f =>
             {
                 var o = new JsonObject { ["name"] = f.Name, ["size"] = f.Size, ["md5"] = f.Md5 };
-                if (f.Parts is { Count: > 0 }) o["parts"] = new JsonArray(f.Parts.Select(p => (JsonNode)new JsonObject { ["n"] = p.N, ["etag"] = p.Etag }).ToArray());
+                if (f.Parts is { Count: > 0 }) o["parts"] = new JsonArray(f.Parts.Select(p => (JsonNode)new JsonObject { ["partNumber"] = p.N, ["etag"] = p.Etag }).ToArray());
                 return (JsonNode)o;
             }).ToArray()),
         };
-        if (pieces) body["kind"] = "pieces";
         var r = await CallAsync(HttpMethod.Post, "/stage/complete", body, ct);
-        var bad = (r["files"]?.AsArray() ?? []).Where(x => x!["ok"]?.GetValue<bool>() == false).Select(x => $"{(string?)x!["name"]}: {(string?)x["reason"] ?? "refused"}").ToList();
-        if (bad.Count > 0) throw new StageException("complete refused: " + string.Join("; ", bad), 422);
+        if (r["ok"]?.GetValue<bool>() == false) throw new StageException("complete refused: " + r["problems"]?.ToJsonString(), 409);
         return r;
     }
 
+    /// <summary>GET /stage/status/&lt;uploadId&gt;: {files:{name:{state,size,...}}}; an upload the Worker has not seen (404) has no files.</summary>
     public async Task<List<StatusFile>> StatusAsync(string uploadId, CancellationToken ct)
     {
-        var r = await CallAsync(HttpMethod.Get, "/stage/status/" + Uri.EscapeDataString(uploadId), null, ct);
-        return (r["files"]?.AsArray() ?? []).Select(x => new StatusFile((string)x!["name"]!, x["size"]?.GetValue<long>() ?? 0, x["complete"]?.GetValue<bool>() == true)).ToList();
+        JsonNode r;
+        try { r = await CallAsync(HttpMethod.Get, "/stage/status/" + Uri.EscapeDataString(uploadId), null, ct); }
+        catch (StageException e) when (e.Status == 404) { return []; }
+        return (r["files"] as JsonObject ?? []).Select(kv => new StatusFile(kv.Key, kv.Value?["size"]?.GetValue<long>() ?? 0, (string?)kv.Value?["state"] ?? "presigned")).ToList();
     }
 
-    public Task<JsonNode> ReleaseAsync(string uploadId, string? reason, CancellationToken ct) =>
-        CallAsync(HttpMethod.Post, "/stage/release", new JsonObject { ["uploadId"] = uploadId, ["reason"] = reason }, ct);
-
-    /// <summary>The presigned GET of a staged video (a compute node pulls the video it was given from R2).</summary>
+    /// <summary>The presigned GET of a staged video (a compute node pulls the video it was given from R2); 404 once it has been copied away.</summary>
     public async Task<string> VideoUrlAsync(string id, CancellationToken ct) =>
         (string?)(await CallAsync(HttpMethod.Get, "/stage/video/" + Uri.EscapeDataString(id), null, ct))["url"] ?? throw new StageException($"stage/video/{id}: no url in the answer", 502);
 

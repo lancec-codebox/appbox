@@ -95,7 +95,7 @@ public class TwoStepTests : IDisposable
         var lines = new List<string>();
         var sum = await NodeUpload.UploadAsync(new StageClient(http, stage.Url, Key, NoWait), Path.Combine(root, "out"), new UploadOptions(), lines.Add, default);
         Assert.Equal(6, sum.Files); Assert.Equal(5000 + 3000 + 200 + 1500 + 900 + 100, sum.Bytes);
-        foreach (var f in NodeUpload.FilesOf(Path.Combine(root, "out"), "a1")) Assert.Equal(File.ReadAllBytes(f.Path), File.ReadAllBytes(stage.ObjectPath("a1", f.Name)));
+        foreach (var f in NodeUpload.FilesOf(Path.Combine(root, "out"), "a1")) { var sp = NodeUpload.Split("a1", f.Name); Assert.Equal(File.ReadAllBytes(f.Path), File.ReadAllBytes(stage.ObjectPath(sp.UploadId, sp.Leaf))); }
         Assert.Matches(@"^upload a1: 5 file\(s\) \(0 already there\), 10600 bytes, [\d.]+ s$", lines[0]);
         Assert.Contains("upload total: 2 item(s), 6 file(s)", lines[^1]);
         Assert.DoesNotContain(lines, l => l.Contains("sig=") || l.Contains("SECRET") || l.Contains("http"));
@@ -109,7 +109,20 @@ public class TwoStepTests : IDisposable
         Assert.Equal(401, e.Status);
     }
 
+    [Fact]
+    public async Task Sub_folders_go_up_as_their_own_upload_with_a_destPrefix_under_index_id()
+    {
+        Assert.Equal(("a1", null, "video.mp4"), NodeUpload.Split("a1", "video.mp4"));
+        Assert.Equal(("a1.pieces", "index/a1/pieces", "codes.bin"), NodeUpload.Split("a1", "pieces/codes.bin"));
+        Assert.Equal(("a1.search", "index/a1/search", "frames.bin"), NodeUpload.Split("a1", "search/frames.bin"));
+        using var stage = new FakeStage(Path.Combine(root, "stage"), Key); using var http = new HttpClient();
+        Item("_stage-test-x1", ("video.mp4", 100), ("pieces/codes.bin", 64));
+        await NodeUpload.UploadAsync(new StageClient(http, stage.Url, Key, NoWait), Path.Combine(root, "out"), new UploadOptions(), _ => { }, default);
+        Assert.True(stage.Has("_stage-test-x1", "video.mp4")); Assert.True(stage.Has("_stage-test-x1.pieces", "codes.bin")); Assert.Equal("index/_stage-test-x1/pieces", stage.LastDestPrefix);
+    }
+
     // ---------------------------------------------------------------- multipart
+
     [Fact]
     public void The_multipart_plan_splits_over_100_MB_into_equal_parts_and_a_short_last_one()
     {
@@ -179,10 +192,12 @@ public class TwoStepTests : IDisposable
         Assert.Equal([("v4", "drained"), ("v5", "drained")], res.Released);
         Assert.True(File.Exists(Path.Combine(root, "o", "v3", "video.json"))); Assert.False(Directory.Exists(Path.Combine(root, "o", ".work", "v3")));
         Assert.Contains(lines, l => l.StartsWith("compute: drained"));
-        // the upload step gives them back
-        using var stage = new FakeStage(Path.Combine(root, "stage"), Key); using var http = new HttpClient();
-        var sum = await NodeUpload.UploadAsync(new StageClient(http, stage.Url, Key, NoWait), Path.Combine(root, "o"), new UploadOptions(), _ => { }, default);
-        Assert.Equal(2, sum.Released); Assert.Equal(["v4", "v5"], stage.Released.OrderBy(x => x).ToList()); Assert.True(File.Exists(Path.Combine(root, "o", "released.done.json")));
+        // the upload step reports them and leaves released.json for `queue release` (the Worker has no release route)
+        using var stage = new FakeStage(Path.Combine(root, "stage"), Key); using var http = new HttpClient(); var up = new List<string>();
+        var sum = await NodeUpload.UploadAsync(new StageClient(http, stage.Url, Key, NoWait), Path.Combine(root, "o"), new UploadOptions(), up.Add, default);
+        Assert.Equal(2, sum.Released); Assert.Equal(0, stage.Releases); Assert.Contains(up, l => l.StartsWith("upload v4: not done (drained)"));
+        Assert.Equal(["v4", "v5"], NodeUpload.ReleasedIds(Path.Combine(root, "o", "released.json")));
+
     }
 
     [Fact]

@@ -19,8 +19,8 @@ public sealed record UploadOptions(long MultipartOver = 100L << 20, long PartSiz
 
 /// <summary>
 /// `indexnode node upload --from &lt;dir&gt; --stage-url &lt;base&gt; --node-key-env NODE_KEY`: the second step of a runner node. For every finished `&lt;dir&gt;/&lt;id&gt;/`:
-/// status (what the Worker already has complete is skipped), presign, PUT (multipart over 100 MB, 4 parts in flight, 3 retries with backoff), complete with sizes and MD5s, then the pieces the same way.
-/// Items listed in `&lt;dir&gt;/released.json` (not started before the drain, or failed) are given back with /stage/release. The only secrets here are the node key and presigned URLs: neither is printed.
+/// status (what the Worker already has staged or copied is skipped), presign, PUT (multipart over 100 MB, 4 parts in flight, 3 retries with backoff), complete with sizes and MD5s, then the pieces the same way.
+/// /// Items listed in `<dir>/released.json` (not started before the drain, or failed) are reported here and given back by `queue release`. The only secrets here are the node key and presigned URLs: neither is printed.
 /// </summary>
 public static class NodeUpload
 {
@@ -51,54 +51,63 @@ public static class NodeUpload
         return sum;
     }
 
+    /// <summary>The Worker's file names hold no '/': a file in a sub-folder of the item (pieces/, search/) goes up as its own upload `&lt;id&gt;.&lt;dir&gt;` with destPrefix `index/&lt;id&gt;/&lt;dir&gt;`.</summary>
+    public static (string UploadId, string? DestPrefix, string Leaf) Split(string id, string name)
+    {
+        var i = name.LastIndexOf('/'); if (i < 0) return (id, null, name);
+        var dir = name[..i]; return (id + "." + dir.Replace('/', '.'), $"index/{id}/{dir}", name[(i + 1)..]);
+    }
+
     public static async Task<IdSummary> UploadOneAsync(StageClient client, string dir, string id, UploadOptions opt, CancellationToken ct)
     {
-        var sw = Stopwatch.StartNew();
-        var all = FilesOf(dir, id);
-        var have = (await client.StatusAsync(id, ct)).Where(f => f.Complete).ToDictionary(f => f.Name, f => f.Size, StringComparer.Ordinal);
-        int skipped = 0; long bytes = 0; int files = 0;
-        // the item's files first, its pieces after them (the Worker verifies the files at complete; the pieces feed consolidation)
-        foreach (bool pieces in new[] { false, true })
+        var sw = Stopwatch.StartNew(); int skipped = 0, files = 0; long bytes = 0;
+        var groups = FilesOf(dir, id).Select(f => (F: f, S: Split(id, f.Name))).GroupBy(x => (x.S.UploadId, x.S.DestPrefix))
+            .OrderBy(g => g.Key.DestPrefix == null ? 0 : g.Key.DestPrefix.EndsWith("/pieces", StringComparison.Ordinal) ? 2 : 1).ThenBy(g => g.Key.UploadId, StringComparer.Ordinal);   // the item's own files first, its pieces last
+        foreach (var g in groups)
         {
-            var group = all.Where(f => f.Name.StartsWith("pieces/", StringComparison.Ordinal) == pieces).ToList();
-            var todo = group.Where(f => !(have.TryGetValue(f.Name, out var sz) && sz == f.Size)).ToList();
-            skipped += group.Count - todo.Count;
+            var (uploadId, destPrefix) = g.Key;
+            var have = (await client.StatusAsync(uploadId, ct)).Where(f => f.Staged).ToDictionary(f => f.Name, f => f.Size, StringComparer.Ordinal);
+            var todo = g.Select(x => (Leaf: x.S.Leaf, x.F.Path, x.F.Size)).Where(f => !(have.TryGetValue(f.Leaf, out var sz) && sz == f.Size)).ToList();
+            skipped += g.Count() - todo.Count;
             if (todo.Count == 0) continue;
-            var asks = todo.Select(f => new StageClient.FileAsk(f.Name, f.Size, opt.Plan(f.Size).Count)).ToList();
-            var presigned = (await client.PresignAsync(id, asks, pieces, ct)).ToDictionary(p => p.Name, StringComparer.Ordinal);
+            var presigned = (await client.PresignAsync(uploadId, destPrefix, todo.Select(f => { var plan = opt.Plan(f.Size); return new StageClient.FileAsk(f.Leaf, f.Size, plan.Count, plan.Count > 1 ? opt.PartSize : 0); }), ct)).ToDictionary(p => p.Name, StringComparer.Ordinal);
             using var gate = new SemaphoreSlim(opt.PartsInFlight);
             var results = new List<StageClient.FileDone>(); var lk = new object();
             await Task.WhenAll(todo.Select(async f =>
             {
-                if (!presigned.TryGetValue(f.Name, out var p)) throw new StageException($"presign: no answer for {f.Name}", 502);
-                if (p.Complete) { lock (lk) skipped++; return; }
-                var plan = opt.Plan(f.Size);
-                if (p.Urls.Length != plan.Count) throw new StageException($"presign: {f.Name} needs {plan.Count} url(s), got {p.Urls.Length}", 502);
-                var etags = new (int N, string Etag)[plan.Count];
+                if (!presigned.TryGetValue(f.Leaf, out var p)) throw new StageException($"presign: no answer for {f.Leaf}", 502);
                 var md5 = StageClient.Md5Async(f.Path, ct);
-                await Task.WhenAll(plan.Select(async (pt, i) =>
+                if (!p.Multipart)
+                {
+                    if (p.Url == null) throw new StageException($"presign: no url for {f.Leaf}", 502);
+                    await gate.WaitAsync(ct); try { await client.PutRangeAsync(p.Url, f.Path, 0, f.Size, ct); } finally { gate.Release(); }
+                    lock (lk) { results.Add(new StageClient.FileDone(f.Leaf, f.Size, md5.Result, null)); files++; bytes += f.Size; }
+                    return;
+                }
+                if (p.Parts.Sum(x => x.Size) != f.Size) throw new StageException($"presign: the parts of {f.Leaf} add up to {p.Parts.Sum(x => x.Size)}, not {f.Size}", 502);
+                var etags = new (int N, string Etag)[p.Parts.Count]; long off = 0; var offs = p.Parts.Select(x => { var o = off; off += x.Size; return o; }).ToList();
+                await Task.WhenAll(p.Parts.Select(async (pt, i) =>
                 {
                     await gate.WaitAsync(ct);
-                    try { etags[i] = (pt.N, await client.PutRangeAsync(p.Urls[i], f.Path, pt.Offset, pt.Length, ct) ?? ""); }
+                    try { etags[i] = (pt.N, await client.PutRangeAsync(pt.Url, f.Path, offs[i], pt.Size, ct) ?? ""); }
                     finally { gate.Release(); }
                 }));
-                var done = new StageClient.FileDone(f.Name, f.Size, await md5, plan.Count > 1 ? etags : null);
-                lock (lk) { results.Add(done); files++; bytes += f.Size; }
+                lock (lk) { results.Add(new StageClient.FileDone(f.Leaf, f.Size, md5.Result, etags)); files++; bytes += f.Size; }
             }));
-            if (results.Count > 0) await client.CompleteAsync(id, results.OrderBy(r => r.Name, StringComparer.Ordinal), pieces, ct);
+            if (results.Count > 0) await client.CompleteAsync(uploadId, results.OrderBy(r => r.Name, StringComparer.Ordinal), ct);
         }
         return new IdSummary(id, files, skipped, bytes, sw.Elapsed.TotalSeconds);
     }
 
-    /// <summary>released.json (a list of {id, reason}) written by compute: the items it did not start before the drain, or could not finish. Each is given back; the file is then renamed so a rerun does not repeat it.</summary>
-    public static async Task<int> ReleaseAsync(StageClient client, string dir, Action<string> say, CancellationToken ct)
+    /// <summary>released.json (a list of {id, reason}) written by compute: the items it did not start before the drain, or could not finish. The Worker has no release route: their reservations go back with `queue release --ids released.json` (the workflow's last step), so the file stays where it is.</summary>
+    public static Task<int> ReleaseAsync(StageClient client, string dir, Action<string> say, CancellationToken ct)
     {
-        var f = Path.Combine(dir, ReleasedFile); if (!File.Exists(f)) return 0;
-        var list = JsonNode.Parse(await File.ReadAllTextAsync(f, ct))?.AsArray() ?? [];
-        foreach (var x in list) { var id = (string)x!["id"]!; await client.ReleaseAsync(id, (string?)x["reason"], ct); say($"upload {id}: released ({(string?)x["reason"]})"); }
-        File.Move(f, Path.Combine(dir, "released.done.json"), true);
-        return list.Count;
+        _ = client; var f = Path.Combine(dir, ReleasedFile); if (!File.Exists(f)) return Task.FromResult(0);
+        var list = JsonNode.Parse(File.ReadAllText(f))?.AsArray() ?? [];
+        foreach (var x in list) say($"upload {(string)x!["id"]!}: not done ({(string?)x["reason"]}); in {ReleasedFile} for queue release");
+        return Task.FromResult(list.Count);
     }
+    public static List<string> ReleasedIds(string file) => (JsonNode.Parse(File.ReadAllText(file))?.AsArray() ?? []).Select(x => (string)x!["id"]!).ToList();
     public const string ReleasedFile = "released.json";
 
     public static async Task<int> RunAsync(Args a)
