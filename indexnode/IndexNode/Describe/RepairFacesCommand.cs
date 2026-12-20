@@ -22,6 +22,7 @@ public static class RepairFacesCommand
         var outDir = a.Get("out-local"); if (dry && outDir == null) throw new ArgumentException("describe repair-faces --dry-run needs --out-local <dir>");
         var ids = new List<string>();
         var pos = a.Positional.Skip(1).ToList();
+        if (a.Get("dry-run") is { } dv && dv != "true") pos.Insert(0, dv);   // --dry-run takes a following value elsewhere (describe ending --dry-run 5): here it is a flag, so the value is an id
         if (a.Has("ids")) { var idf = a.Get("ids") is { } iv && iv != "true" ? iv : pos.FirstOrDefault() ?? throw new ArgumentException("--ids <file>"); if (a.Get("ids") == "true" && pos.Count > 0) pos.RemoveAt(0); ids.AddRange(File.ReadAllLines(idf).Select(l => l.Trim()).Where(l => l.Length > 0 && !l.StartsWith('#'))); }
         ids.AddRange(pos);
         if (a.Get("limit") is { } lim) ids = ids.Take(int.Parse(lim)).ToList();

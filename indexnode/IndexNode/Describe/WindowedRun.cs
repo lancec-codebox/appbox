@@ -396,6 +396,66 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
         return null;
     }
 
+    /// <summary>Face pairing v1: the alias question, one short call (record_alias) to the fix-up reviewer list. Null when no endpoint answered.</summary>
+    public async Task<bool?> AliasCallAsync(FacePairer.AliasQuestion q, CancellationToken ct)
+    {
+        var prompt = "Two names from the roster of ONE Chinese short drama have the same best-matching face cluster on screen. Decide whether they are the same person under two names (an alias, a disguise, a title, a later reveal) or two different people.\n\n"
+            + $"Name A: {q.KeepName} ({q.KeepId})\nClaims naming A:\n" + (q.KeepClaims.Count > 0 ? string.Join("\n", q.KeepClaims.Select(c => "- " + c)) : "- (none)")
+            + $"\n\nName B: {q.DropName} ({q.DropId})\nClaims naming B:\n" + (q.DropClaims.Count > 0 ? string.Join("\n", q.DropClaims.Select(c => "- " + c)) : "- (none)")
+            + $"\n\nThe shared face looks: {q.Looks}.\n\nCall record_alias: same = true only when the claims show A and B are the same person; why in one sentence.";
+        var (a, _, _, _) = await ReviewAsync(cfg.FixupList(), cfg.FixupKey, cfg.FixupEffort, prompt, "alias", ct);
+        return a.Answer?["same"] is JsonValue v && v.TryGetValue<bool>(out var b) ? b : null;
+    }
+
+    /// <summary>
+    /// Face pairing v1 (2026-12-19), in place of the model's final pick: the faces call's fold (rows {face, c, looks, mixed, ...}) is re-paired by <see cref="FacePairer"/> from the roster, the claims, the face samples, the model's candidates
+    /// (each roster character's candidates, its window ties, the faces call's pick) and the POV tag. Each fold row's c becomes the face's new owner (null when none); a confirmed alias merges the two roster rows and cast rows. Writes pairing.json.
+    /// DescribeSpan stays the check that runs after. Returns the number of fold rows whose character changed.
+    /// </summary>
+    internal async Task<int> PairFacesAsync(string dir, string? src, JsonObject fold, JsonArray roster, JsonArray claims, JsonObject? castAns, JsonObject? tagsAns, Dictionary<string, string> gone, CancellationToken ct)
+    {
+        var samples = src == null ? [] : DescribeSpan.Samples(Path.Combine(src, "faces.json"));
+        var rows = (fold["faces"] as JsonArray ?? []).OfType<JsonObject>().Where(r => r["face"] is JsonValue).ToList();
+        if (samples.Count == 0 || rows.Count == 0) return 0;
+        var cast = castAns?["cast"] as JsonArray ?? new JsonArray();
+        var cands = new Dictionary<string, List<FacePairer.Candidate>>(); var current = new Dictionary<string, List<int>>();
+        void Add(string id, int f, string? why) { if (id.Length == 0) return; var l = cands.TryGetValue(id, out var x) ? x : cands[id] = []; if (!l.Any(c => c.Face == f)) l.Add(new FacePairer.Candidate(f, why)); }
+        foreach (var c in roster.OfType<JsonObject>())
+        {
+            var id = Windowed.PyStr(c["id"]);
+            foreach (var x in c["candidates"] as JsonArray ?? []) if (x is JsonObject o && int.TryParse(Windowed.PyStr(o["face"]).TrimStart('f'), out var f)) Add(id, f, Windowed.PyStr(o["why"]));
+            foreach (var tn in c["faces"] as JsonArray ?? []) if (int.TryParse(Windowed.PyStr(tn).TrimStart('f'), out var f)) Add(id, f, "window tie");
+        }
+        foreach (var r in rows) { var id = Windowed.PyStr(r["c"]); if (id.Length > 0) { Add(id, (int)r["face"]!, "faces call"); (current.TryGetValue(id, out var l) ? l : current[id] = []).Add((int)r["face"]!); } }
+        var looks = rows.Where(r => r["looks"] is JsonObject).ToDictionary(r => (int)r["face"]!, r => (JsonObject)r["looks"]!);
+        var mixed = rows.Where(r => r["mixed"] is JsonValue v && v.TryGetValue<bool>(out var b) && b).Select(r => (int)r["face"]!).ToHashSet();
+        var pov = (tagsAns?["yes"] as JsonArray ?? []).Select(y => Windowed.PyStr(y?["id"])).FirstOrDefault(t => t.EndsWith("-pov", StringComparison.OrdinalIgnoreCase) && (t.StartsWith("female", StringComparison.OrdinalIgnoreCase) || t.StartsWith("male", StringComparison.OrdinalIgnoreCase)));
+        var input = new FacePairer.Input
+        {
+            Roster = roster, Claims = claims, Cast = cast, Samples = samples.Where(k => rows.Any(r => (int)r["face"]! == k.Key)).ToDictionary(k => k.Key, k => k.Value), Looks = looks, Mixed = mixed, Candidates = cands, Pov = pov, Current = current,
+            Confirm = q => AliasCallAsync(q, ct).GetAwaiter().GetResult(), Settings = new(cfg.SpanWindow ?? 120),
+        };
+        var res = FacePairer.Pair(input);
+        var owner = res.Owner; int changed = 0;
+        foreach (var m in res.Merges)
+            if (Windowed.MergeSame(roster, gone, m.Keep, m.Drop, $"face pairing: both fit face {m.Face}; the alias call confirmed the same person", []) is null)
+                foreach (var f in fold["faces"] as JsonArray ?? []) if (f is JsonObject fo && Windowed.PyStr(fo["c"]) == m.Drop) fo["c"] = m.Keep;
+        foreach (var r in rows)
+        {
+            var f = (int)r["face"]!; var was = Windowed.PyStr(r["c"]);
+            var handled = res.Picks.ContainsKey(was) || owner.ContainsKey(f);
+            if (!handled) continue;
+            var now = res.Merges.FirstOrDefault(m => m.Face == f) is { } mg ? mg.Keep : owner.GetValueOrDefault(f);
+            r["window"] = r["window"]; r["pairedBy"] = FacePairer.Version;
+            if (Windowed.PyStr(r["c"]) != (now ?? "")) { r["was"] = was; changed++; }
+            r["c"] = now;
+        }
+        if (res.Merges.Count > 0 && cast.Count > 0) Cast.Collapse(cast, gone, fold["faces"] as JsonArray);
+        Save(Path.Combine(dir, "pairing.json"), res.ToJson(input));
+        fold["pairing"] = new JsonObject { ["version"] = FacePairer.Version, ["changed"] = changed, ["merges"] = res.Merges.Count, ["problems"] = new JsonArray(res.Problems.Select(x => (JsonNode?)x.DeepClone()).ToArray()) };
+        return changed;
+    }
+
     /// <summary>0.13.172 C: span rows from the run's cast (with the faces the faces step paired), roster and claims; the export's samples; each face's look.</summary>
     internal static List<JsonObject> SpanRows(string dir, string samplesFile, DescribeSpan.Settings st)
     {
@@ -651,6 +711,9 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
             if (fv != null)
             {
                 var fold = Windowed.FoldFaces(fv, blocks, roster); if (bad != null) fold["invalid"] = bad;
+                // face pairing v1: code excludes, scores and picks; the model's ties and candidates are only candidates
+                try { var pc = await PairFacesAsync(dir, src, fold, roster, used, outs["cast"] as JsonObject, outs["tags"] as JsonObject, gone, ct); if (pc > 0) errorLine($"{id}: face pairing changed {pc} face row(s)"); if (outs["cast"] is JsonObject co) Save(Path.Combine(dir, "cast.json"), co); }
+                catch (Exception pe) when (!ct.IsCancellationRequested) { errorLine($"{id}: face pairing failed ({pe.Message}); the faces call's pick stands"); }
                 foreach (var note in Windowed.GuardPicks(fold, pickN, pickPref)) errorLine($"{id}: portrait pick dropped: {note}");
                     foreach (var fr in (fold["faces"] as JsonArray ?? []).OfType<JsonObject>()) if (fr["face"] is JsonValue fx && fx.TryGetValue<int>(out var fn) && pickKept.TryGetValue(fn, out var kp)) PortraitRank.Remap(fr, kp);
                 fold["pickWidth"] = cfg.PickWidth ?? 400;

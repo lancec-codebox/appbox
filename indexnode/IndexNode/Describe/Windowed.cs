@@ -152,7 +152,8 @@ public static class Windowed
             s += "**faces**: rows like `(on screen: f3, f7)` say which faces are seen from then on (face recognition on frames about every 4 s); a face id is the same person through the whole drama"
                 + ". A row names who is VISIBLE, not who speaks: the speaker is often, not always, on screen, and the camera may show the listener. "
                 + "Use the rows to check who says and does what. In each character entry you write, `faces` lists the face ids that are this character (for example [\"f3\"]) when the lines make it clear "
-                + "(named or addressed while that face is on screen, and it holds across scenes); else []. Never give one face to two characters. A face tied in R[k] above keeps that tie: read it as that character.\n";
+                + "(named or addressed while that face is on screen, and it holds across scenes); else []. `faces` is advisory: code makes the final pick from the evidence. "
+                  + "Also give `candidates`: up to 3 faces that may be this character, best first, each {face, why} (why: who is addressed or speaking at which times while that face is on screen). A face tied in R[k] above is a candidate for that character.\n";
             return s + "Call record_window_faces.\n";
         }
         return s + "Do not list faces. Call record_window.\n";
@@ -193,6 +194,11 @@ public static class Windowed
             foreach (var x in c["aliases"] as JsonArray ?? []) if (!have.Contains(PyStr(x?["zh"]))) aliases.Add(x?.DeepClone());
             o["aliases"] = aliases;
             o["times"] = Arr(Strs(o["times"]).Concat(Strs(c["times"])).Distinct().Take(4));
+            if (c["candidates"] is JsonArray cds && cds.Count > 0)
+            {   // face pairing v1: the model's candidates (kept: first 3 distinct faces, the latest window's first)
+                var all = cds.OfType<JsonObject>().Concat((o["candidates"] as JsonArray ?? []).OfType<JsonObject>()).GroupBy(x => PyStr(x["face"]).TrimStart('f')).Select(g => g.First()).Take(3);
+                o["candidates"] = new JsonArray(all.Select(x => (JsonNode?)x.DeepClone()).ToArray());
+            }
             if (c.ContainsKey("faces"))
             {
                 var f = Strs(c["faces"]).Distinct().ToList();
