@@ -1,3 +1,7 @@
+## 0.13.224
+
+Releases move to the public repository `dhindex/releases`: `ensure`, the ffmpeg and sherpa downloads and the Android loader now read their release URLs from there (`EnsureCommand.Repo`, `HostUpdate.ReleasesBase` are the single sources); the old `lancec-codebox/appbox` prefix is still accepted, and `ensure` falls back to it for versions that exist only there and for `dev`. This is the first version published to both repositories. No other change. No rollout.
+
 ## 0.13.223
 
 Describe: a re-describe override. `indexnode run --stages describe --redo-ids <file>` re-describes the listed dramas even when their row is current: the entries are forced into live queue lines and the run writes a problems row. Without the option nothing changes.
