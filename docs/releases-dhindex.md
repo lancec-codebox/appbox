@@ -51,5 +51,21 @@ Caveat: it carries the owner's full repo scope, not just dhindex/releases; if it
 ## Steps for the lander
 1. After each landing on lancec-codebox/appbox main: `git push <dhindex/appbox remote> main` (never force).
 2. The workflows run on the old repo and publish to both when the `RELEASES_TOKEN` secret exists. Check the run log of "Publish release (RELEASES_REPO...)" and the Android equivalent (a `::warning::RELEASES_TOKEN is not set` means the new repo was skipped).
-3. Without the secret: download `indexnode-v<ver>` and `indexnode-latest` assets from the old repo, then `gh release create indexnode-v<ver> <files> -R dhindex/releases --target main`, update `indexnode-latest` (all version-free files, `latest.json` last, `--clobber`); for Android run `.github/scripts/indexnode-android-release.sh dhindex/releases <host> <plugin> <ui>` with the build's `out/` artifacts and the host's gh signed in.
+3. Without the secret (the current plan: RELEASES_TOKEN is NOT set, the workflow's new-repo steps warn and skip): publish to dhindex/releases from the host with its own signed-in gh (unset GH_TOKEN so gh uses its login). V = version, SHA = the landed commit, notes = that version's section of RELEASE-NOTES.md.
+   ```
+   V=0.13.224; SHA=$(git rev-parse HEAD); D=$(mktemp -d)
+   # a) the exact assets the workflow built (old repo release; wait until the run has created it)
+   gh release download indexnode-v$V -R lancec-codebox/appbox -D $D
+   # b) the versioned release: same tag, same title, same notes, same assets (--clobber makes a rerun safe)
+   awk -v h="## $V" '$0==h{on=1;next} /^## /{on=0} on' RELEASE-NOTES.md > $D.notes.md
+   gh release create indexnode-v$V -R dhindex/releases --target main --title "IndexNode $V" --notes-file $D.notes.md --latest=false \
+     || gh release upload indexnode-v$V -R dhindex/releases --clobber $D/*
+   gh release upload indexnode-v$V -R dhindex/releases --clobber $D/*      # no-op when create just uploaded them
+   # c) indexnode-latest + latest.json (version-free copies, latest.json last), in dhindex/releases
+   PUBLISH_REPO=dhindex/releases GITHUB_REPOSITORY=lancec-codebox/appbox bash .github/scripts/indexnode-latest.sh $D $V $SHA
+   # d) checksums
+   (cd $D && sha256sum -c indexnode-$V-linux-x64.sha256)
+   ```
+   Equivalent in one command: `GITHUB_REPOSITORY=lancec-codebox/appbox VERSION=$V TAG=indexnode-v$V GITHUB_SHA=$SHA RUNNER_TEMP=$D bash .github/scripts/indexnode-publish.sh dhindex/releases $D`.
+   Android (when a host/plugin/page version changed): download the run's `indexnode-android` artifact into `./out` (`gh run download <run id> -R lancec-codebox/appbox -n indexnode-android -D out`), then `bash .github/scripts/indexnode-android-release.sh dhindex/releases <host> <plugin> <ui>`. It creates `indexnode-android-v<host>` only if missing, replaces plugin/page assets of `indexnode-android-plugin` only when their version differs, and writes host.json naming the new repo's APK.
 4. Verify: `gh release view indexnode-v<ver> -R dhindex/releases` and `curl -fsSL https://github.com/dhindex/releases/releases/download/indexnode-latest/latest.json`.
