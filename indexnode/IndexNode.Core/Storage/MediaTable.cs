@@ -92,13 +92,25 @@ public sealed class MeteredMediaTable(IMediaTable inner, StoreMeter? meter = nul
 public sealed class RestMediaTable : IMediaTableAdmin, IReservableTable
 {
     public const string ApiVersion = "2020-12-06";
-    readonly HttpClient http; readonly string origin, table, sasQuery, sasUrl; readonly StoreMeter? meter;
-    public RestMediaTable(HttpClient http, string tableSasUrl, StoreMeter? meter = null)
+    readonly HttpClient http; readonly string origin, table, sasQuery, sasUrl; readonly StoreMeter? meter; readonly string? workerKey;
+    /// <summary>The dh-table Worker (Azure Table REST subset on Cloudflare D1): <paramref name="baseUrl"/> is the Worker's URL (https://dh-table.ref12cf.workers.dev), every request carries <c>x-table-key</c>; no SAS. Same calls, same conditional writes (If-Match, 412 -> false).</summary>
+    public static RestMediaTable Worker(HttpClient http, string baseUrl, string key, StoreMeter? meter = null)
     {
+        if (string.IsNullOrWhiteSpace(baseUrl) || !Uri.TryCreate(baseUrl.Trim(), UriKind.Absolute, out var u) || (u.Scheme != "https" && !u.IsLoopback)) throw new InvalidOperationException("INDEXNODE_TABLE_URL must be the dh-table Worker's https URL");
+        if (string.IsNullOrWhiteSpace(key)) throw new InvalidOperationException("INDEXNODE_TABLE_URL is set but INDEXNODE_TABLE_KEY (the x-table-key) is not");
+        Redact.Register(key.Trim());
+        var path = u.AbsolutePath.TrimEnd('/'); if (!path.EndsWith("/media", StringComparison.Ordinal)) path += "/media";
+        return new RestMediaTable(http, u.GetLeftPart(UriPartial.Authority) + path, meter, key.Trim());
+    }
+    public bool IsWorker => workerKey != null;
+    public RestMediaTable(HttpClient http, string tableSasUrl, StoreMeter? meter = null) : this(http, tableSasUrl, meter, null) { }
+    RestMediaTable(HttpClient http, string tableSasUrl, StoreMeter? meter, string? workerKey)
+    {
+        this.workerKey = workerKey;
         this.http = http; sasUrl = tableSasUrl; this.meter = meter; var u = new Uri(tableSasUrl);
         origin = u.GetLeftPart(UriPartial.Authority); table = u.AbsolutePath.Trim('/'); sasQuery = u.Query.TrimStart('?');
         if (sasQuery.Length == 0) this.sasUrl = "";
-        if (StoreMeter.IsLoopback(tableSasUrl))
+        if (workerKey == null && StoreMeter.IsLoopback(tableSasUrl))
         {   (this.meter ?? StoreMeter.Current).ProxyIsBreaker = true;   // the storage proxy: http://127.0.0.1:<port>/table[/<table name>]; no SAS (the proxy adds it); the table name defaults to "media"
             var segs = u.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
             origin += segs.Length > 0 ? "/" + segs[0] : ""; table = segs.Length > 1 ? string.Join('/', segs.Skip(1)) : "media";
@@ -120,6 +132,7 @@ public sealed class RestMediaTable : IMediaTableAdmin, IReservableTable
     HttpRequestMessage Req(HttpMethod m, string url, string? query = null)
     {
         var q = new HttpRequestMessage(m, url + (string.IsNullOrEmpty(query) && sasQuery.Length == 0 ? "" : "?" + (string.IsNullOrEmpty(query) ? "" : query + (sasQuery.Length == 0 ? "" : "&")) + sasQuery));
+        if (workerKey != null) q.Headers.TryAddWithoutValidation("x-table-key", workerKey);
         q.Headers.TryAddWithoutValidation("x-ms-version", ApiVersion); q.Headers.TryAddWithoutValidation("Accept", "application/json;odata=nometadata"); StoreMeter.Attribute(q);
         q.Headers.TryAddWithoutValidation("DataServiceVersion", "3.0;NetFx"); q.Headers.TryAddWithoutValidation("MaxDataServiceVersion", "3.0;NetFx");
         return q;

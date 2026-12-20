@@ -69,10 +69,11 @@ public static class MediaCommand
     static async Task<int> SelfTestAsync(Args a)
     {
         var cfg = NodeConfig.Load();
-        if (string.IsNullOrWhiteSpace(cfg.MediaTableSas)) throw new InvalidOperationException("no table SAS: 'indexnode config set-media-table-sas <url>' (or INDEXNODE_MEDIA_TABLE_SAS_URL)");
+        if (!cfg.HasTable) throw new InvalidOperationException("no table SAS: 'indexnode config set-media-table-sas <url>' (or INDEXNODE_MEDIA_TABLE_SAS_URL), or INDEXNODE_TABLE_URL + INDEXNODE_TABLE_KEY for the dh-table Worker");
         using var http = Commands.NewHttp();
-        var table = new RestMediaTable(http, cfg.MediaTableSas);
-        if (RestMediaTable.Expiry(cfg.MediaTableSas) is { } exp) Console.WriteLine($"table SAS expires {exp:u}");
+        var table = cfg.OpenTable(http);
+        if (table.IsWorker) Console.WriteLine("table backend: dh-table Worker (D1)");
+        else if (RestMediaTable.Expiry(cfg.MediaTableSas!) is { } exp) Console.WriteLine($"table SAS expires {exp:u}");
         var res = await MediaSelfTest.RunAsync(table, default);
         foreach (var r in res) Console.WriteLine($"{(r.Ok ? "PASS" : "FAIL")}  {r.Call}: {r.Detail}");
         Console.WriteLine(res.All(r => r.Ok) ? "selftest: all calls passed" : $"selftest: {res.Count(r => !r.Ok)} call(s) FAILED");

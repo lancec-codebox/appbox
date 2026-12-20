@@ -12,7 +12,7 @@ public static class DescribeImportCommand
     {
         var ids = (a.Get("only") ?? throw new ArgumentException("describe check --only a,b,c")).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         var cfg = NodeConfig.Load(); var http = Commands.NewHttp();
-        var store = new OpCountingStore(new RestStore(http, cfg.Sas!), true); var table = new ReadOnlyMediaTable(new RestMediaTable(http, cfg.MediaTableSas!));
+        var store = new OpCountingStore(new RestStore(http, cfg.Sas!), true); var table = new ReadOnlyMediaTable(cfg.OpenTable(http));
         var paths = new Paths(a.Get("prefix") ?? "index/"); var groups = await EntryDrama.LoadAsync(store, paths, default);
         foreach (var id in ids)
         {
@@ -28,7 +28,7 @@ public static class DescribeImportCommand
     {
         var ids = (a.Get("only") ?? throw new ArgumentException("describe readback --only a,b,c [--covers <dir>]")).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         var cfg = NodeConfig.Load(); var http = Commands.NewHttp();
-        var store = new OpCountingStore(new RestStore(http, cfg.Sas!), true); var table = new ReadOnlyMediaTable(new RestMediaTable(http, cfg.MediaTableSas!));
+        var store = new OpCountingStore(new RestStore(http, cfg.Sas!), true); var table = new ReadOnlyMediaTable(cfg.OpenTable(http));
         var paths = new Paths(a.Get("prefix") ?? "index/"); var groups = await EntryDrama.LoadAsync(store, paths, default);
         var covers = a.Get("covers");
         foreach (var id in ids)
@@ -59,10 +59,10 @@ public static class DescribeImportCommand
         bool dry = a.Has("dry-run");
         var cfg = NodeConfig.Load();
         if (string.IsNullOrEmpty(cfg.Sas)) throw new InvalidOperationException("no SAS: run 'indexnode config set-sas <url>' or set INDEXNODE_SAS_URL");
-        if (string.IsNullOrWhiteSpace(cfg.MediaTableSas)) throw new InvalidOperationException("describe import needs the media table (no table SAS)");
+        if (!cfg.HasTable) throw new InvalidOperationException("describe import needs the media table (no table SAS)");
         var http = Commands.NewHttp();
         var store = new OpCountingStore(new RestStore(http, cfg.Sas), dry);
-        IMediaTable table = new RestMediaTable(http, cfg.MediaTableSas);
+        IMediaTable table = cfg.OpenTable(http);
         if (dry) table = new ReadOnlyMediaTable(table);
         var paths = new Paths(a.Get("prefix") ?? "index/");
         var (detPath, _) = await Models.EnsureBuffaloSAsync(http, CancellationToken.None);

@@ -300,9 +300,9 @@ public static class Commands
         IStore rest = new RestStore(http, cfg.Sas);
         if (a.Has("shadow")) { var od = a.Get("out-local") ?? throw new ArgumentException("--shadow needs --out-local <dir>: the run reads the real store and writes only there"); rest = Shadow = new ShadowStore(rest, od); Console.Error.WriteLine($"indexnode: SHADOW run: reads the real store, writes nothing to it; every write goes under {od}"); }
         var wrapped = StageZipStore.Wrap(rest, Shadow != null ? Path.Combine(Shadow.Dir, "zips") : null);
-        if (!string.IsNullOrWhiteSpace(cfg.MediaTableSas) && !a.Has("no-table"))
+        if (cfg.HasTable && !a.Has("no-table"))
         {
-            IMediaTable table = new RestMediaTable(http, cfg.MediaTableSas);
+            IMediaTable table = cfg.OpenTable(http);
             if (Shadow != null) { var overlay = new ShadowMediaTable(table, Shadow.Dir); MediaTables.Attach(Shadow, overlay); }   // the shadow's table: reads the real one, writes under <out-local>/table/
             else { if (a.Has("out-local")) table = new ReadOnlyMediaTable(table); MediaTables.Attach(rest, table); }          // --out-local without --shadow: local only, a table write throws
         }   // 0.13.37: per-upload facts live in the table `media`
@@ -556,7 +556,7 @@ public static class Commands
     }
 
     /// <summary>0.13.117: the media table of this store, else one from the configured SAS; null when there is none.</summary>
-    static IMediaTable? SourceTableOf(NodeConfig cfg, HttpClient http, IStore store) => (MediaTables.For(store) is { } t && t is not IWriteOnlyMediaTable ? t : null) ?? (string.IsNullOrWhiteSpace(cfg.MediaTableSas) ? null : new RestMediaTable(http, cfg.MediaTableSas));
+    static IMediaTable? SourceTableOf(NodeConfig cfg, HttpClient http, IStore store) => (MediaTables.For(store) is { } t && t is not IWriteOnlyMediaTable ? t : null) ?? (!cfg.HasTable ? null : cfg.OpenTable(http));
 
     public static async Task<int> SourcesAsync(Args a)
     {
@@ -899,7 +899,7 @@ public static class Commands
         using var http = NewHttp();
         IStore rest = new RestStore(http, cfg.Sas);
         var counting = new OpCountingStore(rest, dry);
-        if (!string.IsNullOrWhiteSpace(cfg.MediaTableSas)) { IMediaTable table = new RestMediaTable(http, cfg.MediaTableSas); if (dry) table = new ReadOnlyMediaTable(table); MediaTables.Attach(rest, table); }
+        if (cfg.HasTable) { IMediaTable table = cfg.OpenTable(http); if (dry) table = new ReadOnlyMediaTable(table); MediaTables.Attach(rest, table); }
         var store = StageZipStore.Wrap(counting); var paths = new Paths(a.Get("prefix") ?? "index/");
         var settings = cfg.PreCheck ?? new PreCheckSettings(); var tools = new Tools(http, cfg); var ct = CancellationToken.None;
         var (detPath, recPath) = await Models.EnsureBuffaloSAsync(http, ct);
@@ -1287,7 +1287,7 @@ internal const int StatusMaxPerMin = 2000;
         if (!a.Has("max-per-min")) StatusLimits(StoreMeter.Current.Limits);
         if (a.Has("json")) { Console.WriteLine(StatusSnapshot.Serialize(await StatusSnapshot.BuildAsync(store, paths, now, default))); return 0; }
         Console.WriteLine($"prefix {paths.Prefix}   this node: {cfg.NodeId ?? "(none yet)"}  threads={cfg.EffectiveThreads}");
-        Console.WriteLine(StatusLines.MediaTable(cfg.MediaTableSas, now));
+        Console.WriteLine((string.IsNullOrWhiteSpace(cfg.TableUrl) ? StatusLines.MediaTable(cfg.MediaTableSas, now) : "media table: dh-table Worker " + new Uri(cfg.TableUrl).Host));
 
         var layout = await Repack.CountAsync(Repack.Raw(store), paths, default);
         Console.WriteLine($"\nLayout: {layout.Repacked} repacked, {layout.Loose} loose, {layout.Mixed} mixed (0.10.0 nodes refuse loose and mixed dramas until `indexnode repack --delete-loose` has run){(layout.Loose + layout.Mixed > 0 ? "\n  " + string.Join(" ", layout.LooseIds.Concat(layout.MixedIds).Take(20)) : "")}");
