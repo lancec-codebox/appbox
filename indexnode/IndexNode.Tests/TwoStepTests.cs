@@ -113,12 +113,12 @@ public class TwoStepTests : IDisposable
     public async Task Sub_folders_go_up_as_their_own_upload_with_a_destPrefix_under_index_id()
     {
         Assert.Equal(("a1", null, "video.mp4"), NodeUpload.Split("a1", "video.mp4"));
-        Assert.Equal(("a1.pieces", "index/a1/pieces", "codes.bin"), NodeUpload.Split("a1", "pieces/codes.bin"));
-        Assert.Equal(("a1.search", "index/a1/search", "frames.bin"), NodeUpload.Split("a1", "search/frames.bin"));
+        Assert.Equal(("a1.pieces", "index/videos/a1/pieces", "codes.bin"), NodeUpload.Split("a1", "pieces/codes.bin"));
+        Assert.Equal(("a1.search", "index/videos/a1/search", "frames.bin"), NodeUpload.Split("a1", "search/frames.bin"));
         using var stage = new FakeStage(Path.Combine(root, "stage"), Key); using var http = new HttpClient();
         Item("_stage-test-x1", ("video.mp4", 100), ("pieces/codes.bin", 64));
         await NodeUpload.UploadAsync(new StageClient(http, stage.Url, Key, NoWait), Path.Combine(root, "out"), new UploadOptions(), _ => { }, default);
-        Assert.True(stage.Has("_stage-test-x1", "video.mp4")); Assert.True(stage.Has("_stage-test-x1.pieces", "codes.bin")); Assert.Equal("index/_stage-test-x1/pieces", stage.LastDestPrefix);
+        Assert.True(stage.Has("_stage-test-x1", "video.mp4")); Assert.True(stage.Has("_stage-test-x1.pieces", "codes.bin")); Assert.Equal("index/_stage-test/_stage-test-x1/pieces", stage.LastDestPrefix);
     }
 
     // ---------------------------------------------------------------- multipart
