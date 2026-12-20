@@ -244,6 +244,7 @@ public static class Program
                 "classify" => await ClassifyCommand.RunAsync(a),
                 "availability" => await Commands.AvailabilityAsync(a),
                 "control" => await Commands.ControlAsync(a),
+                "job" => await JobCommand.RunAsync(a),   // `job status`: the per-node status write (docs/listing-step.md)
                 "fleet" => await FleetCommand.RunAsync(a),   // 0.13.158: the check server's fleet control
                 "config" => Commands.Config(a),
                 "browser" => await Commands.BrowserAsync(a),

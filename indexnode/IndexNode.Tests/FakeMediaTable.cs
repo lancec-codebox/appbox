@@ -41,6 +41,11 @@ public sealed class FakeMediaTable : IMediaTableAdmin, IReservableTable
     string? EtagOf(string p, string r) { lock (gate) return rows.TryGetValue((p, r), out var v) ? "W/\"datetime'" + Uri.EscapeDataString(v.Ts.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffffffZ", CultureInfo.InvariantCulture)) + "'\"" : null; }
     /// <summary>Called just before a conditional write: lets a test make another claimer win the row.</summary>
     public Action<string, string>? BeforeConditional;
+    public Task<bool> InsertIfAbsentAsync(string p, string r, JsonObject props, CancellationToken ct)
+    {
+        BeforeConditional?.Invoke(p, r);
+        lock (gate) { Req(); Log.Add(("insert", p, r, (JsonObject)props.DeepClone())); if (rows.ContainsKey((p, r))) { Conflicts++; return Task.FromResult(false); } Put(p, r, props, false); return Task.FromResult(true); }
+    }
     public Task<bool> MergeIfAsync(string p, string r, JsonObject props, string etag, CancellationToken ct) => If(p, r, props, etag, true);
     public Task<bool> ReplaceIfAsync(string p, string r, JsonObject props, string etag, CancellationToken ct) => If(p, r, props, etag, false);
     Task<bool> If(string p, string r, JsonObject props, string etag, bool merge)
