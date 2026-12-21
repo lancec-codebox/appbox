@@ -227,6 +227,12 @@ public class NewFlowTests
     }
 
     [Fact]
+    public async Task Signing_out_forgets_the_token()
+    {
+        var h = Keyed(); await Op(h, """{"op":"ghOut"}"""); Assert.Null(h.Settings["ghToken"]); Assert.Empty(h.HttpCalls);
+    }
+
+    [Fact]
     public async Task Device_flow_reports_denied_and_expired()
     {
         var h = new FakeHost(new FakeTools()); string answer = "";

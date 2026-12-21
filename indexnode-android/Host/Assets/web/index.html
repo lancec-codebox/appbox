@@ -2,7 +2,7 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <!-- The page has its own version: CI publishes it on the rolling release when this number is new, and the app loads the newest page that is newer than the one inside it.
      Raise ui-version with every change to this file; ui-min-host is the oldest app whose bridge this page needs. -->
-<meta name="ui-version" content="0.1.18"><meta name="ui-min-host" content="0.1.8">
+<meta name="ui-version" content="0.2.0"><meta name="ui-min-host" content="0.1.11">
 <title>IndexNode</title>
 <style>
  :root{--bg:#f4f5f7;--card:#fff;--ink:#16181d;--mute:#5d6470;--line:#dfe2e8;--accent:#1f5fbf;--accent-ink:#fff;--ok:#1a7f43;--bad:#b3261e;--warn:#9a5b00;--chip:#e7eaf0;--log-bg:#11141a;--log-ink:#d5d9e0}
@@ -95,20 +95,15 @@
   <div class="btns"><button class="b p" id="run">Run now</button><button class="b" id="stop">Stop</button></div>
   <div class="msg" id="runmsg"></div>
  </div></div>
- <div class="card" id="synccard"><h2>Search sync</h2><div class="pad">
-  <div class="why" id="synclast">Last sync: unknown</div>
-  <div class="btns"><button class="b p" id="syncgo">Sync now</button></div>
-  <div class="msg" id="syncmsg"></div>
- </div></div>
- <div class="card" id="plcard"><h2>Pipeline</h2><div class="pad">
-  <div id="plsum" style="color:var(--mute)">Loading the counts…</div>
-  <div class="seg" style="margin-top:8px"><button class="b on" data-h="24">24 hours</button><button class="b" data-h="72">3 days</button><button class="b" data-h="168">7 days</button><button class="b" id="plload">Refresh</button></div>
-  <div id="pltitle" style="margin-top:10px;font-weight:600"></div>
-  <div id="plchart"></div>
-  <div id="plpoint" style="color:var(--mute);font-size:12px;min-height:16px"></div>
-  <div class="msg" id="plmsg"></div></div>
-  <div id="pltable"></div></div>
-<div class="card" id="rcline"><div class="pad"><a href="#review" id="rcopen" style="color:var(--accent);font-weight:600;text-decoration:none"><span id="rcsum">Recent: …</span> · open</a></div></div>
+  <div class="card" id="qcard"><h2>Queue</h2><div class="pad">
+   <div id="qsum" style="color:var(--mute)">Loading the counts…</div>
+   <div id="qrows"></div>
+   <div class="seg" style="margin-top:8px"><button class="b" id="qload">Refresh</button></div>
+   <div class="msg" id="qmsg"></div></div></div>
+  <div class="card" id="dcard"><h2>Describe</h2><div class="pad">
+   <div id="dsum" style="color:var(--mute)">Loading…</div>
+   <div id="drows"></div>
+   <div class="msg" id="dmsg"></div></div></div>
    <div class="card"><h2>Ready to run</h2><div id="checks"></div></div>
  <div class="card"><h2>Last run</h2><div id="last"></div></div>
  <div class="card"><h2>This phone</h2><div id="phone"></div></div>
@@ -117,70 +112,60 @@
   <pre id="log"></pre>
   <div class="pad"><div class="btns" style="margin-top:8px"><button class="b" id="share">Share</button><button class="b" id="clear">Clear</button></div><div class="msg" id="logmsg"></div></div></div>
 </div>
-<!-- ============ Search (0.1.6) ============ -->
+<!-- ============ Search (0.2.0): pictures on the search Worker ============ -->
 <div class="tab" id="t-search">
- <div class="card"><h2>Describe a scene</h2><div class="pad">
-  <form id="txform" class="txrow" onsubmit="return false"><input type="search" id="txq" maxlength="300" enterkeyhint="search" placeholder="Describe a scene… (a woman in a red dress)" autocomplete="off"><button class="b p" id="txgo">Search</button></form>
-  <div id="txmode"></div><div class="msg" id="txmsg"></div></div></div>
  <div class="card"><h2>Picture</h2><div class="pad">
-  <div class="picrow"><img id="pic" alt="" style="display:none"><div class="grow"><div id="picinfo">Choose a screenshot of a drama, or share one to IndexNode from another app.</div>
-   <div class="btns" style="margin-top:8px"><label class="b" for="file">Choose a picture</label><input type="file" id="file" accept="image/*" hidden></div></div></div>
-  <div class="btns"><button class="b p" id="findscene" disabled>Find the scene</button><button class="b" id="findactors" disabled>Find the actors</button></div>
-  <div class="msg" id="searchmsg"></div></div></div>
+  <div class="empty" id="picinfo" style="padding:0 0 8px">Choose a screenshot or a photo.</div>
+  <img id="pic" alt="" style="display:none;max-width:100%;border-radius:8px">
+  <div class="btns" style="margin-top:8px"><label class="b" for="file">Choose a picture</label><input type="file" id="file" accept="image/*" hidden></div></div></div>
+ <div class="btns"><button class="b p" id="findactors" disabled>Find the actors</button></div>
+ <div class="msg" id="searchmsg"></div>
  <div id="results"></div>
  <div class="card"><h2>Search service</h2><div id="svc"></div>
-  <div class="pad" style="color:var(--mute)">The same service the downloads use. It sleeps when idle; the first search wakes it, which can take a minute.</div></div>
+  <div class="pad" style="color:var(--mute)">Scene search (a picture or a description of a scene) needed the check server, which is gone. The search Worker takes a query vector that the site computes in its page; this app does not compute one yet.</div></div>
 </div>
-<!-- ============ Review (0.1.7): uploads held as AI ============ -->
-<div class="tab" id="t-review">
- <div class="card"><h2>Held as AI</h2><div class="pad">
-  <div id="rvsum" style="color:var(--mute)">Open this tab to load the list.</div>
-  <div class="seg" style="margin-top:8px"><button class="b on" id="rvtodo">To review</button><button class="b" id="rvai">Marked AI</button><button class="b" id="rvlatest">Latest indexed</button></div>
-  <div class="seg" style="margin-top:6px"><button class="b" id="rvsort">Lowest score first</button><button class="b" id="rvload">Refresh</button></div>
-  <input type="search" id="rvq" placeholder="Filter by title or channel" style="margin-top:8px">
-  <div class="msg" id="rvmsg"></div></div></div>
-  <div class="card" id="rccard" style="display:none"><div class="pad">
-    <div id="rcinfo" style="color:var(--mute)">Loading the newest uploads that entered the search index…</div>
-    <div class="seg" style="margin-top:8px"><button class="b on" id="rcnew">Newest</button><button class="b" id="rcby">By source</button><button class="b" id="rc1d">24 h</button></div>
-    <div class="msg" id="rcmsg"></div></div>
-    <div id="rclist" class="rc"></div>
-    <div class="pad"><button class="b" id="rcmore" style="display:none;width:100%">Show more</button></div></div>
- <div id="rvlist"></div>
- <button class="b" id="rvmore" style="display:none;width:100%;margin-bottom:10px">Show more</button>
- <div class="card" id="rvhelp"><div class="pad" style="color:var(--mute)">Real: the hold is released and the verdict is written to the upload's record; a held download is fetched the next time downloads are on. AI: it stays held. Either can be changed later.</div></div>
-</div>
-<!-- ============ Activity ============ -->
+<!-- ============ Sources (0.2.0): the source rows and queue counts of the dh-table Worker ============ -->
 <div class="tab" id="t-sources">
  <div class="card"><h2>Sources</h2><div class="pad">
-  <div id="srsum" style="color:var(--mute)">Open this tab to load the list.</div>
+  <div id="srsum" style="color:var(--mute)">Loading…</div>
   <div class="seg" style="margin-top:8px"><button class="b on" data-m="all">All</button><button class="b" data-m="work">Work waiting</button><button class="b" data-m="trusted">Trusted</button><button class="b" data-m="halted">Halted</button><button class="b" id="srload">Refresh</button></div>
-  <input type="search" id="srq" placeholder="Name, @handle, id or YouTube address" autocomplete="off" autocapitalize="off" spellcheck="false" style="margin-top:8px">
+  <input type="search" id="srq" placeholder="Name, id or YouTube address" autocomplete="off" autocapitalize="off" spellcheck="false" style="margin-top:8px">
   <div class="msg" id="srmsg"></div></div></div>
  <div class="card"><h2>Add a source</h2><div class="pad">
-  <input type="url" id="sraurl" placeholder="YouTube channel, playlist or video address" autocomplete="off" autocapitalize="off" spellcheck="false">
-  <div class="rvb" style="margin-top:8px"><input type="number" class="pri" id="srapri" value="0" min="0" max="999" inputmode="numeric" aria-label="Priority"><button class="b real" id="sradd">Add</button><button class="b" id="sravid">Add videos only</button></div>
+  <input type="url" id="sraurl" placeholder="YouTube channel or playlist address" autocomplete="off" autocapitalize="off" spellcheck="false">
+  <div class="rvb" style="margin-top:8px"><input type="number" class="pri" id="srapri" value="0" min="0" max="999" inputmode="numeric" aria-label="Priority"><button class="b p" id="sradd">Add and list</button></div>
   <div class="msg" id="sramsg"></div></div></div>
  <div id="srlist"></div>
  <div class="pad"><button class="b" id="srmore" style="display:none;width:100%">Show more</button></div>
 </div>
-<!-- ============ Nodes (0.1.13): the fleet, through the check server's /v1/fleet ============ -->
-<div class="tab" id="t-nodes">
- <div class="ndcf" id="ndcf"><b id="ndcft"></b><div id="ndcfs" style="font-size:12px;margin-top:2px">Stops at once. Unfinished work goes back to the queue.</div><div class="btns"><button class="b" id="ndcfgo">Abort</button><button class="b" id="ndcfno">Cancel</button></div></div>
- <div class="card"><h2>Nodes</h2><div class="pad" style="padding-bottom:6px">
-  <div id="ndsum" style="color:var(--mute)">Open this tab to load the fleet.</div>
-  <div class="seg" style="margin-top:8px"><button class="b" id="ndall">Select all</button><button class="b" id="ndnone">None</button><button class="b" id="ndload">Refresh</button></div>
-  <div class="msg" id="ndmsg"></div></div>
-  <div id="ndlist"></div>
-  <div class="pad" style="border-top:1px solid var(--line);padding-top:8px"><div style="display:flex;gap:8px;align-items:center"><span style="flex:1">Start downloaders<small id="ndstarth" style="display:block;color:var(--mute)">New GitHub runs with the settings below</small></span><input type="number" id="ndcount" min="1" max="64" value="4" style="width:4.5em;text-align:right"><button class="b p" id="ndstart">Start</button></div></div></div>
- <div class="card"><h2>Fleet settings</h2>
-  <label class="f"><span>Version<small>latest or x.y.z; downloaders pull it when they start. T4 boxes keep the version their app carries (change it with mkt4.py upgrade)</small></span><input type="text" id="ndver" style="width:7.5em;text-align:right" autocapitalize="off" spellcheck="false"></label>
-  <label class="f"><span>Downloaders per runner</span><input type="number" id="ndper" min="1" max="8"></label>
-  <label class="f"><span>Listing<small>Downloaders run listings (the refresh stage)</small></span><input type="checkbox" id="ndlist1"></label>
-  <label class="f"><span>List allowance<small>List operations per downloader run; 0 = none</small></span><input type="number" id="ndallow" min="0"></label>
-   <label class="f"><span>Check server URL<small>Downloaders report to it (check_url)</small></span><input type="url" id="ndcheck" style="width:12em;text-align:right" autocapitalize="off" spellcheck="false"></label>
-  <label class="f"><span>Dry mode<small>Log the actions; touch neither the T4 queues nor GitHub</small></span><input type="checkbox" id="nddry"></label>
-  <div class="pad"><div class="btns" style="margin-top:0"><button class="b p" id="ndsave">Save fleet settings</button></div><div class="msg" id="ndsmsg"></div></div></div>
- <div class="ndbar"><span class="sp" id="ndsel">Nothing selected</span><button class="b p" id="ndrun" disabled>Run</button><button class="b" id="nddrain" disabled>Drain</button><button class="b" id="ndabort" disabled aria-label="More: abort">…</button></div>
+<!-- ============ Fleet (0.2.0): the two webbox workflows, started from the phone ============ -->
+<div class="tab" id="t-fleet">
+ <div class="card"><h2>GitHub</h2><div class="pad">
+  <div id="ghstate" style="color:var(--mute)">…</div>
+  <div id="ghcode" style="display:none;margin-top:8px"></div>
+  <div class="btns"><button class="b p" id="ghin">Sign in with GitHub</button><button class="b" id="ghout" style="display:none">Sign out</button></div>
+  <div class="msg" id="ghmsg"></div></div></div>
+ <div class="card"><h2>Processing (two-step)</h2><div class="pad" style="color:var(--mute)">fleet-two-step.yml on ref12labs/webbox. A dry run claims nothing and touches neither queue nor store.</div>
+  <label class="f"><span>Nodes<small>1 to 8</small></span><input type="number" id="tscount" min="1" max="8" value="1"></label>
+  <label class="f"><span>Items per node</span><input type="number" id="tsitems" min="1" max="999" value="25"></label>
+  <label class="f"><span>Round<small>lowercase letters and digits</small></span><input type="text" id="tsround" maxlength="20" autocapitalize="off" autocomplete="off" style="width:9em;text-align:right"></label>
+  <label class="f"><span>Dry run<small>On: claim nothing, no queue, no store</small></span><input type="checkbox" id="tsdry" checked></label>
+  <label class="f"><span>Release<small>latest or x.y.z</small></span><input type="text" id="tstag" value="latest" autocapitalize="off" style="width:7em;text-align:right"></label>
+  <div class="pad"><div class="btns" style="margin-top:0"><button class="b p" id="tsgo">Start</button></div><div class="ndcf" id="tsconf" style="display:none"></div><div class="msg" id="tsmsg"></div></div></div>
+ <div class="card"><h2>Last 10 processing runs</h2><div id="tsruns"></div></div>
+ <div class="card"><h2>Downloads</h2><div class="pad" style="color:var(--mute)">fleet-downloaders.yml on ref12labs/webbox. Listing is the first step of each node's run.</div>
+  <label class="f"><span>Run name<small>lowercase letters and digits</small></span><input type="text" id="dlrun" maxlength="20" autocapitalize="off" autocomplete="off" style="width:9em;text-align:right"></label>
+  <label class="f"><span>Nodes<small>1 to 8</small></span><input type="number" id="dlnodes" min="1" max="8" value="4"></label>
+  <label class="f"><span>Listing</span><select id="dllisting"><option value="on" selected>on</option><option value="off">off</option></select></label>
+  <label class="f"><span>List allowance<small>Listing jobs per node; 0 = none</small></span><input type="number" id="dlallow" min="0" value="0"></label>
+  <label class="f"><span>Hours<small>At most 5.4</small></span><input type="number" id="dlhours" min="0.1" max="5.4" step="0.1" value="5.4"></label>
+  <label class="f"><span>Release<small>latest or x.y.z</small></span><input type="text" id="dlver" value="latest" autocapitalize="off" style="width:7em;text-align:right"></label>
+  <label class="f"><span>Regions</span><select id="dlreg"><option value="na" selected>na</option><option value="na,eu">na,eu</option></select></label>
+  <label class="f"><span>Rotate test<small>Start the VPN containers, rotate once, stop: no node</small></span><input type="checkbox" id="dlrot"></label>
+  <label class="f"><span>Test arguments<small>For a test run, e.g. --stages sample --max-jobs 3</small></span><input type="text" id="dltest" autocapitalize="off" autocomplete="off" style="width:12em;text-align:right"></label>
+  <div class="pad"><div class="btns" style="margin-top:0"><button class="b p" id="dlgo">Start</button></div><div class="ndcf" id="dlconf" style="display:none"></div><div class="msg" id="dlmsg"></div></div></div>
+ <div class="card"><h2>Last 10 download runs</h2><div id="dlruns"></div></div>
+ <div class="pad"><div class="btns"><button class="b" id="flrefresh">Refresh the runs</button></div><div class="msg" id="flmsg">Pull down on this tab to refresh.</div></div>
 </div>
 <!-- ============ Setup ============ -->
 
@@ -193,9 +178,16 @@
  <div class="card steps"><div class="head"><span class="n">2</span><h3>Medusa (yt-dlp and ffmpeg)</h3></div>
   <div id="s-medusa"></div>
   <div class="pad"><div class="btns" style="margin-top:0"><button class="b p" id="pair">Pair with Medusa</button></div><div class="msg" id="pairmsg"></div></div></div>
- <div class="card steps"><div class="head"><span class="n">3</span><h3>Check server</h3></div>
-  <div id="s-check"></div>
-  <div class="pad" style="color:var(--mute)">It comes with the setup QR when the desktop has a check server. Without it the phone still downloads from the work queue.</div></div>
+  <div class="card steps"><div class="head"><span class="n">3</span><h3>Workers (table, search, stage)</h3></div>
+   <div id="s-workers"></div>
+   <label class="f"><span>Table address<small>dh-table Worker (D1)</small></span><input type="url" id="wtu" autocapitalize="off" spellcheck="false" style="width:13em;text-align:right"></label>
+   <label class="f"><span>Table key<small>x-table-key</small></span><input type="password" id="wtk" autocomplete="off" placeholder="not changed" style="width:10em;text-align:right"></label>
+   <label class="f"><span>Search address<small>dh-search Worker</small></span><input type="url" id="wsu" autocapitalize="off" spellcheck="false" style="width:13em;text-align:right"></label>
+   <label class="f"><span>Search key<small>x-search-key</small></span><input type="password" id="wsk" autocomplete="off" placeholder="not changed" style="width:10em;text-align:right"></label>
+   <label class="f"><span>Stage address<small>dh-stage Worker (R2 staging)</small></span><input type="url" id="wgu" autocapitalize="off" spellcheck="false" style="width:13em;text-align:right"></label>
+   <label class="f"><span>Stage node key<small>x-node-key: downloads go up through it</small></span><input type="password" id="wgk" autocomplete="off" placeholder="not changed" style="width:10em;text-align:right"></label>
+   <div class="pad"><div class="btns" style="margin-top:0"><button class="b p" id="wsave">Save</button></div><div class="msg" id="wmsg"></div>
+   <div style="color:var(--mute);margin-top:6px">The keys are kept in this app's settings and sent only to their own Worker. The page never shows them again.</div></div></div>
 </div>
 <!-- ============ Settings ============ -->
 <div class="tab" id="t-settings">
@@ -231,7 +223,7 @@
 </div>
 </main>
 <nav>
- <button data-t="status" class="on">Status</button><button data-t="search">Search</button><button data-t="review">Review</button><button data-t="sources">Sources</button><button data-t="nodes">Nodes</button><button data-t="setup">Setup<span class="dot" id="setupdot" style="display:none"></span></button><button data-t="settings">Settings<span class="dot" id="setdot" style="display:none"></span></button>
+ <button data-t="status" class="on">Status</button><button data-t="search">Search</button><button data-t="sources">Sources</button><button data-t="fleet">Fleet</button><button data-t="setup">Setup<span class="dot" id="setupdot" style="display:none"></span></button><button data-t="settings">Settings<span class="dot" id="setdot" style="display:none"></span></button>
 </nav>
 <script>
 const $=id=>document.getElementById(id); let n=0; const pend={};
@@ -245,16 +237,16 @@ const mb=b=>b>0?(b/1048576).toFixed(0)+' MB':'';
 
 // ---- tabs ----
 let tab='status';
-function show(t){tab=t;for(const b of document.querySelectorAll('nav button'))b.classList.toggle('on',b.dataset.t===t);for(const d of document.querySelectorAll('.tab'))d.classList.toggle('on',d.id==='t-'+t);if(location.hash!=='#'+t)location.hash=t;if(t==='status'){log();plOpen();rcLine();}if(t==='settings')diag();if(t==='review')rvOpen();if(t==='sources')srOpen();if(t==='nodes')ndLoad();}
+function show(t){tab=t;for(const b of document.querySelectorAll('nav button'))b.classList.toggle('on',b.dataset.t===t);for(const d of document.querySelectorAll('.tab'))d.classList.toggle('on',d.id==='t-'+t);if(location.hash!=='#'+t)location.hash=t;if(t==='status'){log();qOpen();}if(t==='settings')diag();if(t==='sources')srOpen();if(t==='fleet')flOpen();if(t==='setup')cfgLoad();}
 for(const b of document.querySelectorAll('nav button'))b.onclick=()=>show(b.dataset.t);
-window.onhashchange=()=>{let t=location.hash.slice(1);if(t==='activity')t='status';if(['status','search','review','sources','nodes','setup','settings'].includes(t)&&t!==tab)show(t);};
+window.onhashchange=()=>{let t=location.hash.slice(1);if(t==='activity')t='status';if(t==='review')t='sources';if(t==='nodes')t='fleet';if(['status','search','sources','fleet','setup','settings'].includes(t)&&t!==tab)show(t);};
 
 // ---- state ----
 let S=null, loaded=false, dirty=false;
 const BOOLS=['wifiOnly','chargingOnly','periodic','v1Fallback','noRefresh'], NUMS=['dailyCap','budget','runMax','maxHeight','periodMinutes'];
 for(const k of BOOLS.concat(NUMS,['pluginUrl','uiUrl']))$(k).addEventListener('input',()=>{dirty=true;$('savemsg').textContent='Not saved yet';});
 function net(d){return (d.transport==='wifi'?'Wi-Fi':d.transport==='cellular'?'Mobile data':d.transport==='none'?'No network':d.transport)+(d.via==='vpn'?' through a VPN':d.vpn?' + VPN':'')+(d.metered?' (metered)':'');}
-function lastRun(s){try{const r=JSON.parse(s.lastResult||'null');if(!r)return null;if(r.skipped)return 'Skipped: '+r.skipped;return (r.jobsStarted||0)+' job'+(r.jobsStarted===1?'':'s')+' started'+(r.stages?' · '+r.stages.join(', '):'');}catch(e){return s.lastResult;}}
+function lastRun(s){try{const r=JSON.parse(s.lastResult||'null');if(!r)return null;if(r.skipped)return 'Skipped: '+r.skipped;return (r.jobsStarted||0)+' job'+(r.jobsStarted===1?'':'s')+' started'+(r.done!=null?' · '+r.done+' done'+(r.failed?', '+r.failed+' failed':'')+(r.released?', '+r.released+' released':''):'')+(r.listed?' · '+r.listed+' source(s) listed':'');}catch(e){return s.lastResult;}}
 function paint(s){
  S=s; const c=s.settings, d=s.device, m=s.medusa||{}, u=s.appUpdate||{};
  $('ver').textContent=s.hostVersion+(s.pluginVersion?' · plugin '+s.pluginVersion:'');
@@ -272,22 +264,22 @@ function paint(s){
   +check(!c.wifiOnly||(d.transport==='wifi'||d.transport==='ethernet'),'Network',net(d),c.wifiOnly?'Rule: Wi-Fi only':'Rule: any network')
   +check(!c.chargingOnly||d.charging,'Power',(d.charging?'Charging':'On battery')+' · '+d.battery+'%',c.chargingOnly?'Rule: only while charging':'Rule: any')
   +check(cap?s.doneToday<cap:null,'Today',s.doneToday+(cap?' of '+cap:'')+' downloads',cap?'':'No daily cap')
-  +check(c.checkUrl?true:null,'Check server',c.checkUrl||'None',c.checkUrl?(c.checkToken?'Token set':'No token'):'Work queue only')
+  +check(CFG?!!CFG.tableKey:null,'Table (D1)',CFG?(CFG.tableKey?CFG.tableUrl:'No key'):'…',CFG&&!CFG.tableKey?'Setup, step 3':'')
+   +check(CFG?!!CFG.stageKey:null,'Staging (R2)',CFG?(CFG.stageKey?CFG.stageUrl:'No key'):'…',CFG&&!CFG.stageKey?'Setup, step 3':'')
   +check(s.pluginVersion?!s.pluginError:false,'Plugin',s.pluginVersion?s.pluginVersion+' ('+(s.pluginSource||'')+')':'Not loaded',s.pluginError||'');
  $('last').innerHTML=row('Result',lastRun(s))+(s.lastError?'<div class="row"><span class="k">Error</span><span class="val bad">'+esc(s.lastError)+'</span></div>':'');
  $('phone').innerHTML=row('Model',d.model)+row('Free space',d.freeMb!=null?(d.freeMb>=1024?(d.freeMb/1024).toFixed(1)+' GB':d.freeMb+' MB'):'')+row('Network facts','active '+d.activeTransport+', validated '+d.validated+', metered '+d.metered+', vpn '+d.vpn);
  // setup
  $('s-store').innerHTML=check(!!s.configured,'Store',s.configured?s.storeUrl:'Not set up')+row('Node',s.nodeId,s.nodeName&&s.nodeName!==s.nodeId?s.nodeName:'');
  $('s-medusa').innerHTML=check(m.running!==false,'Medusa app',m.running===false?'Not running':'Running'+(typeof m.running==='string'&&m.running!=='yes'?' '+m.running:''),m.running===false?(m.error||''):'')+check(!!m.paired,'Pairing',m.paired?'Paired':m.pending?'Waiting for your approval in Medusa':'Not paired',s.medusaMode?'API '+s.medusaMode:'');
- $('s-check').innerHTML=check(c.checkUrl?true:null,'Server',c.checkUrl||'None')+row('Token',c.checkUrl?(c.checkToken?'Set':'None'):'');
+ cfgPaint();
  $('setupdot').style.display=(!s.configured||!medOk)?'':'none';
  // settings
  $('app').innerHTML=row('Version',s.hostVersion)+row('Update',u.state==='available'||u.state==='needs-permission'||u.state==='confirm'?'Version '+(u.offer?u.offer.version:'')+' is available':u.state==='current'?'Up to date':u.state==='checking'?'Checking…':u.state==='downloading'?'Downloading…':u.state==='installing'?'Installing…':u.state==='done'?'Updated':u.state==='failed'?'Check failed':'Not checked yet',u.checkedAt?'Checked '+u.checkedAt:'')+(s.ui?row('Page',s.ui.version+(s.ui.source==='downloaded'?' (updated; the app carries '+s.ui.bundled+')':' (the one in the app)'),s.ui.error?'Last check: '+s.ui.error:''):'');
  $('plugin').innerHTML=row('Version',s.pluginVersion||'Not loaded',s.pluginSource||'')+(s.pluginError?'<div class="row"><span class="k">Error</span><span class="val bad">'+esc(s.pluginError)+'</span></div>':'');
  update(u);
  // search: the service line, the wait message of a call in flight, and a picture another app shared
- const q=s.search||{}; $('svc').innerHTML=check(c.checkUrl?true:null,'Address',c.checkUrl||'From the store, when it names one',c.checkUrl?(c.checkToken?'Token set':'No token: searches will be refused'):'The setup carried no check server');
- if(busy&&q.waiting)$('searchmsg').textContent=q.waiting;
+ const q=s.search||{}; $('svc').innerHTML=check(CFG?!!CFG.searchKey:null,'Search Worker',CFG?CFG.searchUrl:'…',CFG&&!CFG.searchKey?'No key: Setup, step 3':'Key set');
  if(q.shared&&!taking)takeShared();
  if(!loaded||!dirty&&tab!=='settings'){loaded=true;for(const k of BOOLS)$(k).checked=!!c[k];for(const k of NUMS)$(k).value=c[k]==null?'':c[k];$('uiUrl').value=c.uiUrl||'';$('pluginUrl').value=c.pluginUrl||'';}
 }
@@ -314,309 +306,168 @@ const go=async()=>{const u=await call('installAppUpdate');return u.message||u.st
 // the reload button: the host loads the page again from its source (the app, or the UI URL) without the cache; a page opened outside the app just reloads
 $('reload').onclick=async()=>{try{await call('reloadUi');}catch(e){location.reload();}};
 
-// ---- search (0.1.6) ----
-// The picture goes to the service through the app (call 'service'); every answer is the service's own JSON. Pictures in answers are JPEGs in base64.
-let pic=null, busy=false, taking=false, run=0;
-const svc=a=>call('service',a);
-// 0.1.8: any route of the service under /v1/: api('GET','/v1/x?y=1'), api('POST','/v1/x',{json:{...}}), api('POST','/v1/x',{image:b64,fields:{...}}). New screens use this, so they need no new app.
-const api=(method,path,extra)=>call('service',Object.assign({method,path},extra||{}));
-// 2026-12-12: Search sync. The service steps the Cloudflare copy sync (page 0.1.17: through the generic api() route, so no new app) (one bounded step per call); repeat until done. The Worker key never reaches the page.
-const syncLine=async()=>{try{const r=await api('POST','/v1/search/sync',{json:{status:true}});$('synclast').textContent='Last sync: index v'+r.version+(r.builtAt?' · '+String(r.builtAt).replace('T',' ').slice(0,16)+' UTC':'')+' · '+r.uploads+' uploads, '+r.removed+' removed';}catch(e){$('synclast').textContent='Last sync: unavailable ('+e.message.replace(/^[A-Za-z]+Exception: /,'')+')';}};
-let syncing=false;
-$('syncgo').onclick=async()=>{if(syncing)return;syncing=true;const b=$('syncgo'),m=$('syncmsg');b.disabled=true;m.className='msg';let steps=0,codes=0,vec=0;try{for(;;){const r=await api('POST','/v1/search/sync',{json:{}});steps++;codes+=r.codesBytes||0;vec+=r.vectorsCopied||0;m.textContent='Step '+steps+': '+(codes/1048576).toFixed(0)+' MB of codes, '+vec+' vectors'+(r.done?' · done':'…');if(r.done)break;if(steps>400)throw new Error('stopped after 400 steps');}m.textContent='Synced in '+steps+' step'+(steps>1?'s':'')+': '+(codes/1048576).toFixed(0)+' MB of codes, '+vec+' vectors';}catch(e){m.className='msg bad';m.textContent=e.message.replace(/^[A-Za-z]+Exception: /,'');}b.disabled=false;syncing=false;syncLine();};
-syncLine();
-const clock=t=>{t=Math.max(0,Math.round(t));return Math.floor(t/3600)+':'+String(Math.floor(t/60)%60).padStart(2,'0')+':'+String(t%60).padStart(2,'0');};
-const yt=(id,t)=>'https://www.youtube.com/watch?v='+encodeURIComponent(id)+(t>0?'&t='+Math.floor(t)+'s':'');
-// page 0.1.11.3 (owner 2026-12-03: "I want to be able to actually just copy it"): a Copy link button beside each video link; one handler for all of them
-const cpy=u=>'<button class="cpy" data-url="'+esc(u)+'">Copy link</button>';
-// page 0.1.15 (indexnode 0.13.164): Mark AI on a scene result or an actor's drama row: the first tap asks, the second hides the drama from search (POST /v1/search/exclude through the 0.1.8 bridge); Undo puts it back. Every button of the drama follows the answer.
-const MARKED=new Set();
-const mai=u=>'<button class="mbtn" data-upload="'+esc(u)+'">'+(MARKED.has(u)?'Undo':'Mark AI')+'</button>';
-const mshow=()=>{for(const m of document.querySelectorAll('.mbtn')){const on=MARKED.has(m.dataset.upload);m.dataset.ask='';m.textContent=on?'Undo':'Mark AI';const c=m.closest('.res');if(c)c.style.opacity=on?'.45':'';}};
-document.addEventListener('click',async e=>{const b=e.target.closest&&e.target.closest('.mbtn');if(!b)return;e.preventDefault();const id=b.dataset.upload,on=MARKED.has(id);
- if(!on&&!b.dataset.ask){b.dataset.ask='1';b.textContent='Tap again: the drama is AI';setTimeout(()=>{if(b.dataset.ask){b.dataset.ask='';b.textContent='Mark AI';}},4000);return;}
- b.disabled=true;b.textContent=on?'Undoing…':'Marking…';
- try{const r=await api('POST','/v1/search/exclude',{json:{upload:id,scope:'drama',exclude:!on,reason:'ai',by:'phone'+(S&&S.nodeName?':'+S.nodeName:'')}});for(const u of (r.uploads&&r.uploads.length?r.uploads:[id]))on?MARKED.delete(u):MARKED.add(u);mshow();
-  b.textContent=on?'Mark AI':'Undo ('+(r.uploads||[]).length+' hidden)';}
- catch(e2){b.dataset.ask='';b.textContent=(on?'Undo':'Mark AI')+' (not saved: '+e2.message.replace(/^[A-Za-z]+Exception: /,'')+')';}
- b.disabled=false;});
-document.addEventListener('click',async e=>{const b=e.target.closest&&e.target.closest('.cpy');if(!b)return;e.preventDefault();const ok=await copyText(b.dataset.url);b.textContent=ok?'Copied':'Copy failed';setTimeout(()=>{b.textContent='Copy link';},1500);});
-const sceneWord=x=>x>=0.52?['Match','ok']:x>=0.46?['Possible','warn']:['Weak',''];
+
+// ---- 0.2.0 helpers ----
+let pic=null, busy=false, taking=false, run=0, CFG=null;
+const P=(op,a)=>call('plugin',Object.assign({op},a||{}));
+const nice=e=>String(e&&e.message||e).replace(/^[A-Za-z]+Exception: /,'').replace(/unknown plugin operation (\w+)/,'This needs plugin 0.2.0 or newer ($1): Settings > Check for a newer plugin.');
+const srVer=(a,b)=>{const x=String(a||'0').split('.').map(Number),y=b.split('.').map(Number);for(let i=0;i<3;i++){if((x[i]||0)!==(y[i]||0))return(x[i]||0)>(y[i]||0);}return true;};
+const ago=iso=>{const d=Date.parse(iso);if(!d)return '';const s=(Date.now()-d)/1000;return s<90?'just now':s<5400?Math.round(s/60)+' min ago':s<172800?Math.round(s/3600)+' h ago':Math.round(s/86400)+' days ago';};
+const plWhen=ago;
+const clock=t=>{t=Math.max(0,Math.round(t||0));const h=Math.floor(t/3600),m=Math.floor(t%3600/60),s=t%60;return (h?h+':'+String(m).padStart(2,'0'):m)+':'+String(s).padStart(2,'0');};
+const yt=(id,t)=>'https://www.youtube.com/watch?v='+encodeURIComponent(id)+(t?'&t='+Math.floor(t)+'s':'');
+const msgOf=(id,text,cls)=>{const e=$(id);if(e){e.className='msg'+(cls?' '+cls:'');e.textContent=text;}};
+const nf=n=>Number(n||0).toLocaleString();
+
+// ---- Workers' settings (Setup, step 3) ----
+async function cfgLoad(){try{CFG=await P('config');cfgPaint();}catch(e){CFG=null;$('s-workers').innerHTML=check(false,'Plugin',nice(e));}}
+function cfgPaint(){const c=CFG;if(!$('s-workers'))return;if(!c){$('s-workers').innerHTML=check(null,'Workers','Reading the settings…');return;}
+  $('s-workers').innerHTML=check(!!c.tableKey,'Table (D1)',c.tableKey?'Key set':'No key','queue, sources, status')+check(!!c.searchKey,'Search',c.searchKey?'Key set':'No key','actors')+check(!!c.stageKey,'Staging (R2)',c.stageKey?'Key set':'No key','downloads go up through it');
+  const set=(id,v)=>{const e=$(id);if(e&&document.activeElement!==e&&!e.dataset.dirty)e.value=v||'';};set('wtu',c.tableUrl);set('wsu',c.searchUrl);set('wgu',c.stageUrl);
+  $('setupdot').style.display=(S&&(!S.configured))||!(c.tableKey&&c.stageKey)?'':'none';}
+for(const id of ['wtu','wsu','wgu','wtk','wsk','wgk'])$(id).addEventListener('input',()=>{$(id).dataset.dirty='1';});
+$('wsave').onclick=async()=>{const a={};const v=id=>$(id).value.trim();
+  const cu=(id,k)=>{if(v(id)&&CFG&&v(id)!==CFG[k])a[k]=v(id);};cu('wtu','tableUrl');cu('wsu','searchUrl');cu('wgu','stageUrl');
+  if(v('wtk'))a.tableKey=v('wtk');if(v('wsk'))a.searchKey=v('wsk');if(v('wgk'))a.stageKey=v('wgk');
+  if(!Object.keys(a).length){msgOf('wmsg','Nothing to save.','');return;}
+  $('wsave').disabled=true;msgOf('wmsg','Saving…','');
+  try{const r=await P('setConfig',a);CFG=r.config;for(const id of ['wtk','wsk','wgk']){$(id).value='';}for(const id of ['wtu','wsu','wgu','wtk','wsk','wgk'])delete $(id).dataset.dirty;cfgPaint();msgOf('wmsg','Saved: '+(r.changed||[]).join(', ')+'.','ok');}
+  catch(e){msgOf('wmsg',nice(e),'bad');}
+  $('wsave').disabled=false;};
+
+// ---- Status: the queue (dh-table Worker) and Describe ----
+const QCOLS=[['waiting','Waiting'],['reserved','Reserved by a node'],['done','Done'],['duplicate','Duplicates'],['unavailable','Unavailable'],['failed','Failed']];
+let qBusy=false,qAt=0;
+async function qLoad(){if(qBusy)return;qBusy=true;msgOf('qmsg','Loading…','');
+  try{const r=await P('status');const t=r.totals||{};
+    $('qsum').textContent=nf(t.total)+' videos in '+nf(r.sources)+' sources · '+nf(t.waiting)+' waiting · '+nf(t.reserved)+' reserved';
+    $('qrows').innerHTML=QCOLS.map(c=>row(c[1],nf(t[c[0]]))).join('')+((r.nodes||[]).length?'<div class="row"><span class="k">Nodes holding work</span><span class="val"></span></div>'+r.nodes.map(n=>row(n.node,nf(n.reserved)+' reserved',n.until?'until '+n.until.slice(11,16)+' UTC':'')).join(''):'');
+    msgOf('qmsg','','');qAt=Date.now();}
+  catch(e){$('qsum').textContent='';$('qrows').innerHTML='';msgOf('qmsg',nice(e),'bad');}
+  qBusy=false;}
+async function dLoad(){try{const r=await P('describe');
+    if(r.source==='none'){$('dsum').textContent=r.reason||'No data yet.';$('drows').innerHTML='';return;}
+    $('dsum').textContent=nf(r.written)+' written · '+nf(r.left)+' left'+(r.etaHours!=null?' · about '+r.etaHours+' h to go':'');
+    $('drows').innerHTML=row('Last hour',nf(r.writtenLastHour))+row('Last 24 hours',nf(r.writtenLast24h))+row('Failed (24 h)',nf(r.failedLast24h))+row('Rate',r.ratePerHour!=null?nf(Math.round(r.ratePerHour))+' per hour':'')+(r.nodes||[]).map(n=>row(n.node,n.active?'active':'idle',(n.version||'')+(n.at?' · '+ago(n.at):''))).join('');msgOf('dmsg','','');}
+  catch(e){$('dsum').textContent='';msgOf('dmsg',nice(e),'bad');}}
+function qOpen(){if(Date.now()-qAt>30000){qLoad();dLoad();}}
+$('qload').onclick=()=>{qLoad();dLoad();};
+
+// ---- Search (dh-search Worker): the actors in a picture ----
 const actorWord=x=>x>=0.62?['Likely the same person','ok']:x>=0.5?['Possible','warn']:['Unlikely',''];
-// at most 1600 px on the long side, as a JPEG: a phone screenshot is several MB as it is, and the service reduces it much further anyway
-async function shrink(blob){const bmp=await createImageBitmap(blob);const k=Math.min(1,1600/Math.max(bmp.width,bmp.height));const cv=document.createElement('canvas');cv.width=Math.round(bmp.width*k);cv.height=Math.round(bmp.height*k);cv.getContext('2d').drawImage(bmp,0,0,cv.width,cv.height);const url=cv.toDataURL('image/jpeg',0.9);return {b64:url.slice(url.indexOf(',')+1),url,w:bmp.width,h:bmp.height};}
-async function setPic(blob,name){try{pic=await shrink(blob);pic.name=name||'picture';$('pic').src=pic.url;$('pic').style.display='';$('picinfo').textContent=pic.name+' · '+pic.w+'×'+pic.h;$('findscene').disabled=$('findactors').disabled=false;$('searchmsg').textContent='';$('results').innerHTML='';}catch(e){$('searchmsg').textContent='That file is not a picture this phone can read.';}}
+async function shrink(blob){const bmp=await createImageBitmap(blob);const k=Math.min(1,1600/Math.max(bmp.width,bmp.height));const cv=document.createElement('canvas');cv.width=Math.round(bmp.width*k);cv.height=Math.round(bmp.height*k);cv.getContext('2d').drawImage(bmp,0,0,cv.width,cv.height);
+  const b=await new Promise(r=>cv.toBlob(r,'image/jpeg',0.85));const url=URL.createObjectURL(b);const buf=new Uint8Array(await b.arrayBuffer());let s='';for(let i=0;i<buf.length;i+=0x8000)s+=String.fromCharCode.apply(null,buf.subarray(i,i+0x8000));return {url,b64:btoa(s),w:cv.width,h:cv.height};}
+async function setPic(blob,name){try{pic=await shrink(blob);pic.name=name||'picture';$('pic').src=pic.url;$('pic').style.display='';$('picinfo').textContent=pic.name+' · '+pic.w+'×'+pic.h;$('findactors').disabled=false;$('searchmsg').textContent='';$('results').innerHTML='';}catch(e){msgOf('searchmsg','That file could not be read as a picture.','bad');}}
 $('file').onchange=()=>{const f=$('file').files[0];if(f)setPic(f,f.name);$('file').value='';};
 async function takeShared(){taking=true;try{const r=await call('takeShared');if(r&&r.image){const bin=atob(r.image),u=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)u[i]=bin.charCodeAt(i);show('search');await setPic(new Blob([u]),r.name);}}catch(e){}taking=false;}
-const fig=(f,id,cls)=>'<figure class="fr'+(cls?' '+cls:'')+'"><a href="'+yt(id,f.t)+'"><div class="bx"><img alt="" src="data:image/jpeg;base64,'+f.jpeg+'">'+(f.box?'<i style="left:'+f.box[0]*100+'%;top:'+f.box[1]*100+'%;width:'+f.box[2]*100+'%;height:'+f.box[3]*100+'%"></i>':'')+'</div><figcaption>'+esc(f.timestamp||clock(f.t))+'</figcaption></a></figure>';
-async function work(btn,what,f){if(busy||!pic)return;busy=true;const mine=++run;$('findscene').disabled=$('findactors').disabled=true;$('searchmsg').className='msg';$('searchmsg').textContent=what;
- try{await f(()=>mine===run);if(mine===run)$('searchmsg').textContent='';}catch(e){$('searchmsg').className='msg bad';$('searchmsg').textContent=e.message.replace(/^[A-Za-z]+Exception: /,'');}
- busy=false;$('findscene').disabled=$('findactors').disabled=!pic;}
-// scene: the hits grouped by upload (best first); the frames around each of the first three are fetched at once, the rest on a tap
-$('findscene').onclick=()=>work('findscene','Searching…',async live=>{
- const r=await svc({op:'search',image:pic.b64,top:40}); if(!live())return; const seen=new Set(), ups=[];
- for(const h of r.hits||[]){if(seen.has(h.upload))continue;seen.add(h.upload);ups.push(h);if(ups.length===6)break;}
- if(!ups.length){$('results').innerHTML='<div class="card"><div class="empty">Nothing in the index looks like this picture.</div></div>';return;}
- $('results').innerHTML=ups.map((h,i)=>{const [w,c]=sceneWord(h.score);return '<div class="card res" id="sc'+i+'"><div class="head"><span class="chip '+c+'">'+w+'</span><span class="t" id="sct'+i+'">'+esc(h.upload)+'</span></div><div class="sub" id="scs'+i+'">at '+clock(h.time)+' · score '+h.score.toFixed(2)+'</div><div class="strip" id="scf'+i+'"></div><div class="links"><a href="'+yt(h.upload,h.time)+'">Open at '+clock(h.time)+'</a>'+cpy(yt(h.upload,h.time))+'<button data-i="'+i+'" class="fbtn"'+(i<3?' style="display:none"':'')+'>Show frames</button><button data-i="'+i+'" class="abtn">Who is in my picture?</button>'+mai(h.upload)+'</div><div id="sca'+i+'"></div></div>';}).join('');
- const frames=async i=>{const h=ups[i];try{const f=await svc({op:'frames',upload:h.upload,at:h.time,around:2,step:3,width:240});const n=f.info||{};$('sct'+i).textContent=n.title||h.upload;$('scs'+i).textContent=(n.channel?n.channel+' · ':'')+'at '+clock(h.time)+(n.duration?' of '+clock(n.duration):'')+' · score '+h.score.toFixed(2);$('scf'+i).innerHTML=(f.frames||[]).map(x=>fig(x,h.upload,x.hit?'hit':'')).join('');const el=$('scf'+i),hit=el.querySelector('.hit');if(hit)el.scrollLeft=hit.offsetLeft-el.offsetLeft-(el.clientWidth-hit.clientWidth)/2;}catch(e){$('scs'+i).textContent+=' · frames: '+e.message;}};
- for(const b of document.querySelectorAll('.fbtn'))b.onclick=()=>{b.style.display='none';frames(+b.dataset.i);};
- for(const b of document.querySelectorAll('.abtn'))b.onclick=async()=>{const i=+b.dataset.i;b.disabled=true;$('sca'+i).innerHTML='<div class="empty">Looking at the faces…</div>';try{const a=await svc({op:'actors',image:pic.b64,upload:ups[i].upload});$('sca'+i).innerHTML=faces(a,'f'+i+'_');wire($('sca'+i));}catch(e){$('sca'+i).innerHTML='<div class="empty bad">'+esc(e.message)+'</div>';}b.disabled=false;};
- for(let i=0;i<Math.min(3,ups.length);i++){if(!live())return;await frames(i);}
-});
-// 0.1.16 text scene search (plugin 0.1.9 "clipSearch": POST /v1/clip/search on the service; the token stays in the plugin). Hits carry upload + time, so they show like picture hits, with the same "frames" call.
-// #txmode is left empty: a later search mode (plot) can put a small switch there.
-const txReady=()=>!!S&&srVer(S.hostVersion,'0.1.11')&&srVer(S.pluginVersion,'0.1.9');
-let txBusy=false;
-async function txSearch(){const q=$('txq').value.trim(),m=$('txmsg');if(!q||txBusy)return;
- if(!txReady()){m.className='msg bad';m.textContent='Text search needs plugin 0.1.9'+(S&&!srVer(S.hostVersion,'0.1.11')?' and app 0.1.11':'')+' or newer: Settings > App > Check for a newer page / plugin.';return;}
- txBusy=true;const mine=++run;$('txgo').disabled=true;m.className='msg';m.textContent='Searching… (the first search may wake the service, up to a couple of minutes)';$('results').innerHTML='';const t0=Date.now();
- try{const r=await call('plugin',{op:'clipSearch',q,k:30,perDrama:1});if(mine!==run)return;
-  const ups=[],seen=new Set();for(const h of r.hits||[]){if(seen.has(h.upload))continue;seen.add(h.upload);ups.push(h);if(ups.length===8)break;}
-  m.className='msg';m.textContent=(r.dramas?'Text search covers '+Number(r.dramas).toLocaleString()+' dramas so far':'Text search covers processed dramas only')+' · '+((Date.now()-t0)/1000).toFixed(1)+' s';
-  if(!ups.length){$('results').innerHTML='<div class="card"><div class="empty">No frame matched that description.</div></div>';return;}
-  $('results').innerHTML=ups.map((h,i)=>'<div class="card res"><div class="head"><span class="chip">#'+(i+1)+'</span><span class="t" id="txt'+i+'">'+esc(h.upload)+'</span></div><div class="sub" id="txs'+i+'">at '+clock(h.t)+' · score '+h.score.toFixed(3)+'</div><div class="strip" id="txf'+i+'"></div><div class="links"><a href="'+yt(h.upload,h.t)+'">Open at '+clock(h.t)+'</a>'+cpy(yt(h.upload,h.t))+'<button data-i="'+i+'" class="txfb"'+(i<3?' style="display:none"':'')+'>Show frames</button>'+mai(h.upload)+'</div></div>').join('');
-  const frames=async i=>{const h=ups[i];try{const f=await svc({op:'frames',upload:h.upload,at:h.t,around:2,step:3,width:240});const n=f.info||{};$('txt'+i).textContent=n.title||h.upload;$('txs'+i).textContent=(n.channel?n.channel+' · ':'')+'at '+clock(h.t)+(n.duration?' of '+clock(n.duration):'')+' · score '+h.score.toFixed(3);$('txf'+i).innerHTML=(f.frames||[]).map(x=>fig(x,h.upload,x.hit?'hit':'')).join('');const el=$('txf'+i),hit=el.querySelector('.hit');if(hit)el.scrollLeft=hit.offsetLeft-el.offsetLeft-(el.clientWidth-hit.clientWidth)/2;}catch(e){$('txs'+i).textContent+=' · frames: '+e.message;}};
-  for(const b of document.querySelectorAll('.txfb'))b.onclick=()=>{b.style.display='none';frames(+b.dataset.i);};
-  for(let i=0;i<Math.min(3,ups.length);i++){if(mine!==run)return;await frames(i);}
- }catch(e){if(mine===run){m.className='msg bad';m.textContent=String(e&&e.message||e).replace(/^[A-Za-z]+Exception: /,'').replace(/unknown plugin operation clipSearch/,'Text search needs plugin 0.1.9 or newer');}}
- finally{txBusy=false;$('txgo').disabled=false;}}
-$('txform').onsubmit=e=>{e.preventDefault();txSearch();return false;};
-// actors: one block per face of the picture; a tap on an actor shows the dramas they are in, and shots from each
-function faces(a,p){const fs=a.faces||[];if(!fs.length)return '<div class="empty">No face was found in the picture.</div>';
- return fs.map((f,k)=>{const own=(f.inUpload||[]).filter(x=>x.actor&&x.cosine>=0.5).slice(0,1), list=own.map(x=>({actor:x.actor,cosine:x.cosine,here:true})).concat((f.actors||[]).filter(x=>!own.some(o=>o.actor===x.actor)));
-  return '<div class="face"><img alt="" src="data:image/jpeg;base64,'+f.jpeg+'"><div class="cands">'+(list.length?list.map(x=>{const [w]=actorWord(x.cosine);return '<button class="cand" data-actor="'+esc(x.actor)+'" data-box="'+p+k+'"><span class="nm">'+esc(x.actor)+'<small>'+w+' ('+x.cosine.toFixed(2)+')'+(x.here?' · in this drama':'')+(x.dramas?' · '+x.dramas+' drama'+(x.dramas===1?'':'s'):'')+'</small></span><span class="go">›</span></button>';}).join(''):'<div class="empty" style="padding:6px 0">Nobody in the index looks like this face.</div>')+'</div></div><div id="'+p+k+'"></div>';}).join('');}
-function wire(root){for(const b of root.querySelectorAll('.cand'))b.onclick=()=>actor(b.dataset.actor,$(b.dataset.box));}
+function faces(a){const fs=a.faces||[];if(!fs.length)return '<div class="empty">No face was found in the picture.</div>';
+  return fs.map((f,k)=>{const list=(f.actors||[]);
+    return '<div class="face"><div class="cands">'+(list.length?list.map(x=>{const [w]=actorWord(x.cosine);return '<button class="cand" data-actor="'+esc(x.actor)+'" data-box="fa'+k+'"><span class="nm">'+esc(x.name||x.actor)+'</span><span class="sub">'+w+' · '+(x.cosine!=null?x.cosine.toFixed(2):'')+(x.dramas?' · '+x.dramas+' dramas':'')+'</span></button>';}).join(''):'<div class="empty">No one in the index looks like this face.</div>')+'</div><div class="fbox" id="fa'+k+'"></div></div>';}).join('');}
 async function actor(id,box){box.innerHTML='<div class="empty">Loading '+esc(id)+'…</div>';
- try{const a=await svc({op:'actor',actor:id});const ds=a.dramas||[];let n=0;
-  box.innerHTML='<div class="empty" style="padding-bottom:4px">'+esc(id)+' appears in '+ds.length+' drama'+(ds.length===1?'':'s')+'</div>'+ds.map(d=>d.uploads.map(u=>{const k=n++;return '<div class="res" style="border-top:1px solid var(--line)"><div class="head"><span class="t">'+esc(u.title||d.title||u.upload)+'</span></div><div class="sub">'+(u.channel?esc(u.channel)+' · ':'')+u.faces+' faces'+(u.duration?' · '+clock(u.duration):'')+'</div><div class="strip" id="'+box.id+'s'+k+'"></div><div class="links"><a href="'+yt(u.upload,0)+'">Open</a>'+cpy(yt(u.upload,0))+mai(u.upload)+'<button class="sbtn" data-k="'+k+'" data-upload="'+esc(u.upload)+'" data-unit="'+esc(u.unit)+'"'+(k<2?' style="display:none"':'')+'>Show shots</button></div></div>';}).join('')).join('');
-  const shots=async b=>{const el=$(box.id+'s'+b.dataset.k);try{const s=await svc({op:'shots',upload:b.dataset.upload,unit:b.dataset.unit,count:6,width:240});el.innerHTML=(s.shots||[]).map(x=>fig(x,b.dataset.upload)).join('')||'<span class="empty" style="padding:0">No shots stored.</span>';}catch(e){el.innerHTML='<span class="empty bad" style="padding:0">'+esc(e.message)+'</span>';}};
-  const bs=[...box.querySelectorAll('.sbtn')];for(const b of bs)b.onclick=()=>{b.style.display='none';shots(b);};for(const b of bs.slice(0,2))await shots(b);
- }catch(e){box.innerHTML='<div class="empty bad">'+esc(e.message)+'</div>';}}
-$('findactors').onclick=()=>work('findactors','Looking at the faces…',async live=>{const a=await svc({op:'actors',image:pic.b64});if(!live())return;$('results').innerHTML='<div class="card"><h2>Faces in the picture</h2>'+faces(a,'fa')+'</div>';wire($('results'));});
+  try{const a=await P('actor',{actor:id});const ds=a.dramas||[];
+    box.innerHTML='<div class="empty" style="padding-bottom:4px">'+esc(a.person&&a.person.name?a.person.name+' · ':'')+esc(id)+' appears in '+ds.length+' drama'+(ds.length===1?'':'s')+'</div>'+ds.slice(0,30).map(d=>(d.uploads||[]).slice(0,1).map(u=>'<div class="res" style="border-top:1px solid var(--line)"><div class="head"><span class="t">'+esc(u.title||d.title||u.upload)+'</span></div><div class="links"><a href="'+esc(yt(u.upload,u.t))+'">Open on YouTube</a></div></div>').join('')).join('');}
+  catch(e){box.innerHTML='<div class="empty bad">'+esc(nice(e))+'</div>';}}
+$('results').addEventListener('click',e=>{const b=e.target.closest&&e.target.closest('.cand');if(b)actor(b.dataset.actor,$(b.dataset.box));});
+$('findactors').onclick=async()=>{if(busy||!pic)return;busy=true;const mine=++run;$('findactors').disabled=true;msgOf('searchmsg','Looking at the faces…','');
+  try{const a=await P('actorSearch',{image:pic.b64,top:5});if(mine!==run)return;$('results').innerHTML='<div class="card"><h2>Faces in the picture</h2>'+faces(a)+'</div>';msgOf('searchmsg','','');}
+  catch(e){msgOf('searchmsg',nice(e),'bad');}
+  busy=false;$('findactors').disabled=!pic;};
 
-// ---- pipeline (page 0.1.10; needs IndexNode 0.13.126 on the service): the counts of every stage, and one of them over time ----
-// GET /v1/stats?hours=N: the counts now and one stored row per quarter hour. Tap a row of the table to draw that count.
-let PL=null, plHours=24, plKey='downloaded', plLoading=false, plAt=0;
-const PLN={unclassified:'Not classified yet',sampleWaiting:'Waiting for a sample',queueWaiting:'Left in the queue from before the walk',sampling:'Being sampled',checkWaiting:'Waiting for the check',downloadReady:'Ready to download',downloading:'Downloading',heldAi:'Held as AI',downloaded:'Downloaded',duplicates:'Duplicates',rejected:'Turned down by classify',halted:'Halted with their source',unavailable:'No longer available',failed:'Failed (other reasons)',
- processWaiting:'Waiting for processing',processing:'Being processed',processed:'Processed',processHeldAi:'Held as AI at processing',describeWaiting:'Waiting for the describe step',actorsWaiting:'Waiting for the actors step',processFailed:'Processing failed',sources:'Sources',sourcesTrusted:'Trusted',sourcesHalted:'Halted',listingsDue:'Listings due'};
-const PLG=[['Downloads',['unclassified','sampleWaiting','sampling','checkWaiting','downloadReady','downloading','heldAi','downloaded','duplicates','rejected','halted','unavailable','failed','queueWaiting']],['Processing',['processWaiting','processing','processed','processHeldAi','describeWaiting','actorsWaiting','processFailed']],['Sources',['sources','sourcesTrusted','sourcesHalted','listingsDue']]];
-const plNum=n=>n==null?'–':Number(n).toLocaleString();
-const plWhen=t=>new Date(t).toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
-const plSeries=k=>((PL&&PL.history)||[]).filter(r=>r[k]!=null).map(r=>[Date.parse(r.t),r[k]]).concat(PL&&PL.counts&&PL.counts[k]!=null?[[Date.parse(PL.at),PL.counts[k]]]:[]);
-function plChart(){const pts=plSeries(plKey), W=320, H=130, L=44, R=8, T=8, B=20; $('pltitle').textContent=(PLN[plKey]||plKey)+', last '+(plHours>=48?(plHours/24)+' days':plHours+' hours'); $('plpoint').textContent='';
- if(pts.length<2){$('plchart').innerHTML='<div class="empty" style="padding:14px 0">'+(pts.length?'Only one reading so far: the graph fills in as the service records one every 15 minutes.':'No readings yet.')+'</div>';return;}
- let lo=Math.min(...pts.map(p=>p[1])), hi=Math.max(...pts.map(p=>p[1])); if(hi===lo){hi=lo+1;lo=Math.max(0,lo-1);} const t0=pts[0][0], t1=pts[pts.length-1][0];
- const x=t=>L+(W-L-R)*(t1===t0?1:(t-t0)/(t1-t0)), y=v=>T+(H-T-B)*(1-(v-lo)/(hi-lo));
- const d=pts.map((p,i)=>(i?'L':'M')+x(p[0]).toFixed(1)+' '+y(p[1]).toFixed(1)).join(' '), last=pts[pts.length-1];
- $('plchart').innerHTML='<svg viewBox="0 0 '+W+' '+H+'" role="img" aria-label="'+esc(PLN[plKey]||plKey)+' over time"><line class="gl" x1="'+L+'" y1="'+y(hi)+'" x2="'+(W-R)+'" y2="'+y(hi)+'"/><line class="gl" x1="'+L+'" y1="'+y(lo)+'" x2="'+(W-R)+'" y2="'+y(lo)+'"/>'
-  +'<text class="ax" x="'+(L-4)+'" y="'+(y(hi)+3)+'" text-anchor="end">'+plNum(hi)+'</text><text class="ax" x="'+(L-4)+'" y="'+(y(lo)+3)+'" text-anchor="end">'+plNum(lo)+'</text>'
-  +'<text class="ax" x="'+L+'" y="'+(H-5)+'">'+esc(plWhen(t0))+'</text><text class="ax" x="'+(W-R)+'" y="'+(H-5)+'" text-anchor="end">now</text>'
-  +'<path class="ln" d="'+d+'"/><circle class="dot" id="pldot" r="4" cx="'+x(last[0]).toFixed(1)+'" cy="'+y(last[1]).toFixed(1)+'"/></svg>';
- const svg=$('plchart').querySelector('svg'); const pick=ev=>{const b=svg.getBoundingClientRect(), px=((ev.touches?ev.touches[0].clientX:ev.clientX)-b.left)/b.width*W; let best=pts[0];for(const p of pts)if(Math.abs(x(p[0])-px)<Math.abs(x(best[0])-px))best=p;
-  const dot=$('pldot');dot.setAttribute('cx',x(best[0]).toFixed(1));dot.setAttribute('cy',y(best[1]).toFixed(1));$('plpoint').textContent=plWhen(best[0])+': '+plNum(best[1]);};
- svg.addEventListener('pointerdown',pick);svg.addEventListener('pointermove',e=>{if(e.pressure>0||e.pointerType==='mouse')pick(e);});}
-function plDraw(){if(!PL)return;const c=PL.counts||{}, h=PL.history||[], f=h[0]||{};
- $('plsum').textContent=plNum(c.sampleWaiting)+' waiting for a sample · '+plNum(c.downloadReady)+' ready to download · '+plNum(c.heldAi)+' held as AI · '+plNum(c.processWaiting)+' waiting for processing';
- $('pltable').innerHTML=PLG.map(g=>'<div class="plg">'+g[0]+'</div>'+g[1].map(k=>{const dlt=f[k]!=null&&c[k]!=null?c[k]-f[k]:null;return '<div class="row plrow'+(k===plKey?' on':'')+'" data-k="'+k+'"><span class="k" style="flex:1">'+esc(PLN[k]||k)+'</span><span class="val" style="text-align:right">'+plNum(c[k])+(dlt?'<span class="d">'+(dlt>0?'+':'−')+plNum(Math.abs(dlt))+'</span>':'')+'</span></div>';}).join('')).join('');
- plChart();}
-async function plLoad(){if(plLoading)return;plLoading=true;$('plmsg').className='msg';
- try{PL=await api('GET','/v1/stats?hours='+plHours);plAt=Date.now();$('plmsg').textContent='';plDraw();}catch(e){$('plmsg').className='msg bad';$('plmsg').textContent=e.message.replace(/^[A-Za-z]+Exception: /,'');if(!PL)$('plsum').textContent='The counts come from the check server.';}plLoading=false;}
-function plOpen(){if(!PL||Date.now()-plAt>55000)plLoad();}
-$('plload').onclick=plLoad;
-for(const b of document.querySelectorAll('#plcard .seg button[data-h]'))b.onclick=()=>{plHours=+b.dataset.h;for(const o of document.querySelectorAll('#plcard .seg button[data-h]'))o.classList.toggle('on',o===b);plLoad();};
-$('pltable').onclick=e=>{const r=e.target.closest('.plrow');if(!r)return;plKey=r.dataset.k;for(const o of document.querySelectorAll('#pltable .plrow'))o.classList.toggle('on',o===r);plChart();$('plcard').scrollIntoView({block:'start',behavior:'smooth'});};
-
-// ---- recent (needs IndexNode 0.13.211 on the service): what is entering the index; GET /v1/index/recent, halt = POST /v1/sources/<id> {halted:true} ----
-  // The service keeps the published catalog of the current index version in memory; this only asks it (never the store). One line per upload; "Halt" on a row halts its source after a second tap.
-  let RC=null, rcMode='new', rcShown=0, rcDay=false, rcLoading=false, RCHALT={}; const RCPAGE=50;
-  const rcAt=t=>t?String(t).slice(5,16).replace('T',' '):'?';
-  const rcMin=s=>s==null?'?':Math.round(s/60)+'m';
-  const rcReal=id=>id&&!String(id).startsWith('channel:')?id:null;
-  const rcHalt=(id,halted,name)=>rcReal(id)?(halted?'<span class="k ho">halted</span>':'<button data-a="rchalt" data-id="'+esc(id)+'" data-name="'+esc(name||id)+'">Halt</button>'):'';
-  const rcRow=r=>'<div class="l" data-id="'+esc(r.id)+'"><span class="w">'+esc(rcAt(r.enteredAt))+'</span><span class="k'+(r.newDrama?'':' cp')+'">'+(r.newDrama?'new':'copy')+'</span>'
-   +'<span class="m"><b>'+esc(r.title||r.id)+'</b> <small>'+esc([r.sourceName||r.channel||'?',r.sourcePriority==null?'':'p'+r.sourcePriority,r.sourceKind==='playlist'&&r.channel?'ch '+r.channel:'',rcMin(r.durationSeconds),r.published?String(r.published).slice(0,10):'',r.aiScore==null?'':'ai '+r.aiScore.toFixed(2),'v'+(r.versionExact?'':'\u2264')+r.indexVersion,r.id].filter(Boolean).join(' \u00b7 '))+'</small></span>'
-   +(r.aiHeld?'<span class="k ho">AI</span>':'')+'<span class="o" data-orientation="'+esc(r.orientation||'')+'"></span>'+rcHalt(r.sourceId,RCHALT[r.sourceId],r.sourceName)+'</div>';
-  const rcSrc=s=>'<div class="l"><span class="n">'+s.count+'</span><span class="m"><b>'+esc(s.name||s.sourceId||'(no source)')+'</b> <small>'+esc([s.kind||'',s.priority==null?'':'p'+s.priority,s.newDramas+' new',s.copies+' copies','newest '+rcAt(s.newestAt)].filter(Boolean).join(' \u00b7 '))+'<br>'+esc(s.sampleTitle||'')+'</small></span>'+rcHalt(s.sourceId,RCHALT[s.sourceId]||s.halted,s.name)+'</div>';
-  function rcDraw(more){const l=(rcMode==='by'?(RC&&RC.sources)||[]:(RC&&RC.rows)||[]);if(!more){rcShown=0;$('rclist').innerHTML='';}
-   const next=l.slice(rcShown,rcShown+RCPAGE);rcShown+=next.length;$('rclist').insertAdjacentHTML('beforeend',next.map(rcMode==='by'?rcSrc:rcRow).join(''));
-   if(!l.length)$('rclist').innerHTML='<div class="empty">'+(RC?'Nothing entered in this span.':'')+'</div>';
-   $('rcmore').style.display=l.length>rcShown?'':'none';$('rcmore').textContent='Show more ('+(l.length-rcShown)+' left)';
-   if(RC)$('rcinfo').textContent='Index v'+RC.version+' \u00b7 '+RC.indexed+' uploads \u00b7 '+(rcMode==='by'?(RC.sources||[]).length+' sources feeding the newest '+RC.count:'the newest '+RC.count+(RC.rows?' \u00b7 '+RC.rows.filter(r=>r.newDrama).length+' new dramas, '+RC.rows.filter(r=>!r.newDrama).length+' copies':''))+(rcDay?' in the last 24 h':'')+' \u00b7 time = when it was processed';}
-  async function rcLoad(){if(rcLoading)return;rcLoading=true;$('rcmsg').className='msg';$('rcmsg').textContent='Loading\u2026';
-   try{const q='?top='+(rcDay?1000:100)+(rcMode==='by'?'&by=source':'')+(rcDay?'&since='+encodeURIComponent(new Date(Date.now()-864e5).toISOString()):'');RC=await api('GET','/v1/index/recent'+q);
-    if(RC.sources)for(const s of RC.sources)if(s.sourceId&&s.halted)RCHALT[s.sourceId]=true;
-    $('rcmsg').textContent='';rcDraw();}
-   catch(e){$('rcmsg').className='msg bad';$('rcmsg').textContent=e.message.replace(/^[A-Za-z]+Exception: /,'');}rcLoading=false;}
-  function rcOpen(){if(!RC)rcLoad();}
-  // Status keeps one line (the entries of the last 24 h; the by-source answer is the short one); it opens Review, Latest indexed
-  async function rcLine(){try{const r=await api('GET','/v1/index/recent?top=1000&by=source&since='+encodeURIComponent(new Date(Date.now()-864e5).toISOString()));$('rcsum').textContent='Recent: '+r.count+(r.count>=1000?'+':'')+' entered in 24 h';}catch(e){$('rcsum').textContent='Recent: indexed uploads';}}
-  $('rcopen').onclick=e=>{e.preventDefault();rvSetMode('latest');show('review');};
-  for(const [id,mode] of [['rcnew','new'],['rcby','by']])$(id).onclick=()=>{rcMode=mode;RC=null;$('rcnew').classList.toggle('on',mode==='new');$('rcby').classList.toggle('on',mode==='by');rcLoad();};
-  $('rc1d').onclick=()=>{rcDay=!rcDay;$('rc1d').classList.toggle('on',rcDay);RC=null;rcLoad();};
-  $('rcmore').onclick=()=>rcDraw(true);
-  $('rclist').onclick=async e=>{const b=e.target.closest('button[data-a="rchalt"]');if(!b){const l=e.target.closest('.l[data-id]');if(l&&!e.target.closest('a'))rcPics(l);return;}const id=b.dataset.id;
-   if(b.dataset.sure!=='1'){b.dataset.sure='1';b.textContent='Halt '+b.dataset.name.slice(0,18)+'?';setTimeout(()=>{if(b.isConnected&&b.dataset.sure==='1'){b.dataset.sure='';b.textContent='Halt';}},4000);return;}
-   b.disabled=true;$('rcmsg').className='msg';$('rcmsg').textContent='Halting\u2026';
-   try{const r=await api('POST','/v1/sources/'+encodeURIComponent(id),{json:{halted:true,reason:'halted from Recent: not the content we want',by:(S&&S.nodeName)||''}});RCHALT[id]=true;
-    $('rcmsg').textContent=((r.changes||[]).join('. ')||'Halted')+'.';if(SR){const x=SR.find(y=>y.id===id);if(x)x.halted=true;}rcDraw();}
-   catch(err){b.disabled=false;$('rcmsg').className='msg bad';$('rcmsg').textContent=err.message.replace(/^[A-Za-z]+Exception: /,'');}};
-
-  // tap a row: the same six frames the holds cards show (/v1/ai/frames: the sample, or the stored frames of an indexed upload); tap again to close
-  async function rcPics(l){const n=l.nextElementSibling;if(n&&n.classList.contains('rcp')){n.remove();return;}const id=l.dataset.id,d=document.createElement('div');d.className='rcp strip';d.style.padding='4px 12px';d.textContent='Loading pictures\u2026';l.after(d);
-   try{const f=await svc({op:'holdframes',upload:id,count:6,width:240});d.innerHTML=(f.frames||[]).map(x=>fig(x,id)).join('')||'<span class="empty" style="padding:0">No pictures stored.</span>';}catch(e){d.innerHTML='<span class="empty bad" style="padding:0">Pictures: '+esc(e.message)+'</span>';}}
-
-  // ---- sources (page 0.1.9; needs IndexNode 0.13.124 on the service): priority, trusted, halt ----
-// The list and every change go through the service (GET /v1/sources, POST /v1/sources/<id>); nothing is decided on the phone.
-let SR=null, SRWALK=null, srMode='all', srShown=0, srLoading=false; const SRPAGE=30;
-const srList=()=>{const q=$('srq').value.trim().toLowerCase();let l=(SR||[]).filter(x=>srMode==='work'?(x.waiting+x.ready+x.unclassified)>0:srMode==='trusted'?x.trusted:srMode==='halted'?x.halted:true);
- if(q){const k=srKeys($('srq').value);l=l.filter(x=>{const h=srHay(x);return k.some(y=>h.includes(y));});}return l;};
-// 0.1.11.4 (IndexNode 0.13.151; owner 2026-12-05: "if I paste a channel URL or the name or whatever into the search box, I want it to actually show up"): the filter takes a name, the name YouTube shows,
-// a @handle, an id, or a pasted YouTube address (its channel id, playlist id or @handle). Case, spaces and dashes do not matter.
+// ---- Sources (source rows and queue counts in D1) ----
+let SR=null, srMode='all', srShown=0, srLoading=false; const SRPAGE=30;
 const srNorm=s=>String(s||'').normalize('NFKC').toLowerCase().replace(/[\s\-_.·|,'"()\[\]]+/g,'');
-const srHay=x=>[x.name,x.title,x.handle,x.id,x.url].map(srNorm).join('\u00a7');
-function srKeys(q){let s=String(q||'').trim();try{s=decodeURIComponent(s);}catch(e){}
- const k=[];let m;
- if(m=s.match(/UC[A-Za-z0-9_-]{22}/))k.push(srNorm(m[0]));
- if(m=s.match(/[?&]list=([A-Za-z0-9_-]+)/))k.push(srNorm(m[1]));
- if(m=s.match(/youtube\.com\/(@[^\/?#\s]+)/i))k.push(srNorm(m[1]));
- if(!k.length&&!/^https?:\/\//i.test(s)){const n=srNorm(s);if(n)k.push(n);}
- return k;}
-// 0.1.10.3 (IndexNode 0.13.132; owner, 2026-12-02: "it says that there are 25 things listed, it doesn't account for all of those 25"): every upload of a source in exactly one place.
-// The list gives the uploads whose queue entries record the source; for a source with member rows in the table the card then asks for its members' places, which add up to what was listed
-// (a playlist's videos are often queued under their channels).
-const SRP=[['notQueued','not queued'],['unavailable','no longer available'],['unclassified','not classified yet'],['turnedDown','turned down'],['waiting','waiting for a sample'],['checking','sample being checked'],['ready','ready to download'],['heldAi','held as AI'],['duplicate','duplicates'],['downloaded','waiting for processing'],['processing','being processed'],['processed','processed'],['failed','failed'],['halted','halted'],['processedNowUnavailable','of the processed no longer available']];
-const srParts=a=>SRP.filter(p=>a[p[0]]>0).map(p=>a[p[0]]+' '+p[1]).join(' · ');
-function srAcct(x){if(x.memberAccount)return x.memberAccount.listed+' listed: '+(srParts(x.memberAccount.account)||'none')+(x.memberAccount.gone?' ('+x.memberAccount.gone+' no longer on YouTube)':'');
- if(!x.account)return x.waiting+' waiting for a sample · '+x.ready+' ready to download · '+x.heldAi+' held as AI · '+x.unclassified+' not classified yet';
- const n=Object.entries(x.account).filter(e=>e[0]!=='processedNowUnavailable').reduce((a,b)=>a+b[1],0);return n?n+' queued for this source: '+srParts(x.account):'Nothing is queued for this source.';}
-let srAcctBusy=false;
-async function srAccounts(){if(srAcctBusy||!SR)return;srAcctBusy=true;
- try{for(const c of Array.from(document.querySelectorAll('#srlist .src'))){const x=SR.find(y=>y.id===c.dataset.id);if(!x||!x.lastResult||x.memberAccount||x.memberAsked)continue;x.memberAsked=true;
-  try{const r=await api('GET','/v1/sources/'+encodeURIComponent(x.id)+'/account');if(r&&r.account){x.memberAccount=r;const d=$('sr_'+x.id);const t=d&&d.querySelector('.counts');if(t)t.textContent=srAcct(x);}}catch(e){}}}
- finally{srAcctBusy=false;}}
-const srVer=(a,b)=>{const x=String(a||'0').split('.').map(Number),y=b.split('.').map(Number);for(let i=0;i<3;i++){if((x[i]||0)!==(y[i]||0))return(x[i]||0)>(y[i]||0);}return true;};
-const srDirect=()=>!!S&&srVer(S.hostVersion,'0.1.11')&&srVer(S.pluginVersion,'0.1.6');
+const srHay=x=>[x.name,x.id,x.url].map(srNorm).join('\u00a7');
+function srKeys(q){let s=String(q||'').trim();try{s=decodeURIComponent(s);}catch(e){}const k=[];let m;
+  if(m=s.match(/UC[A-Za-z0-9_-]{22}/))k.push(srNorm(m[0]));if(m=s.match(/[?&]list=([A-Za-z0-9_-]+)/))k.push(srNorm(m[1]));if(m=s.match(/youtube\.com\/(@[^\/?#\s]+)/i))k.push(srNorm(m[1]));
+  if(!k.length&&!/^https?:\/\//i.test(s)){const n=srNorm(s);if(n)k.push(n);}return k;}
+const srList=()=>{let l=(SR||[]).filter(x=>srMode==='work'?x.waiting>0:srMode==='trusted'?x.trusted:srMode==='halted'?x.halted:true);
+  const q=$('srq').value.trim();if(q){const k=srKeys(q);l=l.filter(x=>{const h=srHay(x);return k.some(y=>h.includes(y));});}return l;};
+const srCounts=x=>[x.waiting+' waiting',x.reserved?x.reserved+' reserved':'',x.done+' done',x.duplicate?x.duplicate+' duplicates':'',x.unavailable?x.unavailable+' unavailable':'',x.failed?x.failed+' failed':''].filter(Boolean).join(' · ');
 const srCard=x=>'<div class="card res src" id="sr_'+esc(x.id)+'" data-id="'+esc(x.id)+'">'
- +'<div class="trow">'+(x.thumb?'<img loading="lazy" alt="" src="https://i.ytimg.com/vi/'+encodeURIComponent(x.thumb)+'/mqdefault.jpg">':'')+'<div class="t">'+esc(x.name||x.id)+'</div></div>'
- +(x.handle||(x.title&&x.title!==x.name)?'<div class="sub">'+esc([x.handle,x.title&&x.title!==x.name?x.title:''].filter(Boolean).join(' \u00b7 '))+'</div>':'')
- +'<div class="head">'+(x.halted?'<span class="chip bad">Halted</span>':'')+(x.trusted?'<span class="chip ok">Trusted</span>':'')+(x.listingQueued?'<span class="chip warn">Listing queued</span>':'')+'<span class="chip">Priority '+x.priority+'</span>'+(x.walk?'<span class="chip">Walk #'+x.walk+'</span>':'')+'</div>'
- +'<div class="sub">'+esc([x.kind,x.subscribers?x.subscribers.toLocaleString()+' subscribers':'',x.members!=null?x.members+' listed':'',x.lastListed?'last listed '+plWhen(x.lastListed):'never listed',x.schedule?'schedule '+x.schedule:''].filter(Boolean).join(' · '))+'</div>'
- +(x.lastResult?'<div class="sub">'+esc('Last listing: '+x.lastResult)+'</div>':'')
- +'<div class="counts">'+esc(srAcct(x))+'</div>'
- +'<div class="links"><a href="'+esc(x.url)+'">Open on YouTube</a></div>'
- +(x.halted?'':'<div class="rvb"><button class="b" data-a="list">Queue a listing</button><button class="b" data-a="listhere">List on this phone</button></div>')
- +'<div class="rvb"><button class="b'+(x.trusted?'':' real')+'" data-a="trust">'+(x.trusted?'Remove trust':'Trust')+'</button><input type="number" class="pri" value="'+x.priority+'" min="0" max="999" inputmode="numeric" aria-label="Priority"><button class="b" data-a="pri">Set priority</button><button class="b'+(x.halted?' real':' ai')+'" data-a="halt">'+(x.halted?'Resume':'Halt')+'</button></div>'
- +'<div class="msg">'+(x.haltReason?esc(x.haltReason):'')+'</div></div>';
-function srSum(){if(!SR)return;const w=SR.reduce((a,x)=>a+x.waiting,0),r=SR.reduce((a,x)=>a+x.ready,0);$('srsum').textContent=SR.length+' sources · '+SR.filter(x=>x.trusted).length+' trusted · '+SR.filter(x=>x.halted).length+' halted · '+w+(SRWALK?' uploads left in the queue from before the walk · ':' uploads waiting for a sample · ')+r+' ready to download'+(SRWALK==null?'':SRWALK?' · work is handed out in this order (the walk is on)':' · the walk is off: work goes by the priority on each upload');}
+  +'<div class="trow"><div class="t">'+esc(x.name||x.id)+'</div></div>'
+  +'<div class="head">'+(x.halted?'<span class="chip bad">Halted</span>':'')+(x.trusted?'<span class="chip ok">Trusted</span>':'')+'<span class="chip">Priority '+x.priority+'</span></div>'
+  +'<div class="sub">'+esc([x.kind,x.subscribers?nf(x.subscribers)+' subscribers':'',x.members!=null?x.members+' listed':'',x.lastListed?'last listed '+ago(x.lastListed):'never listed',x.schedule?'schedule '+x.schedule:''].filter(Boolean).join(' · '))+'</div>'
+  +(x.lastResult?'<div class="sub">'+esc('Last listing: '+x.lastResult)+'</div>':'')
+  +'<div class="counts">'+esc(srCounts(x))+'</div>'
+  +(x.url?'<div class="links"><a href="'+esc(x.url)+'">Open on YouTube</a></div>':'')
+  +(x.halted?'':'<div class="rvb"><button class="b" data-a="listhere">List on this phone</button><button class="b" data-a="listnow">Make it due now</button></div>')
+  +'<div class="rvb"><button class="b'+(x.trusted?'':' real')+'" data-a="trust">'+(x.trusted?'Remove trust':'Trust')+'</button><input type="number" class="pri" value="'+x.priority+'" min="0" max="999" inputmode="numeric" aria-label="Priority"><button class="b" data-a="pri">Set priority</button><button class="b'+(x.halted?' real':' ai')+'" data-a="halt">'+(x.halted?'Resume':'Halt')+'</button></div>'
+  +'<div class="msg">'+(x.haltReason?esc(x.haltReason):'')+'</div></div>';
+function srSum(){if(!SR)return;const w=SR.reduce((a,x)=>a+x.waiting,0);$('srsum').textContent=SR.length+' sources · '+SR.filter(x=>x.trusted).length+' trusted · '+SR.filter(x=>x.halted).length+' halted · '+nf(w)+' videos waiting';}
 function srDraw(more){const l=srList();if(!more){srShown=0;$('srlist').innerHTML='';}
- const next=l.slice(srShown,srShown+SRPAGE);srShown+=next.length;$('srlist').insertAdjacentHTML('beforeend',next.map(srCard).join(''));
- if(!l.length)$('srlist').innerHTML='<div class="card"><div class="empty">'+(SR&&SR.length?'Nothing matches.':'No sources.')+'</div></div>';
- $('srmore').style.display=l.length>srShown?'':'none';$('srmore').textContent='Show more ('+(l.length-srShown)+' left)';srSum();srAccounts();}
-async function srLoad(){if(srLoading)return;srLoading=true;$('srmsg').className='msg';$('srmsg').textContent='Loading the list…';
- try{const r=await api('GET','/v1/sources');SR=r.sources||[];SRWALK=r.walk==null?null:!!r.walk;
-  // 0.1.10.2 (IndexNode 0.13.129): the list is in the order of the source walk (priority, then video / playlist / channel, then subscribers); halted sources last
-  if(SR.some(x=>x.walk))SR.sort((a,b)=>(a.walk||1e9)-(b.walk||1e9));
-  $('srmsg').textContent='';srDraw();}catch(e){$('srmsg').className='msg bad';$('srmsg').textContent=e.message.replace(/^[A-Za-z]+Exception: /,'');}srLoading=false;}
+  const next=l.slice(srShown,srShown+SRPAGE);srShown+=next.length;$('srlist').insertAdjacentHTML('beforeend',next.map(srCard).join(''));
+  if(!l.length)$('srlist').innerHTML='<div class="card"><div class="empty">'+(SR&&SR.length?'Nothing matches.':'No sources.')+'</div></div>';
+  $('srmore').style.display=l.length>srShown?'':'none';$('srmore').textContent='Show more ('+(l.length-srShown)+' left)';srSum();}
+async function srLoad(){if(srLoading)return;srLoading=true;msgOf('srmsg','Loading the list…','');
+  try{const r=await P('sources');SR=r.sources||[];msgOf('srmsg','','');srDraw();}catch(e){msgOf('srmsg',nice(e),'bad');}srLoading=false;}
 function srOpen(){if(!SR)srLoad();else srDraw();}
-// 0.1.11.1 (IndexNode 0.13.135, plugin 0.1.7; owner 2026-12-02: "the ability to add a source in the mobile app"). With app 0.1.11 the phone asks Medusa what the address is (so a @handle works)
-// and lists the new source at once; an older app sends the address to the service, which takes a /channel/UC... or playlist?list=... address and leaves the first listing to a node.
-const srCanAdd=()=>!!S&&srVer(S.hostVersion,'0.1.11')&&srVer(S.pluginVersion,'0.1.7');
-$('sradd').onclick=async()=>{const u=$('sraurl').value.trim(),m=$('sramsg'),p=parseInt($('srapri').value,10)||0;
- if(!/^https?:\/\/\S+$/i.test(u)){m.className='msg bad';m.textContent='Paste the address of a YouTube channel or playlist.';return;}
- if(p<0||p>999){m.className='msg bad';m.textContent='Give a priority from 0 to 999.';return;}
- $('sradd').disabled=true;m.className='msg';m.textContent=srCanAdd()?'Asking Medusa what this is, then listing it…':'Sending it to the service…';
- try{const r=srCanAdd()?await call('plugin',{op:'addSource',url:u,priority:p}):await api('POST','/v1/sources',{json:{url:u,priority:p,by:(S&&S.nodeName)||''}});
-  m.className='msg ok';m.textContent=(r.added?'Added ':'Already a source: ')+(r.name||r.id)+(r.added?' at priority '+r.priority:'')+'. '
-   +(r.listed!=null?r.listed+' listed through Medusa'+(r.result?' ('+r.result+')':'')+'.':r.listError?'Not listed yet: '+r.listError:r.added?'Its first listing is queued for a node.':'');
-  $('sraurl').value='';if(r.id){$('srq').value=r.id;srMode='all';for(const o of document.querySelectorAll('#t-sources .seg button[data-m]'))o.classList.toggle('on',o.dataset.m==='all');}await srLoad();}   // 0.1.11.4: the list shows the source that was added or was there already
- catch(e){m.className='msg bad';m.textContent='Not added: '+String(e&&e.message||e).replace(/^[A-Za-z]+Exception: /,'');}
- $('sradd').disabled=false;};
-// 0.1.11.2 (IndexNode 0.13.140, plugin 0.1.8; owner 2026-12-03: "add videos from a source without adding a source"): Medusa lists the address, the service queues each video
-// by hand at the priority given (one-video sources of that priority: a batch comes out mixed, by video id). No source is made. Needs plugin 0.1.8.
-$('sravid').onclick=async()=>{const u=$('sraurl').value.trim(),m=$('sramsg'),p=parseInt($('srapri').value,10)||0;
- if(!/^https?:\/\/\S+$/i.test(u)){m.className='msg bad';m.textContent='Paste the address of a YouTube playlist, channel or video.';return;}
- if(p<0||p>999){m.className='msg bad';m.textContent='Give a priority from 0 to 999.';return;}
- if(!S||!srVer(S.pluginVersion,'0.1.8')){m.className='msg bad';m.textContent='This needs plugin 0.1.8 or newer.';return;}
- $('sravid').disabled=$('sradd').disabled=true;m.className='msg';m.textContent='Listing it through Medusa, then queueing the videos (no source is added)…';
- try{const r=await call('plugin',{op:'addVideos',url:u,priority:p});
-  m.className='msg ok';m.textContent=(r.name?r.name+': ':'')+r.listed+' listed, '+r.added+' added at priority '+r.priority+', '+r.existed+' already queued. They go to the classifier, then the sample.';
-  $('sraurl').value='';}
- catch(e){m.className='msg bad';m.textContent='Not added: '+String(e&&e.message||e).replace(/^[A-Za-z]+Exception: /,'');}
- $('sravid').disabled=$('sradd').disabled=false;};
-$('srload').onclick=srLoad; $('srmore').onclick=()=>srDraw(true); $('srq').oninput=()=>srDraw();
+$('sradd').onclick=async()=>{const u=$('sraurl').value.trim(),p=parseInt($('srapri').value,10)||0;
+  if(!/^https?:\/\/\S+$/i.test(u)){msgOf('sramsg','Paste the address of a YouTube channel or playlist.','bad');return;}
+  if(p<0||p>999){msgOf('sramsg','Give a priority from 0 to 999.','bad');return;}
+  $('sradd').disabled=true;msgOf('sramsg','Asking Medusa what this is, then listing it…','');
+  try{const r=await P('addSource',{url:u,priority:p});
+    msgOf('sramsg',(r.added?'Added ':'Already a source: ')+(r.name||r.id)+(r.added?' at priority '+r.priority:'')+'. '+(r.listed!=null?r.listed+' listed through Medusa'+(r.result?' ('+r.result+')':'')+'.':r.listError?'Not listed yet: '+r.listError:''),'ok');
+    $('sraurl').value='';if(r.id){$('srq').value=r.id;srMode='all';for(const o of document.querySelectorAll('#t-sources .seg button[data-m]'))o.classList.toggle('on',o.dataset.m==='all');}await srLoad();}
+  catch(e){msgOf('sramsg','Not added: '+nice(e),'bad');}
+  $('sradd').disabled=false;};
+$('srload').onclick=srLoad;$('srmore').onclick=()=>srDraw(true);$('srq').oninput=()=>srDraw();
 for(const b of document.querySelectorAll('#t-sources .seg button[data-m]'))b.onclick=()=>{srMode=b.dataset.m;for(const o of document.querySelectorAll('#t-sources .seg button[data-m]'))o.classList.toggle('on',o===b);srDraw();};
-// 0.1.10.1: what happens after "Queue a listing" / "List on this phone" (owner, 2026-12-02: "it says that it's going to do it but then you don't really see anything else").
-// Every 8 s the list is read again: the card says queued / taken / listed with the listing's own result, and for "on this phone" what the phone's run is doing.
-const srWatch={};
-function srFollow(id,here,before){clearInterval(srWatch[id]);const t0=Date.now();
- const say=(t,cls)=>{const c=$('sr_'+id);if(c){const m=c.querySelector('.msg');m.className='msg'+(cls?' '+cls:'');m.textContent=t;}};
- const phone=()=>!here||!S?'':' This phone: '+(!S.configured?'not set up':S.running?(S.job||S.state||'running'):S.whyNot?'not running ('+S.whyNot+')':'idle')+'.';
- srWatch[id]=setInterval(async()=>{const secs=Math.round((Date.now()-t0)/1000);
-  try{const r=await api('GET','/v1/sources');SR=r.sources||SR;}catch(e){say('Could not read the list ('+e.message.replace(/^[A-Za-z]+Exception: /,'')+'); trying again.'+phone());return;}
-  const x=SR.find(y=>y.id===id);if(!x){clearInterval(srWatch[id]);return;}
-  if((x.lastListed||'')>before){clearInterval(srWatch[id]);const c=$('sr_'+id);if(c)c.outerHTML=srCard(x);say('Listed '+plWhen(x.lastListed)+(x.lastResult?': '+x.lastResult:'')+'.','ok');srSum();return;}
-  if(secs>900){clearInterval(srWatch[id]);say('Not listed after 15 minutes. '+(x.listingQueued?'It is still queued: no node that lists has asked for work.':'A node took it but no result has come back.')+phone(),'bad');return;}
-  say((x.listingQueued?'Queued; waiting for a node to take it':'A node has taken it; waiting for its result')+' ('+(secs<90?secs+' s':Math.round(secs/60)+' min')+').'+phone());},8000);}
-
 $('srlist').onclick=async e=>{const b=e.target.closest('button[data-a]');if(!b||!SR)return;const c=b.closest('.src'),id=c.dataset.id,x=SR.find(y=>y.id===id),m=c.querySelector('.msg');if(!x)return;
- let body;
- const here=b.dataset.a==='listhere';
- // 0.1.11.0 (app 0.1.11 + plugin 0.1.6 + IndexNode 0.13.133; owner 2026-12-02): "List on this phone" is direct: the phone asks Medusa for the source's full listing and hands it to the service,
- // which writes the table. No queue item, no node run. An older app or plugin falls back to the old way (the listing is queued and this phone's run started).
- if(here&&srDirect()){for(const y of c.querySelectorAll('button'))y.disabled=true;m.className='msg';m.textContent='Asking Medusa for the full listing…';
-  try{const r=await call('plugin',{op:'listSource',id});let nx=null;try{nx=((await api('GET','/v1/sources')).sources||[]).find(y=>y.id===id);}catch(e2){}
-   if(nx){delete x.memberAccount;delete x.memberAsked;Object.assign(x,nx);}
-   c.outerHTML=srCard(x);const n2=$('sr_'+id);if(n2){const nm=n2.querySelector('.msg');nm.className='msg ok';nm.textContent='Listed '+r.listed+' through Medusa'+(r.result?': '+r.result:'')+'.';}srSum();srAccounts();}
-  catch(e){for(const y of c.querySelectorAll('button'))y.disabled=false;m.className='msg bad';m.textContent='Not listed: '+String(e&&e.message||e).replace(/^[A-Za-z]+Exception: /,'');}
-  return;}   // 0.1.9.2: "Queue a listing" only queues it (any node that lists takes it); "List on this phone" also starts this phone's run
- if(b.dataset.a==='list'||here)body={listNow:true};   // 0.1.9.1 (needs IndexNode 0.13.125): the listing is made due now; this phone then starts a run, which lists through Medusa unless a downloader got there first
- else if(b.dataset.a==='trust')body={trusted:!x.trusted};
- else if(b.dataset.a==='pri'){const p=parseInt(c.querySelector('.pri').value,10);if(isNaN(p)||p<0||p>999){m.className='msg bad';m.textContent='Give a priority from 0 to 999.';return;}body={priority:p};}
- else{if(!x.halted&&b.dataset.sure!=='1'){b.dataset.sure='1';b.textContent='Tap again to halt';setTimeout(()=>{if(b.isConnected&&b.dataset.sure==='1'){b.dataset.sure='';b.textContent='Halt';}},4000);return;}body={halted:!x.halted};}
- body.by=(S&&S.nodeName)||'';
- for(const y of c.querySelectorAll('button'))y.disabled=true;m.className='msg';m.textContent='Saving…';
- try{const r=await api('POST','/v1/sources/'+encodeURIComponent(id),{json:body});if(r.source)Object.assign(x,r.source);
-  let said=(r.changes||[]).join('. ');
-  if(body.listNow){if(here)call('runNow').catch(()=>{});said=here?'Asked. Starting this phone\'s run (app 0.1.11 with plugin 0.1.6 lists directly instead: update in Settings)':'Asked. Waiting for a node that lists';srFollow(id,here,x.lastListed||'');}
-  c.outerHTML=srCard(x);const n=$('sr_'+id);if(n){const nm=n.querySelector('.msg');nm.textContent=said?said.charAt(0).toUpperCase()+said.slice(1)+'.':'Saved.';}srSum();}
- catch(err){m.className='msg bad';m.textContent=err.message.replace(/^[A-Za-z]+Exception: /,'');for(const y of c.querySelectorAll('button'))y.disabled=false;}};
+  const lock=v=>{for(const y of c.querySelectorAll('button'))y.disabled=v;};
+  if(b.dataset.a==='listhere'){lock(true);m.className='msg';m.textContent='Asking Medusa for the full listing…';
+    try{const r=await P('listSource',{id});const nx=((await P('sources')).sources||[]).find(y=>y.id===id);if(nx)Object.assign(x,nx);c.outerHTML=srCard(x);const n2=$('sr_'+id);if(n2){const nm=n2.querySelector('.msg');nm.className='msg ok';nm.textContent='Listed '+r.listed+' through Medusa'+(r.result?': '+r.result:'')+'.';}srSum();}
+    catch(e2){lock(false);m.className='msg bad';m.textContent='Not listed: '+nice(e2);}return;}
+  let body;
+  if(b.dataset.a==='listnow')body={listNow:true};
+  else if(b.dataset.a==='trust')body={trusted:!x.trusted};
+  else if(b.dataset.a==='pri'){const p=parseInt(c.querySelector('.pri').value,10);if(isNaN(p)||p<0||p>999){m.className='msg bad';m.textContent='Give a priority from 0 to 999.';return;}body={priority:p};}
+  else{if(!x.halted&&b.dataset.sure!=='1'){b.dataset.sure='1';b.textContent='Tap again to halt';setTimeout(()=>{if(b.isConnected&&b.dataset.sure==='1'){b.dataset.sure='';b.textContent='Halt';}},4000);return;}body={halted:!x.halted};}
+  body.id=id;body.by=(S&&S.nodeName)||'';lock(true);m.className='msg';m.textContent='Saving…';
+  try{const r=await P('sourceSet',body);if(body.trusted!=null)x.trusted=body.trusted;if(body.priority!=null)x.priority=body.priority;if(body.halted!=null){x.halted=body.halted;x.haltReason=body.halted?'halted from the phone':'';}
+    const said=(r.changes||[]).join('. ');c.outerHTML=srCard(x);const n=$('sr_'+id);if(n)n.querySelector('.msg').textContent=said?said.charAt(0).toUpperCase()+said.slice(1)+'.':'Saved.';srSum();}
+  catch(err){lock(false);m.className='msg bad';m.textContent=nice(err);}};
 
-// ---- review (0.1.7): the uploads held as AI ----
-// The list comes from the service (the queues as they are now); a verdict goes back through it and is written to the store there, as `indexnode ai set` does.
-let RV=null, RVINFO='', rvMode='todo', rvSort='score', rvShown=0, rvLoading=false, rvPump=false; const RVPAGE=20, rvPics={}, rvWant=[];
-const rvList=()=>{const q=$('rvq').value.trim().toLowerCase();let l=(RV||[]).filter(h=>rvMode==='ai'?h.verdict==='ai':(!h.verdict||h.now));
- if(q)l=l.filter(h=>((h.title||'')+' '+(h.channel||'')+' '+h.upload).toLowerCase().includes(q));if(rvSort==='new')l=l.slice().sort((a,b)=>(b.heldAt||'').localeCompare(a.heldAt||''));return l;};
-const rvButtons=h=>h.verdict?'<span class="chip '+(h.verdict==='real'?'ok':'bad')+'">Marked '+(h.verdict==='real'?'real':'AI')+'</span><button class="b" data-v="'+(h.verdict==='real'?'ai':'real')+'">Change to '+(h.verdict==='real'?'AI':'real')+'</button>':'<button class="b real" data-v="real">Real</button><button class="b ai" data-v="ai">AI</button>';
-const rvCard=h=>'<div class="card res rvc" id="rv_'+h.upload+'" data-id="'+h.upload+'"><div class="head"><span class="chip '+(h.score>=0.8?'bad':'warn')+'">AI '+(h.score==null?'?':h.score.toFixed(2))+'</span><span class="t">'+esc(h.title||h.upload)+'</span></div><div class="sub">'+esc([h.channel,h.duration?clock(h.duration):'',h.heldAt?'held '+h.heldAt.slice(5,10):'',(h.held||[]).map(x=>x.split('/')[1]).join(', ')].filter(Boolean).join(' · '))+'</div><div class="strip">'+(rvPics[h.upload]||'')+'</div><div class="links"><a href="'+yt(h.upload,0)+'">Open on YouTube</a>'+cpy(yt(h.upload,0))+'</div><div class="rvb">'+rvButtons(h)+'</div><div class="msg"></div></div>';
-function rvSum(){if(!RV||rvMode==='latest')return;$('rvsum').textContent=RV.length+' held as AI · '+RV.filter(h=>!h.verdict).length+' to review · '+RV.filter(h=>h.verdict==='ai').length+' marked AI'+(RV.some(h=>h.now&&h.verdict==='real')?' · '+RV.filter(h=>h.now&&h.verdict==='real').length+' marked real just now':'')+(RVINFO?' · '+RVINFO:'');}
-// pictures: only for the cards that come into view, one upload at a time (each is a few seconds: the service cuts them from the sample)
-const rvSee=new IntersectionObserver(es=>{for(const e of es)if(e.isIntersecting){const id=e.target.dataset.id;if(!rvPics[id]&&!rvWant.includes(id)){rvWant.push(id);rvPull();}}},{root:document.querySelector('main'),rootMargin:'250px'});
-async function rvPull(){if(rvPump)return;rvPump=true;while(rvWant.length){const id=rvWant.pop();if(tab!=='review'||!$('rv_'+id))continue;
- try{const f=await svc({op:'holdframes',upload:id,count:6,width:240});rvPics[id]=(f.frames||[]).map(x=>fig(x,id)).join('')||'<span class="empty" style="padding:0">No pictures stored.</span>';}catch(e){rvPics[id]='<span class="empty bad" style="padding:0">Pictures: '+esc(e.message)+'</span>';}
- const c=$('rv_'+id);if(c)c.querySelector('.strip').innerHTML=rvPics[id];}rvPump=false;}
-function rvDraw(more){if(rvMode==='latest')return;const l=rvList();if(!more){rvShown=0;$('rvlist').innerHTML='';rvSee.disconnect();}
- const next=l.slice(rvShown,rvShown+RVPAGE);rvShown+=next.length;$('rvlist').insertAdjacentHTML('beforeend',next.map(rvCard).join(''));
- if(!l.length)$('rvlist').innerHTML='<div class="card"><div class="empty">'+(RV&&RV.length?'Nothing matches.':'Nothing is held as AI.')+'</div></div>';
- for(const id of next.map(h=>h.upload))rvSee.observe($('rv_'+id));
- // the first three of a fresh list are fetched at once (not left to the observer), the first card first
- if(!more){for(const h of next.slice(0,3).reverse())if(!rvPics[h.upload]&&!rvWant.includes(h.upload))rvWant.push(h.upload);rvPull();}
- $('rvmore').style.display=l.length>rvShown?'':'none';$('rvmore').textContent='Show more ('+(l.length-rvShown)+' left)';rvSum();}
-async function rvLoad(){if(rvLoading)return;rvLoading=true;$('rvmsg').className='msg';const t0=Date.now(),tm=setInterval(()=>$('rvmsg').textContent='Loading the list… '+Math.round((Date.now()-t0)/1000)+' s',500);$('rvmsg').textContent='Loading the list… 0 s';
- try{const r=await svc({op:'holds'});RV=r.holds||[];RVINFO=(r.totalMs!=null?'ask '+(r.totalMs/1000).toFixed(1)+' s':'')+(r.read?' ('+r.read+' read)':'')+(r.built!=null?', first build '+(r.built/1000).toFixed(1)+' s':'')+(r.cachedAt?', cached '+r.cachedAt.slice(5,16).replace('T',' ')+'Z':'')+', page '+((Date.now()-t0)/1000).toFixed(1)+' s';$('rvmsg').textContent='';rvDraw();}catch(e){$('rvmsg').className='msg bad';$('rvmsg').textContent=e.message.replace(/^[A-Za-z]+Exception: /,'');}clearInterval(tm);rvLoading=false;}
-// Latest indexed: the Recent list (GET /v1/index/recent) in this tab; the two holds modes keep the cards
-function rvSetMode(m){rvMode=m;for(const [id,k] of [['rvtodo','todo'],['rvai','ai'],['rvlatest','latest']])$(id).classList.toggle('on',m===k);const lt=m==='latest';
- $('rccard').style.display=lt?'':'none';for(const id of ['rvlist','rvq','rvsort','rvhelp'])$(id).style.display=lt?'none':'';$('rvmore').style.display='none';
- if(lt){$('rvsum').textContent='Latest indexed: what entered the search index';if(!RC)rcLoad();else rcDraw();}else if(RV)rvDraw();else rvLoad();}
-function rvOpen(){if(rvMode==='latest'){if(!RC)rcLoad();else rcDraw();}else if(!RV)rvLoad();else rvDraw();}
-$('rvload').onclick=()=>{if(rvMode==='latest'){RC=null;rcLoad();}else rvLoad();}; $('rvmore').onclick=()=>rvDraw(true); $('rvq').oninput=()=>rvDraw();
-$('rvtodo').onclick=()=>rvSetMode('todo'); $('rvai').onclick=()=>rvSetMode('ai'); $('rvlatest').onclick=()=>rvSetMode('latest');
-$('rvsort').onclick=()=>{rvSort=rvSort==='score'?'new':'score';$('rvsort').textContent=rvSort==='score'?'Lowest score first':'Newest first';rvDraw();};
-$('rvlist').onclick=async e=>{const b=e.target.closest('button[data-v]');if(!b)return;const c=b.closest('.rvc'),id=c.dataset.id,h=RV.find(x=>x.upload===id),m=c.querySelector('.msg');
- for(const x of c.querySelectorAll('button[data-v]'))x.disabled=true;m.className='msg';m.textContent='Saving…';
- try{const r=await svc({op:'verdict',upload:id,verdict:b.dataset.v,by:(S&&S.nodeName)||''});h.verdict=r.verdict;h.now=true;
-  m.textContent=(r.verdict==='real'?((r.released||[]).length?'Released: '+r.released.map(x=>x.split('/')[1]).join(', ')+'.':'Recorded as real.'):((r.held||[]).length?'Held again: '+r.held.map(x=>x.split('/')[1]).join(', ')+'.':'Stays held.'))+(r.recorded?'':' The store has no record of this upload, so no verdict was written.');}
- catch(err){m.className='msg bad';m.textContent=err.message.replace(/^[A-Za-z]+Exception: /,'');}
- c.querySelector('.rvb').innerHTML=rvButtons(h);rvSum();};
+// ---- Fleet: GitHub device flow and the two workflows ----
+let GH=null, ghTimer=null;
+const flWhen=x=>x?new Date(x).toLocaleString([], {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}):'';
+function ghPaint(){const g=GH||{};$('ghstate').textContent=g.signedIn?'Signed in as '+(g.login||'GitHub')+'. Starting a run below is your word: it starts the workflow.':'Not signed in. Sign in once with GitHub (scopes repo and workflow); the token stays in this app.';
+  $('ghin').style.display=g.signedIn?'none':'';$('ghout').style.display=g.signedIn?'':'none';}
+async function ghLoad(){try{GH=await P('ghWho');}catch(e){GH={signedIn:false};msgOf('ghmsg',nice(e),'bad');}ghPaint();return GH;}
+$('ghin').onclick=async()=>{$('ghin').disabled=true;msgOf('ghmsg','Asking GitHub for a code…','');
+  try{const r=await P('ghStart');$('ghcode').style.display='';$('ghcode').innerHTML='<div class="sub">On github.com open <a href="'+esc(r.verificationUri)+'">'+esc(r.verificationUri)+'</a> and enter</div><div style="font-size:26px;letter-spacing:4px;font-weight:700;margin:6px 0">'+esc(r.userCode)+'</div>';
+    msgOf('ghmsg','Waiting for you to approve it on GitHub…','');let iv=Math.max(3,r.interval||5);
+    clearInterval(ghTimer);const poll=async()=>{try{const p=await P('ghPoll');
+        if(p.state==='ok'){clearInterval(ghTimer);$('ghcode').style.display='none';msgOf('ghmsg','Signed in.','ok');await ghLoad();flRuns();}
+        else if(p.state==='pending'){if(p.interval&&p.interval!==iv){iv=p.interval;clearInterval(ghTimer);ghTimer=setInterval(poll,iv*1000);}}
+        else{clearInterval(ghTimer);$('ghcode').style.display='none';msgOf('ghmsg',p.state==='denied'?'You turned the sign-in down on GitHub.':p.state==='expired'?'The code expired: sign in again.':'No sign-in is waiting.','bad');}}
+      catch(e){clearInterval(ghTimer);msgOf('ghmsg',nice(e),'bad');}};
+    ghTimer=setInterval(poll,iv*1000);}
+  catch(e){msgOf('ghmsg',nice(e),'bad');}
+  $('ghin').disabled=false;};
+$('ghout').onclick=async()=>{await P('ghOut');GH={signedIn:false};ghPaint();$('tsruns').innerHTML=$('dlruns').innerHTML='';msgOf('ghmsg','Signed out.','');};
+const runCard=r=>{const st=r.status==='completed'?(r.conclusion||'completed'):r.status;const cls=r.conclusion==='success'?'ok':r.conclusion==='failure'||r.conclusion==='timed_out'?'bad':r.status==='completed'?'warn':'run';
+  return '<div class="res" style="padding:10px 14px;border-top:1px solid var(--line)"><div class="head"><span class="chip '+cls+'">'+esc(st)+'</span><span class="t">'+esc(r.title||('run '+r.id))+'</span></div><div class="sub">'+esc([flWhen(r.started),r.actor,r.event].filter(Boolean).join(' · '))+'</div><div class="links"><a href="'+esc(r.url)+'">Open the run on GitHub</a></div></div>';};
+async function flRuns(){if(!GH||!GH.signedIn)return;msgOf('flmsg','Loading the runs…','');
+  try{const [a,b]=await Promise.all([P('fleetRuns',{workflow:'two-step'}),P('fleetRuns',{workflow:'downloaders'})]);
+    $('tsruns').innerHTML=(a.runs||[]).map(runCard).join('')||'<div class="empty">No runs yet.</div>';$('dlruns').innerHTML=(b.runs||[]).map(runCard).join('')||'<div class="empty">No runs yet.</div>';msgOf('flmsg','Updated '+new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})+'.','');}
+  catch(e){msgOf('flmsg',nice(e),'bad');if(/sign in again/.test(String(e.message||e))){GH={signedIn:false};ghPaint();}}}
+async function flOpen(){await ghLoad();flRuns();}
+$('flrefresh').onclick=flRuns;
+// pull to refresh on the Fleet tab
+(()=>{let y0=null;const m=document.querySelector('main');if(!m)return;m.addEventListener('touchstart',e=>{y0=(tab==='fleet'&&m.scrollTop<=0)?e.touches[0].clientY:null;},{passive:true});m.addEventListener('touchend',e=>{if(y0!=null&&e.changedTouches[0].clientY-y0>90)flRuns();y0=null;},{passive:true});})();
+const tsInputs=()=>({workflow:'two-step',count:parseInt($('tscount').value,10),items:parseInt($('tsitems').value,10),round:$('tsround').value.trim(),dry_run:$('tsdry').checked,release_tag:$('tstag').value.trim()||'latest'});
+const dlInputs=()=>{const o={workflow:'downloaders',run:$('dlrun').value.trim(),nodes:parseInt($('dlnodes').value,10),listing:$('dllisting').value,list_allowance:parseInt($('dlallow').value,10)||0,hours:Math.min(5.4,parseFloat($('dlhours').value)||5.4),version:$('dlver').value.trim()||'latest',regions:$('dlreg').value,rotate_test:$('dlrot').checked};const ta=$('dltest').value.trim();if(ta)o.test_args=ta;return o;};
+// Start = a plain confirm step on the page (the button is the owner's word): the first tap shows what will be sent, the second sends it.
+function wireStart(btn,conf,msg,inputs,label){let armed=false,timer=null;
+  const disarm=()=>{armed=false;btn.textContent='Start';btn.classList.remove('ai');$(conf).style.display='none';clearTimeout(timer);};
+  btn.onclick=async()=>{if(!GH||!GH.signedIn){msgOf(msg,'Sign in with GitHub first.','bad');return;}
+    let a;try{a=inputs();}catch(e){msgOf(msg,nice(e),'bad');return;}
+    if(!armed){armed=true;btn.textContent='Confirm: start';btn.classList.add('ai');const {workflow,...rest}=a;$(conf).style.display='';$(conf).textContent=label+': '+Object.entries(rest).map(([k,v])=>k+'='+v).join(' ');timer=setTimeout(disarm,15000);msgOf(msg,'Tap again to start it.','');return;}
+    disarm();btn.disabled=true;msgOf(msg,'Starting…','');
+    try{const r=await P('fleetStart',a);msgOf(msg,'Started '+r.workflow+'. It shows in the list in a few seconds.','ok');setTimeout(flRuns,4000);setTimeout(flRuns,15000);}
+    catch(e){msgOf(msg,nice(e),'bad');}
+    btn.disabled=false;};}
+wireStart($('tsgo'),'tsconf','tsmsg',tsInputs,'Processing');wireStart($('dlgo'),'dlconf','dlmsg',dlInputs,'Downloads');
 
 // ---- activity ----
 let lines=[];
@@ -627,63 +478,13 @@ act('share',async()=>{await call('shareLog');},'logmsg');act('clear',async()=>{a
 
 // ---- diagnostics ----
 let lastReport='';
-// ---- Nodes (page 0.1.13; owner 2026-12-06: "each node shows up as an entry and I can turn it on and off ... run and drain, and maybe an ellipsis menu for an actual abort"):
-// GET /v1/fleet lists them, POST /v1/fleet/actions acts on the selected rows; the server decides and logs everything (Settings, Diagnostics: Fleet log).
-let ND=null,NDSEL=new Set(),ndAbortFor=null;
-const ndErr=e=>e.message.replace(/^[A-Za-z]+Exception: /,'');
-async function ndLoad(){$('ndmsg').className='msg';$('ndmsg').textContent='Loading…';
- try{ND=await api('GET','/v1/fleet');$('ndmsg').textContent='';ndDraw();ndSettings();}catch(e){$('ndmsg').className='msg bad';$('ndmsg').textContent=ndErr(e);}}
-function ndDraw(){const rows=(ND&&ND.nodes)||[];for(const k of [...NDSEL])if(!rows.some(r=>r.name===k&&r.controllable))NDSEL.delete(k);
- const groups=[['processing','Processing'],['downloader','Downloaders'],['service','Services']];let h='';
- for(const [k,t] of groups){const g=rows.filter(r=>r.kind===k);if(!g.length)continue;const on=g.filter(r=>r.controllable).length;
-  h+='<div class="ndg"><span style="flex:1">'+t+' · '+g.filter(r=>r.state==='running').length+' running of '+g.length+'</span>'+(on?'<button class="b" style="min-height:28px;padding:2px 10px" data-ndg="'+k+'">Select</button>':'')+'</div>';
-  for(const r of g){const sub=[r.version?(/^\d/.test(r.version)?'v':'')+r.version:'',r.jobs?r.jobs+' job'+(r.jobs>1?'s':'')+(r.running&&r.running.length?' ('+r.running.slice(0,3).join(', ')+')':''):'',r.messages!=null?(r.messages?'queue '+r.messages:'queue empty'):'',r.lastSeen?'seen '+ago(r.lastSeen):'',r.note||''].filter(Boolean).join(' · ');
-   h+='<div class="nd'+(r.controllable?'':' ro')+'">'+(r.controllable?'<input type="checkbox" data-nd="'+esc(r.name)+'"'+(NDSEL.has(r.name)?' checked':'')+'>':'<span style="flex:0 0 20px"></span>')+
-    '<span class="nm">'+esc(r.name)+'<small>'+esc(sub||'–')+'</small></span><span class="chip st-'+esc(r.state)+'">'+esc(r.state)+'</span>'+
-    (r.controllable?'<button class="more" data-ndm="'+esc(r.name)+'" aria-label="More">…</button>':'')+'</div>';}}
- $('ndlist').innerHTML=h||'<div class="empty">No nodes.</div>';
- const s=ND&&ND.settings;$('ndsum').textContent=rows.length?rows.filter(r=>r.state==='running').length+' running, '+rows.filter(r=>r.state==='draining').length+' draining, '+rows.filter(r=>r.state==='stopped').length+' stopped'+(rows.some(r=>r.state==='starting'||r.state==='aborting')?', '+rows.filter(r=>r.state==='starting'||r.state==='aborting').length+' changing':'')+(s&&s.dry?' · DRY MODE (nothing is called)':''):'';
- ndBar();}
-function ago(t){const s=(Date.now()-Date.parse(t))/1000;return s<90?Math.max(0,Math.round(s))+' s ago':s<5400?Math.round(s/60)+' min ago':Math.round(s/3600)+' h ago';}
-function ndBar(){const n=NDSEL.size;$('ndsel').textContent=n?n+' selected':'Nothing selected';for(const id of ['ndrun','nddrain','ndabort'])$(id).disabled=!n;}
-function ndSettings(){const s=ND&&ND.settings;if(!s)return;
- {const per=s.downloadersPerRunner||4,n=Math.max(1,+$('ndcount').value||per);$('ndstarth').textContent=(ND.github||s.dry?'':'No GitHub token configured · ')+Math.ceil(n/per)+' runner'+(Math.ceil(n/per)>1?'s':'')+' of up to '+per+', listing '+(s.listing==='off'?'off':'on (allowance '+(s.listAllowance||0)+')')+', '+(s.version||'latest')+(s.dry?' · dry':'');}$('ndver').value=s.version||'latest';$('ndper').value=s.downloadersPerRunner||4;$('ndlist1').checked=s.listing!=='off';$('ndallow').value=s.listAllowance||0;$('ndcheck').value=s.checkUrl||'';$('nddry').checked=!!s.dry;}
-$('ndlist').addEventListener('change',e=>{const c=e.target.closest('[data-nd]');if(!c)return;c.checked?NDSEL.add(c.dataset.nd):NDSEL.delete(c.dataset.nd);ndBar();});
-$('ndlist').addEventListener('click',e=>{const g=e.target.closest('[data-ndg]');if(g){const rs=(ND.nodes||[]).filter(r=>r.kind===g.dataset.ndg&&r.controllable);const all=rs.every(r=>NDSEL.has(r.name));for(const r of rs)all?NDSEL.delete(r.name):NDSEL.add(r.name);ndDraw();return;}
- const m=e.target.closest('[data-ndm]');if(m)ndConfirm([m.dataset.ndm]);});
-$('ndall').onclick=()=>{for(const r of (ND&&ND.nodes)||[])if(r.controllable)NDSEL.add(r.name);ndDraw();};
-$('ndnone').onclick=()=>{NDSEL.clear();ndDraw();};
-$('ndload').onclick=ndLoad;
-async function ndAct(nodes,action){$('ndmsg').className='msg';$('ndmsg').textContent=action[0].toUpperCase()+action.slice(1)+': '+nodes.length+' node'+(nodes.length>1?'s':'')+'…';
- try{const r=await api('POST','/v1/fleet/actions',{json:{nodes,action,by:'phone'+(S&&S.nodeName?':'+S.nodeName:'')}});const bad=(r.results||[]).filter(x=>!x.ok);
-  const done=(r.results||[]).map(x=>x.node+': '+x.message).join(' · ');await ndLoad();$('ndmsg').className='msg '+(bad.length?'bad':'ok');$('ndmsg').textContent=done;if(bad.length){$('ndmsg').className='msg bad';$('ndmsg').textContent=bad.map(x=>x.node+': '+x.message).join(' · ');}}
- catch(e){$('ndmsg').className='msg bad';$('ndmsg').textContent=ndErr(e);}}
-$('ndrun').onclick=()=>ndAct([...NDSEL],'run');
-// 0.1.14 (IndexNode 0.13.160): start N new downloaders: POST /v1/fleet/downloaders dispatches the workflow (downloadersPerRunner nodes a runner); they show as starting until they report
-$('ndcount').addEventListener('input',ndSettings);
-$('ndstart').onclick=async()=>{const n=Math.max(1,Math.min(64,+$('ndcount').value||0));$('ndmsg').className='msg';$('ndmsg').textContent='Starting '+n+' downloader'+(n>1?'s':'')+'…';
- try{const r=await api('POST','/v1/fleet/downloaders',{json:{count:n,by:'phone'+(S&&S.nodeName?':'+S.nodeName:'')}});const bad=(r.results||[]).filter(x=>!x.ok);
-  await ndLoad();$('ndmsg').className='msg '+(bad.length?'bad':'ok');$('ndmsg').textContent=(r.results||[]).map(x=>(x.node==='downloaders'?'':x.node+': ')+x.message).join(' · ');}
- catch(e){$('ndmsg').className='msg bad';$('ndmsg').textContent=ndErr(e);}};
-$('nddrain').onclick=()=>ndAct([...NDSEL],'drain');
-function ndConfirm(nodes){ndAbortFor=nodes;$('ndcft').textContent='Abort '+(nodes.length===1?nodes[0]:nodes.length+' nodes')+'?';$('ndcf').classList.add('on');document.querySelector('main').scrollTop=0;}
-$('ndabort').onclick=()=>ndConfirm([...NDSEL]);
-$('ndcfno').onclick=()=>{ndAbortFor=null;$('ndcf').classList.remove('on');};
-$('ndcfgo').onclick=async()=>{const n=ndAbortFor;ndAbortFor=null;$('ndcf').classList.remove('on');if(n&&n.length)await ndAct(n,'abort');};
-$('ndsave').onclick=async()=>{$('ndsmsg').className='msg';$('ndsmsg').textContent='Saving…';
- try{await api('POST','/v1/fleet/settings',{json:{version:$('ndver').value.trim()||'latest',downloadersPerRunner:+$('ndper').value||4,listing:$('ndlist1').checked?'on':'off',listAllowance:+$('ndallow').value||0,checkUrl:$('ndcheck').value.trim()||undefined,dry:$('nddry').checked,by:'phone'}});
-  $('ndsmsg').className='msg ok';$('ndsmsg').textContent='Saved';await ndLoad();}catch(e){$('ndsmsg').className='msg bad';$('ndsmsg').textContent=ndErr(e);}};
-$('fleetlog').addEventListener('toggle',async()=>{if(!$('fleetlog').open)return;$('flog').textContent='Loading…';
- try{const r=await api('GET','/v1/fleet/log?days=3&max=300');$('flog').textContent=(r.entries||[]).slice().reverse().map(x=>x.at.replace('T',' ').slice(0,19)+(x.dry?' [dry]':'')+' '+(x.by||'')+' '+(x.node||'-')+' '+x.action+(x.ok===false?' FAILED':'')+(x.call?' '+x.call+' ->':'')+' '+(x.result||'')).join('\n')||'Empty.';}
- catch(e){$('flog').textContent='Unavailable: '+ndErr(e);}});
-
 async function diag(){try{const d=await call('getDiagnostics');lastReport=d.report||'';
- $('diagrows').innerHTML=check(!d.lastCrash,'Last crash',d.lastCrash?'Recorded (below)':'None recorded')+(RVINFO?row('Review list',RVINFO):'');
+  $('diagrows').innerHTML=check(!d.lastCrash,'Last crash',d.lastCrash?'Recorded (below)':'None recorded');
  $('crash').style.display=d.lastCrash?'':'none';$('crash').textContent=d.lastCrash||'';$('dlog').textContent=(d.log||[]).join('\n');}catch(e){$('diagrows').innerHTML=row('Diagnostics','Unavailable: '+e.message);}}
 async function copyText(t){try{await navigator.clipboard.writeText(t);return true;}catch(e){const a=document.createElement('textarea');a.value=t;document.body.appendChild(a);a.select();let ok=false;try{ok=document.execCommand('copy');}catch(_){}a.remove();return ok;}}
 act('copyd',async()=>{await diag();return (await copyText(lastReport))?'Copied ('+lastReport.length+' characters; no storage key or token in it)':'Copy failed: use Share on the Activity tab';},'diagmsg');
 act('cleard',async()=>{await call('clearDiagnostics');await diag();return 'Cleared';},'diagmsg');
 
-const first=location.hash.slice(1); if(['search','review','sources','setup','settings'].includes(first))show(first); else{log();plOpen();}
-refresh(); setInterval(()=>{refresh();if(tab==='status')log();},3000); setInterval(()=>{if(tab==='status')plOpen();},60000); setInterval(()=>{if(tab==='settings')diag();},6000);
+const first=location.hash.slice(1); if(['search','sources','fleet','setup','settings'].includes(first))show(first); else{log();qOpen();}
+cfgLoad(); refresh(); setInterval(()=>{refresh();if(tab==='status')log();},3000); setInterval(()=>{if(tab==='status')qOpen();},60000); setInterval(()=>{if(tab==='settings')diag();},6000);
 </script></body></html>

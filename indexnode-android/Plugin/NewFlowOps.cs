@@ -19,7 +19,7 @@ namespace IndexNode.Plugin;
 /// </summary>
 public static class NewFlowOps
 {
-    public static readonly string[] Names = ["config", "setConfig", "status", "sources", "sourceSet", "addSource", "listSource", "describe", "actorSearch", "actor", "ghStart", "ghPoll", "ghWho", "fleetStart", "fleetRuns"];
+    public static readonly string[] Names = ["config", "setConfig", "status", "sources", "sourceSet", "addSource", "listSource", "describe", "actorSearch", "actor", "ghStart", "ghPoll", "ghWho", "ghOut", "fleetStart", "fleetRuns"];
     public const int MaxImageBytes = 8 * 1024 * 1024;
     static readonly string[] SourceSelect = ["kind", "name", "url", "ytId", "priority", "halted", "haltReason", "trusted", "schedule", "subscribers", "lookBack", "listed", "present", "lastFullAt", "listedAt", "lastResult", "verdict", "listNode", "listUntil", "added", "gone"];
 
@@ -44,6 +44,7 @@ public static class NewFlowOps
             "ghStart" => await FleetOps.DeviceStartAsync(host, cfg, ct),
             "ghPoll" => await FleetOps.DevicePollAsync(host, cfg, ct),
             "ghWho" => await FleetOps.WhoAsync(host, cfg, ct),
+            "ghOut" => SignOut(host),
             "fleetStart" => await FleetOps.StartAsync(host, cfg, a, ct),
             "fleetRuns" => await FleetOps.RunsAsync(host, cfg, a, ct),
             _ => throw new ArgumentException("unknown plugin operation " + op),
@@ -51,6 +52,9 @@ public static class NewFlowOps
         if (r is JsonObject o) o["version"] = NodePlugin.Version;
         return r.ToJsonString();
     }
+
+    /// <summary>ghOut: forget the GitHub token (and any sign-in in progress).</summary>
+    static JsonObject SignOut(IHost host) { host.SetSetting("ghToken", null); host.SetSetting("ghDevice", null); host.Log("github: signed out"); return new JsonObject { ["signedIn"] = false }; }
 
     static async Task<JsonObject> StatusAsync(HttpClient http, PhoneConfig cfg, CancellationToken ct)
     {
