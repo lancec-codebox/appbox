@@ -1,3 +1,9 @@
+## 0.13.227
+
+- `indexnode run` has a stage-backed flow: with INDEXNODE_STAGE_URL and INDEXNODE_STAGE_KEY set and no SAS, the node claims through the D1 table worker (dh-table) and uploads through dh-stage, with no storage credential.
+- Queue claim and release work from INDEXNODE_TABLE_URL and INDEXNODE_TABLE_KEY alone, with no SAS.
+- No rollout: the host keeps 0.13.226.
+
 ## 0.13.226
 
 - describe: no actor "null" rows (Cast.RealActor guard); character titles are plain title case; the default reviewer is Copilot only, wupeter3 is Entra only; reviewer HTTP errors are logged.
