@@ -1,3 +1,9 @@
+## 0.13.228
+
+- INDEXNODE_YTDLP_EXTRA_ARGS is added to every yt-dlp call (for PO token provider args).
+- New face-census tool; dh-table queue POSTs retry on 5xx and 429.
+- No rollout: the host keeps 0.13.226.
+
 ## 0.13.227
 
 - `indexnode run` has a stage-backed flow: with INDEXNODE_STAGE_URL and INDEXNODE_STAGE_KEY set and no SAS, the node claims through the D1 table worker (dh-table) and uploads through dh-stage, with no storage credential.
