@@ -3,14 +3,14 @@
 (() => {
   window.__calls = [];
   const state = {
-    state: 'idle', job: null, progress: null, running: false, hostVersion: '0.1.11', pluginVersion: '0.2.0', pluginSource: 'downloaded', pluginError: null,
+    state: 'idle', job: null, progress: null, running: false, hostVersion: '0.1.11', pluginVersion: '0.2.1', pluginSource: 'downloaded', pluginError: null,
     nodeId: 'android-pixel-7-a1b2c3', nodeName: 'pixel7', storeUrl: 'https://acct.blob.core.windows.net/index', configured: true, doneToday: 3, lastResult: JSON.stringify({ jobsStarted: 2, done: 2, failed: 0, released: 0, listed: 1, flow: 'd1' }), lastError: null,
     device: { transport: 'wifi', vpn: false, via: null, activeTransport: 'wifi', validated: true, metered: false, charging: true, battery: 81, freeMb: 20480, model: 'Pixel 7' }, whyNot: null,
     settings: { wifiOnly: true, chargingOnly: true, dailyCap: 20, budget: null, runMax: 5, maxHeight: 480, uiUrl: null, v1Fallback: false, noRefresh: false, medusaApi: 'auto', pluginUrl: 'https://example/manifest.json', periodic: true, periodMinutes: 60 },
-    medusa: { mode: 'v2', paired: true, pending: false, running: '2.1' }, medusaMode: 'v2', search: { waiting: null, shared: false }, ui: { version: '0.2.0', source: 'bundled', bundled: '0.2.0', error: null }, appUpdate: { state: 'current' },
+    medusa: { mode: 'v2', paired: true, pending: false, running: '2.1' }, medusaMode: 'v2', search: { waiting: null, shared: false }, ui: { version: '0.2.1', source: 'bundled', bundled: '0.2.1', error: null }, appUpdate: { state: 'current' },
   };
-  const cfg = { tableUrl: 'https://dh-table.ref12cf.workers.dev', tableKey: null, searchUrl: 'https://search-canary.dramahound.com', searchKey: null, stageUrl: 'https://dh-stage.ref12cf.workers.dev', stageKey: null, github: null, version: '0.2.0' };
-  let gh = { signedIn: false }, polls = 0;
+  const cfg = { tableUrl: 'https://dh-table.ref12cf.workers.dev', tableKey: null, searchUrl: 'https://search-canary.dramahound.com', searchKey: null, stageUrl: 'https://dh-stage.ref12cf.workers.dev', stageKey: null, github: null, version: '0.2.1' };
+  let gh = { signedIn: false }, polls = 0; window.__keysMode = 'owner';
   const run = (title, status, conclusion, h) => ({ id: 1000 + h, status, conclusion, started: new Date(Date.now() - h * 3600e3).toISOString(), title, event: 'workflow_dispatch', actor: 'ljcollins25', url: 'https://github.com/ref12labs/webbox/actions/runs/' + (1000 + h), attempt: 1 });
   const sources = [
     { id: 'ch-UCaaaaaaaaaaaaaaaaaaaaaa', name: 'Drama Channel A', kind: 'channel', url: 'https://www.youtube.com/channel/UCaaaaaaaaaaaaaaaaaaaaaa', priority: 50, halted: false, trusted: true, schedule: 'dynamic', subscribers: 120000, members: 340, lastListed: new Date(Date.now() - 5 * 3600e3).toISOString(), lastResult: '340 listed: 3 new, 0 missed, 0 gone, 0 back', waiting: 12, reserved: 2, done: 300, duplicate: 20, unavailable: 4, failed: 2, total: 340 },
@@ -28,9 +28,10 @@
     addSource: a => ({ id: 'ch-UCnew', kind: 'channel', name: 'New Channel', added: true, priority: a.priority, listed: 12, result: '12 listed: 12 new' }),
     actorSearch: () => ({ faces: [{ actors: [{ actor: 'P000123', name: 'Actor One', cosine: 0.71, dramas: 4 }, { actor: 'P000456', name: null, cosine: 0.52, dramas: 2 }] }] }),
     actor: a => ({ actor: a.actor, person: { name: 'Actor One' }, dramas: [{ title: 'Some Drama', uploads: [{ upload: 'abcdefghijk', title: 'Some Drama ep 1', t: 61 }] }] }),
+    refreshKeys: () => { if (!gh.signedIn) throw new Error('Not signed in: sign in with GitHub first.'); if (window.__keysMode === 'notowner') throw new Error('This GitHub account is not the owner: the keys were not given.'); Object.assign(cfg, { tableKey: 'set', searchKey: 'set', stageKey: 'set', github: 'signed in' }); return { refreshed: ['tableUrl', 'tableKey', 'stageUrl', 'stageKey', 'searchUrl', 'searchKey'], config: cfg }; },
     ghWho: () => gh,
     ghStart: () => { polls = 0; return { userCode: 'ABCD-1234', verificationUri: 'https://github.com/login/device', interval: 1, expiresIn: 900 }; },
-    ghPoll: () => { if (++polls < 2) return { state: 'pending', interval: 1 }; gh = { signedIn: true, login: 'ljcollins25' }; return { state: 'ok' }; },
+    ghPoll: () => { if (++polls < 2) return { state: 'pending', interval: 1 }; gh = { signedIn: true, login: 'ljcollins25' }; if (window.__keysMode === 'owner') Object.assign(cfg, { tableKey: 'set', searchKey: 'set', stageKey: 'set', github: 'signed in' }); return window.__keysMode === 'owner' ? { state: 'ok', keys: { ok: true, message: 'Keys received.' }, config: cfg } : { state: 'ok', keys: { ok: false, message: 'This GitHub account is not the owner: the keys were not given.' } }; },
     ghOut: () => { gh = { signedIn: false }; return gh; },
     fleetStart: a => ({ started: true, workflow: a.workflow === 'two-step' ? 'fleet-two-step.yml' : 'fleet-downloaders.yml' }),
     fleetRuns: a => ({ workflow: a.workflow, runs: a.workflow === 'two-step'
@@ -39,7 +40,7 @@
   };
   const methods = {
     getState: () => state, getLog: () => ['12-21 09:00:01 claim: 2 item(s) reserved for pixel7 (round p202612210900)', '12-21 09:02:10 listing ch-UCa: 340 listed, 3 new'], clearLog: () => true, getDiagnostics: () => ({ lastCrash: null, log: [], report: 'report' }),
-    saveSettings: () => true, runNow: () => true, stopRun: () => true, takeShared: () => null, checkUiUpdate: () => ({ outcome: 'current', version: '0.2.0', detail: '' }), checkPluginUpdate: () => ({ outcome: 'current', version: '0.2.0', detail: '' }), checkAppUpdate: () => ({ state: 'current' }), pairMedusa: () => ({ state: 'approved' }), pairStatus: () => ({ state: 'approved' }),
+    saveSettings: () => true, runNow: () => true, stopRun: () => true, takeShared: () => null, checkUiUpdate: () => ({ outcome: 'current', version: '0.2.1', detail: '' }), checkPluginUpdate: () => ({ outcome: 'current', version: '0.2.1', detail: '' }), checkAppUpdate: () => ({ state: 'current' }), pairMedusa: () => ({ state: 'approved' }), pairStatus: () => ({ state: 'approved' }),
     plugin: a => { const o = JSON.parse(a); if (!(o.op in ops)) throw new Error('unknown plugin operation ' + o.op); return ops[o.op](o); },
   };
   window.hostBridge = {

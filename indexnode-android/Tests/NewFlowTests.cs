@@ -226,6 +226,68 @@ public class NewFlowTests
         Assert.Equal("none", (string?)JsonNode.Parse(await Op(h, """{"op":"ghPoll"}"""))!["state"]);   // nothing pending any more
     }
 
+    // ---- 0.2.1: the keys come from the dh-table Worker's GET /config with the GitHub token ----
+
+    const string CfgJson = """{"tableUrl":"https://dh-table.ref12cf.workers.dev","tableKey":"worker-table-key-1","stageUrl":"https://dh-stage.ref12cf.workers.dev","stageNodeKey":"worker-stage-key-2","searchUrl":"https://search-canary.dramahound.com","searchKey":"worker-search-key-3"}""";
+
+    [Fact]
+    public async Task refreshKeys_sends_the_github_token_to_config_and_fills_the_settings_without_echoing_them()
+    {
+        var h = new FakeHost(new FakeTools()); h.Settings["ghToken"] = "gho_secrettoken123";
+        h.Http = (m, u) => u == "https://dh-table.ref12cf.workers.dev/config" ? Json(200, CfgJson) : Json(404, "{}");
+        var r = JsonNode.Parse(await Op(h, """{"op":"refreshKeys"}"""))!;
+        Assert.Equal(("GET", "https://dh-table.ref12cf.workers.dev/config"), (h.HttpCalls[0].Method, h.HttpCalls[0].Url));
+        Assert.Equal("Bearer gho_secrettoken123", h.HttpCalls[0].Headers!["Authorization"]);
+        Assert.Equal("worker-table-key-1", h.Settings["tableKey"]); Assert.Equal("worker-stage-key-2", h.Settings["stageKey"]); Assert.Equal("worker-search-key-3", h.Settings["searchKey"]);
+        Assert.Equal(6, ((JsonArray)r["refreshed"]!).Count);
+        Assert.Equal("set", (string?)r["config"]!["tableKey"]);
+        var text = r.ToJsonString(); foreach (var k in new[] { "worker-table-key-1", "worker-stage-key-2", "worker-search-key-3", "gho_secrettoken123" }) Assert.DoesNotContain(k, text);
+    }
+
+    [Fact]
+    public async Task refreshKeys_overwrites_a_typed_value_ignores_bad_values_and_uses_a_custom_table_address()
+    {
+        var h = new FakeHost(new FakeTools()); h.Settings["ghToken"] = "gho_secrettoken123"; h.Settings["tableUrl"] = "https://my-table.example.workers.dev"; h.Settings["tableKey"] = "typed-old-key-0";
+        h.Http = (m, u) => u == "https://my-table.example.workers.dev/config" ? Json(200, """{"tableKey":"fresh-table-key-9","stageNodeKey":"short","searchUrl":"http://not-https.example","searchKey":""}""") : Json(404, "{}");
+        var r = JsonNode.Parse(await Op(h, """{"op":"refreshKeys"}"""))!;
+        Assert.Equal("fresh-table-key-9", h.Settings["tableKey"]);
+        Assert.False(h.Settings.ContainsKey("stageKey")); Assert.False(h.Settings.ContainsKey("searchUrl")); Assert.False(h.Settings.ContainsKey("searchKey"));
+        Assert.Single((JsonArray)r["refreshed"]!);
+    }
+
+    [Fact]
+    public async Task refreshKeys_errors_are_one_plain_line_each_and_never_touch_the_settings()
+    {
+        var h = new FakeHost(new FakeTools());
+        var e1 = await Assert.ThrowsAsync<InvalidOperationException>(() => Op(h, """{"op":"refreshKeys"}""")); Assert.Contains("Not signed in", e1.Message); Assert.Empty(h.HttpCalls);
+        h.Settings["ghToken"] = "gho_secrettoken123"; h.Settings["tableKey"] = "keep-this-key-1";
+        h.Http = (m, u) => Json(403, ""); var e2 = await Assert.ThrowsAsync<InvalidOperationException>(() => Op(h, """{"op":"refreshKeys"}""")); Assert.Contains("not the owner", e2.Message);
+        h.Http = (m, u) => Json(429, ""); var e3 = await Assert.ThrowsAsync<InvalidOperationException>(() => Op(h, """{"op":"refreshKeys"}""")); Assert.Contains("wait a minute", e3.Message);
+        h.Http = (m, u) => Json(502, ""); var e4 = await Assert.ThrowsAsync<InvalidOperationException>(() => Op(h, """{"op":"refreshKeys"}""")); Assert.Contains("unreachable", e4.Message);
+        h.Http = (m, u) => Json(200, "<html>"); var e5 = await Assert.ThrowsAsync<InvalidOperationException>(() => Op(h, """{"op":"refreshKeys"}""")); Assert.Contains("unexpected", e5.Message);
+        foreach (var e in new[] { e1, e2, e3, e4, e5 }) { Assert.DoesNotContain("\n", e.Message); Assert.DoesNotContain("gho_secrettoken123", e.Message); }
+        Assert.Equal("keep-this-key-1", h.Settings["tableKey"]); Assert.False(h.Settings.ContainsKey("stageKey"));
+    }
+
+    [Fact]
+    public async Task The_poll_that_stores_the_github_token_fetches_the_keys_at_once_and_a_refused_fetch_does_not_break_the_sign_in()
+    {
+        foreach (var owner in new[] { true, false })
+        {
+            var h = new FakeHost(new FakeTools());
+            h.HttpBody = (m, u, b) =>
+                u == "https://github.com/login/device/code" ? Json(200, """{"device_code":"dev-code-abcdef","user_code":"ABCD-1234","verification_uri":"https://github.com/login/device","expires_in":900,"interval":5}""")
+                : u.EndsWith("/config") ? (owner ? Json(200, CfgJson) : Json(403, ""))
+                : Json(200, """{"access_token":"gho_newtoken987654","token_type":"bearer"}""");
+            await Op(h, """{"op":"ghStart"}""");
+            var ok = JsonNode.Parse(await Op(h, """{"op":"ghPoll"}"""))!;
+            Assert.Equal("ok", (string?)ok["state"]); Assert.Equal("gho_newtoken987654", h.Settings["ghToken"]);
+            Assert.Equal(owner, (bool)ok["keys"]!["ok"]!);
+            if (owner) { Assert.Equal("worker-table-key-1", h.Settings["tableKey"]); Assert.DoesNotContain("worker-table-key-1", ok.ToJsonString()); }
+            else { Assert.Contains("not the owner", (string)ok["keys"]!["message"]!); Assert.False(h.Settings.ContainsKey("tableKey")); }
+        }
+    }
+
     [Fact]
     public async Task Signing_out_forgets_the_token()
     {
