@@ -53,28 +53,57 @@ public sealed record PhoneConfig(string? TableUrl, string? TableKey, string? Sea
         return new JsonObject { ["changed"] = changed, ["config"] = Public(h) };
     }
 
+    /// <summary>The store's file the keys are read from: the container root, same JSON shape as the Worker's /config plus "v" and "at".</summary>
+    public const string StoreFile = "phone-config.json";
+
     /// <summary>
-    /// refreshKeys: GET {tableUrl}/config with the stored GitHub token; the dh-table Worker checks the login against its OWNER_LOGIN and returns the keys.
-    /// Fills tableUrl/tableKey/stageUrl/stageKey/searchUrl/searchKey (the fields stay editable as the manual fallback; a refresh overwrites them with the Worker's values).
-    /// One-line errors: not signed in, not the owner (403), the Worker unreachable.
+    /// refreshKeys: the keys are fetched with what the phone already holds. First the blob phone-config.json at the root of the store container
+    /// (host.StoreAsync adds the setup QR's SAS natively); when there is no store or the read fails, GET {tableUrl}/config on the dh-table Worker
+    /// with the GitHub token (the Worker checks the owner's login). Fills tableUrl/tableKey/stageUrl/stageKey/searchUrl/searchKey (the fields stay
+    /// editable as the manual fallback; a refresh overwrites them). One-line errors. "via" says which source answered: store or github.
     /// </summary>
     public static async Task<JsonObject> RefreshKeysAsync(IHost h, CancellationToken ct)
     {
+        string? storeWhy = null;
+        if (!string.IsNullOrEmpty(h.StoreUrl))
+        {
+            try
+            {
+                var path = new Uri(h.StoreUrl).AbsolutePath.TrimEnd('/') + "/" + StoreFile;
+                var r = await h.StoreAsync("GET", path, null, null, 64 << 10, ct);
+                if (r.Status == 200 && TryJson(r.Text) is { } j && Fill(h, j) is { } filled) { h.Log("keys: read " + StoreFile + " from the store (" + filled.Count + " values)"); return new JsonObject { ["refreshed"] = filled, ["via"] = "store", ["config"] = Public(h) }; }
+                storeWhy = r.Status == 404 ? "the store has no " + StoreFile : "the store's " + StoreFile + " could not be used (HTTP " + r.Status + ")";
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (Exception) { storeWhy = "the store could not be read"; }
+        }
         var c = Load(h);
-        if (c.GhToken == null) throw new InvalidOperationException("Not signed in: sign in with GitHub first.");
+        if (c.GhToken == null)
+            throw new InvalidOperationException(storeWhy != null ? "No keys: " + storeWhy + ", and GitHub is not signed in." : "Not signed in: the app has no store, so sign in with GitHub to get the keys.");
         var baseUrl = (c.TableUrl ?? DefaultTableUrl).TrimEnd('/');
-        HostResponse r;
+        HostResponse g;
         try
         {
-            r = await h.HttpAsync("GET", baseUrl + "/config", new Dictionary<string, string> { ["Authorization"] = "Bearer " + c.GhToken, ["Accept"] = "application/json", ["User-Agent"] = "indexnode-android" }, null, 64 << 10, ct);
+            g = await h.HttpAsync("GET", baseUrl + "/config", new Dictionary<string, string> { ["Authorization"] = "Bearer " + c.GhToken, ["Accept"] = "application/json", ["User-Agent"] = "indexnode-android" }, null, 64 << 10, ct);
         }
         catch (Exception e) when (e is HttpRequestException or TaskCanceledException or IOException) { throw new InvalidOperationException("The key service is unreachable: check the connection and try again."); }
-        if (r.Status == 403) throw new InvalidOperationException("This GitHub account is not the owner: the keys were not given.");
-        if (r.Status == 429) throw new InvalidOperationException("Too many tries: wait a minute and refresh the keys again.");
-        if (r.Status != 200) throw new InvalidOperationException("The key service is unreachable (HTTP " + r.Status + ").");
-        JsonObject? j;
-        try { j = JsonNode.Parse(r.Text) as JsonObject; } catch (System.Text.Json.JsonException) { j = null; }
-        if (j == null) throw new InvalidOperationException("The key service answered something unexpected.");
+        if (g.Status == 403) throw new InvalidOperationException("This GitHub account is not the owner: the keys were not given.");
+        if (g.Status == 429) throw new InvalidOperationException("Too many tries: wait a minute and refresh the keys again.");
+        if (g.Status != 200) throw new InvalidOperationException("The key service is unreachable (HTTP " + g.Status + ").");
+        var jj = TryJson(g.Text) ?? throw new InvalidOperationException("The key service answered something unexpected.");
+        var changed = Fill(h, jj) ?? new JsonArray();
+        h.Log("keys: refreshed from the key service (" + changed.Count + " values)");
+        return new JsonObject { ["refreshed"] = changed, ["via"] = "github", ["config"] = Public(h) };
+    }
+
+    /// <summary>True when a key is missing (the page and the node run fetch them then).</summary>
+    public static bool KeysMissing(IHost h) { var c = Load(h); return c.TableKey == null || c.StageKey == null || c.SearchKey == null; }
+
+    static JsonObject? TryJson(string text) { try { return JsonNode.Parse(text) as JsonObject; } catch (System.Text.Json.JsonException) { return null; } }
+
+    /// <summary>Stores the values of a /config-shaped object that pass the same checks as setConfig; null when it carries none.</summary>
+    static JsonArray? Fill(IHost h, JsonObject j)
+    {
         string? G(string k) => j[k] is JsonValue v && v.TryGetValue<string>(out var s) && !string.IsNullOrWhiteSpace(s) ? s.Trim() : null;
         var changed = new JsonArray();
         foreach (var (src, dst) in new[] { ("tableUrl", "tableUrl"), ("stageUrl", "stageUrl"), ("searchUrl", "searchUrl"), ("tableKey", "tableKey"), ("stageNodeKey", "stageKey"), ("searchKey", "searchKey") })
@@ -84,8 +113,7 @@ public sealed record PhoneConfig(string? TableUrl, string? TableKey, string? Sea
             else { if (v.Length < 8 || v.Any(char.IsWhiteSpace)) continue; Redact.Register(v); }
             h.SetSetting(dst, v); changed.Add(dst);
         }
-        h.Log("keys: refreshed from the key service (" + changed.Count + " values)");
-        return new JsonObject { ["refreshed"] = changed, ["config"] = Public(h) };
+        return changed.Count > 0 ? changed : null;
     }
 
     public (string Url, string Key) Table() => TableUrl != null && TableKey != null ? (TableUrl, TableKey) : throw new InvalidOperationException("The table key is not set: open Setup and enter the table address and key.");

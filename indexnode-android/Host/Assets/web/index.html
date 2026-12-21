@@ -185,7 +185,7 @@
    <label class="f"><span>Stage address<small>dh-stage Worker (R2 staging)</small></span><input type="url" id="wgu" autocapitalize="off" spellcheck="false" style="width:13em;text-align:right"></label>
    <label class="f"><span>Stage node key<small>x-node-key: downloads go up through it</small></span><input type="password" id="wgk" autocomplete="off" placeholder="not changed" style="width:10em;text-align:right"></label>
    <div class="pad"><div class="btns" style="margin-top:0"><button class="b p" id="wrefresh">Refresh keys</button><button class="b" id="wsave">Save typed values</button></div><div class="msg" id="wmsg"></div>
-   <div style="color:var(--mute);margin-top:6px">Signing in with GitHub fetches all the keys for you (the owner's account only); "Refresh keys" asks again. The fields stay editable as a manual fallback. Keys are kept in this app's settings and sent only to their own Worker; the page never shows them.</div></div></div>
+   <div style="color:var(--mute);margin-top:6px">The keys are read from the store this app is set up with (nothing to enter); without a store, signing in with GitHub fetches them (the owner's account only). "Refresh keys" asks again. The fields stay editable as a manual fallback. Keys are kept in this app's settings and sent only to their own Worker; the page never shows them.</div></div></div>
 </div>
 <!-- ============ Settings ============ -->
 <div class="tab" id="t-settings">
@@ -319,7 +319,7 @@ const nf=n=>Number(n||0).toLocaleString();
 
 // ---- Workers' settings (Setup, step 3) ----
 let autoKeys=false;
-async function cfgLoad(){try{CFG=await P('config');cfgPaint();await ghLoad();if(!autoKeys&&CFG&&CFG.github&&!(CFG.tableKey&&CFG.stageKey&&CFG.searchKey)){autoKeys=true;await refreshKeys(true);}}catch(e){CFG=null;$('s-workers').innerHTML=check(false,'Plugin',nice(e));}}
+async function cfgLoad(){try{CFG=await P('config');cfgPaint();await ghLoad();if(!autoKeys&&CFG&&!(CFG.tableKey&&CFG.stageKey&&CFG.searchKey)){autoKeys=true;await refreshKeys(true);}}catch(e){CFG=null;$('s-workers').innerHTML=check(false,'Plugin',nice(e));}}
 function cfgPaint(){const c=CFG;if(!$('s-workers'))return;if(!c){$('s-workers').innerHTML=check(null,'Workers','Reading the settings…');return;}
   $('s-workers').innerHTML=check(!!c.tableKey,'Table (D1)',c.tableKey?'Key set':'No key','queue, sources, status')+check(!!c.searchKey,'Search',c.searchKey?'Key set':'No key','actors')+check(!!c.stageKey,'Staging (R2)',c.stageKey?'Key set':'No key','downloads go up through it');
   const set=(id,v)=>{const e=$(id);if(e&&document.activeElement!==e&&!e.dataset.dirty)e.value=v||'';};set('wtu',c.tableUrl);set('wsu',c.searchUrl);set('wgu',c.stageUrl);
@@ -435,7 +435,7 @@ $('srlist').onclick=async e=>{const b=e.target.closest('button[data-a]');if(!b||
 // ---- Fleet: GitHub device flow and the two workflows ----
 let GH=null, ghTimer=null;
 const flWhen=x=>x?new Date(x).toLocaleString([], {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}):'';
-function ghPaint(){const g=GH||{};if($('ghhint'))$('ghhint').style.display=g.signedIn?'none':'';$('ghstate').textContent=g.signedIn?'Signed in as '+(g.login||'GitHub')+'. The keys come with it; Start on the Fleet tab starts a workflow in your name.':'Not signed in. Sign in once with GitHub: the keys arrive with it, and the Fleet tab can start workflows. The token stays in this app.';
+function ghPaint(){const g=GH||{};if($('ghhint'))$('ghhint').style.display=g.signedIn?'none':'';$('ghstate').textContent=g.signedIn?'Signed in as '+(g.login||'GitHub')+'. Start on the Fleet tab starts a workflow in your name.':'Not signed in. Only the Fleet tab needs this (to start workflows); without a store, signing in also fetches the keys. The token stays in this app.';
   $('ghin').style.display=g.signedIn?'none':'';$('ghout').style.display=g.signedIn?'':'none';}
 async function ghLoad(){try{GH=await P('ghWho');}catch(e){GH={signedIn:false};msgOf('ghmsg',nice(e),'bad');}ghPaint();return GH;}
 $('ghin').onclick=async()=>{$('ghin').disabled=true;msgOf('ghmsg','Asking GitHub for a code…','');

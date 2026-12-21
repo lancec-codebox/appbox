@@ -31,6 +31,7 @@ public static class PhoneNode
 
     public static async Task<string> RunAsync(IHost host, JsonObject a, CancellationToken ct, HttpClient? http = null)
     {
+        if (PhoneConfig.KeysMissing(host)) { try { await PhoneConfig.RefreshKeysAsync(host, ct); } catch (InvalidOperationException e) { host.Log("keys: " + e.Message); } }
         var cfg = PhoneConfig.Load(host);
         var (tableUrl, tableKey) = cfg.Table(); var (stageUrl, stageKey) = cfg.Stage();
         Log.Out = new HostLogWriter(host);
