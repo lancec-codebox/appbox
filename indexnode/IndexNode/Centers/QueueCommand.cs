@@ -173,7 +173,7 @@ public static class QueueCommand
 
     /// <summary>`queue claim --n 25 --out list.json [--node id] [--timeout-minutes 350]`: the work list of a two-step node. The next runnable download entries of the queue (in claim order) are RESERVED on their member rows in the media table
     /// (resNode / resRound / resAt / resUntil, the D1 spec's names; resUntil = now + the job's timeout, no heartbeat) with a compare-and-swap on the row's ETag: a 412 means another claimer took it, so it is skipped and the next candidate is tried. Only the reserved ones are listed.</summary>
-    static async Task<int> ClaimListAsync(Args a, IStore store, Paths paths, CancellationToken ct)
+    static async Task<int> ClaimListAsync(Args a, IStore? store, Paths paths, CancellationToken ct)
     {
         int n = int.Parse(a.Get("n") ?? "25"); var outFile = a.Get("out") ?? throw new ArgumentException("queue claim --n 25 --out list.json [--node id] [--timeout-minutes 350]");
         var cfg = NodeConfig.Load(); if (!cfg.HasTable) throw new InvalidOperationException("queue claim needs the media table SAS (INDEXNODE_MEDIA_TABLE_SAS_URL) or the dh-table Worker (INDEXNODE_TABLE_URL + INDEXNODE_TABLE_KEY)");
@@ -181,7 +181,8 @@ public static class QueueCommand
         var node = ReservingNode(a, cfg);
         var ttl = a.Get("ttl-seconds") is { } ts ? TimeSpan.FromSeconds(int.Parse(ts)) : TimeSpan.FromMinutes(int.Parse(a.Get("timeout-minutes") ?? "350"));
         if (cfg.OpenQueue(http) is { } wq) return await ClaimViaWorkerAsync(a, wq, store, paths, n, outFile, node, ttl, ct);
-        var table = cfg.OpenTable(http);
+          if (store == null) throw new InvalidOperationException("queue claim without a SAS needs the dh-table Worker (INDEXNODE_TABLE_URL + INDEXNODE_TABLE_KEY)");
+          var table = cfg.OpenTable(http);
         var q = await JobQueue.OpenAsync(store, paths, "claim-list", true, ct, true);
         var look = await q.LookAsync(s => s == "download", null, ct);
         var cands = look.Candidates.SelectMany(c => c.Runnable.Where(e => e.Stage == "download").Select(e => (c.Subject, e))).Take(Math.Max(n * 4, n + 20)).ToList();
@@ -195,10 +196,11 @@ public static class QueueCommand
 
     /// <summary>The Worker backend: POST /claim (one atomic statement per call, at most 100 rows) in place of the per-row compare-and-swap. The candidates are the queue's runnable download entries, as on the Azure path (sent as the claim's ids, kept in order);
     /// with --no-queue the Worker's own queue order is used and --source is required (a claim over every source is never made by accident).</summary>
-    static async Task<int> ClaimViaWorkerAsync(Args a, TableQueue wq, IStore store, Paths paths, int n, string outFile, string node, TimeSpan ttl, CancellationToken ct)
+    static async Task<int> ClaimViaWorkerAsync(Args a, TableQueue wq, IStore? store, Paths paths, int n, string outFile, string node, TimeSpan ttl, CancellationToken ct)
     {
         var source = a.Get("source"); List<string>? cands = null; Func<string, (string? Url, int? MaxHeight, string? Format)> job = _ => default;
-        if (a.Has("no-queue")) { if (source == null) throw new ArgumentException("queue claim --no-queue needs --source <sourceId> (the Worker would otherwise claim over every source)"); }
+        if (store == null) { }   // no SAS: no blob queue to take candidates from; the Worker's own queue order (D1 is the queue)
+          else if (a.Has("no-queue")) { if (source == null) throw new ArgumentException("queue claim --no-queue needs --source <sourceId> (the Worker would otherwise claim over every source)"); }
         else
         {
             var q = await JobQueue.OpenAsync(store, paths, "claim-list", true, ct, true);
@@ -249,6 +251,12 @@ public static class QueueCommand
 
     public static async Task<int> RunAsync(Args a, IStore? remote = null)
     {
+        // claim / release work from the dh-table Worker alone: no SAS, no store (the fleet's two-step runners hold only the table key)
+        if (remote == null && a.Positional.FirstOrDefault() is "claim" or "release" && NodeConfig.Load() is { } c0 && string.IsNullOrWhiteSpace(c0.Sas) && !string.IsNullOrWhiteSpace(c0.TableUrl))
+        {
+            using var cts0 = new CancellationTokenSource(); Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts0.Cancel(); };
+            return a.Positional[0] == "claim" ? await ClaimListAsync(a, null, new Paths(a.Get("prefix") ?? "index/"), cts0.Token) : await ReleaseListAsync(a, cts0.Token);
+        }
         var (_, store, paths, _) = CentersCommands.OpenStore(a, remote);
         bool dry = a.Has("dry-run"); using var cts = new CancellationTokenSource(); Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
         if (a.Positional.FirstOrDefault() == "split") return await SplitAsync(a, store, paths, dry, cts.Token);
