@@ -86,12 +86,34 @@ public sealed class Tools(HttpClient http, NodeConfig? config = null) : ITools
     public async Task<string[]> YtDlpCommandAsync(CancellationToken ct) =>
         config?.Ytdlp?.Command is { Length: > 0 } c ? c : [await YtDlpAsync(ct)];
 
+    public const string ExtraArgsEnv = "INDEXNODE_YTDLP_EXTRA_ARGS";
+
+    /// <summary>The argument list of one yt-dlp call: the JS runtime, then INDEXNODE_YTDLP_EXTRA_ARGS (e.g. the PO token provider: --extractor-args "youtubepot-bgutilhttp:base_url=http://127.0.0.1:4416"), then the call's own. They go in front so the call's last argument stays the URL.</summary>
+    public static string[] ExtraArgs(string? env, string? jsRuntime, IEnumerable<string> args)
+        => [.. jsRuntime is { } js ? new[] { "--js-runtimes", js } : [], .. SplitArgs(env), .. args];
+
+    /// <summary>Splits an argument string on spaces; "double" or 'single' quotes keep spaces in one argument (no escapes).</summary>
+    public static List<string> SplitArgs(string? s)
+    {
+        var r = new List<string>(); if (string.IsNullOrWhiteSpace(s)) return r;
+        var cur = new System.Text.StringBuilder(); char q = '\0'; bool has = false;
+        foreach (var c in s)
+        {
+            if (q != '\0') { if (c == q) q = '\0'; else cur.Append(c); }
+            else if (c is '"' or '\'') { q = c; has = true; }
+            else if (char.IsWhiteSpace(c)) { if (has || cur.Length > 0) { r.Add(cur.ToString()); cur.Clear(); has = false; } }
+            else cur.Append(c);
+        }
+        if (has || cur.Length > 0) r.Add(cur.ToString());
+        return r;
+    }
+
     /// <summary>Runs yt-dlp through the launcher; a start failure that looks like a policy block says so and names the fix.</summary>
     public Task<ProcResult> RunYtDlpAsync(IEnumerable<string> args, CancellationToken ct, Action<string>? onStdout = null) => RunYtDlpAsync(args, ct, onStdout, null);
 
     private async Task<ProcResult> RunYtDlpAsync(IEnumerable<string> args, CancellationToken ct, Action<string>? onStdout, string? workDir)
     {
-        var withJs = JsRuntime is { } js ? ["--js-runtimes", js, ..args] : args.ToArray();
+        var withJs = ExtraArgs(Environment.GetEnvironmentVariable(ExtraArgsEnv), JsRuntime, args);
         if (YtDlpOverride != null) return await YtDlpOverride(withJs, ct, onStdout);
         var (file, full) = YtDlpLauncher.Compose(await YtDlpCommandAsync(ct), withJs);
         ProcResult r;
