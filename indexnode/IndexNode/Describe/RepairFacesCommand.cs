@@ -41,11 +41,11 @@ public static class RepairFacesCommand
             return 0;
         }
         var cfg = NodeConfig.Load();
-        if (string.IsNullOrEmpty(cfg.Sas) || string.IsNullOrWhiteSpace(cfg.MediaTableSas)) throw new InvalidOperationException("repair-faces needs the store SAS and the media table SAS (INDEXNODE_SAS_URL, INDEXNODE_MEDIA_TABLE_SAS_URL)");
+        if (string.IsNullOrEmpty(cfg.Sas) || !cfg.HasTable) throw new InvalidOperationException("repair-faces needs the store SAS and the media table (INDEXNODE_SAS_URL, then INDEXNODE_TABLE_URL + INDEXNODE_TABLE_KEY or INDEXNODE_MEDIA_TABLE_SAS_URL)");
         var http = Commands.NewHttp();
         var raw = new RestStore(http, cfg.Sas); var paths = new Paths(a.Get("prefix") ?? "index/");
         var store = new OpCountingStore(raw, dry);
-        IMediaTable table = dry ? new ReadOnlyMediaTable(new RestMediaTable(http, cfg.MediaTableSas)) : new RestMediaTable(http, cfg.MediaTableSas);
+        IMediaTable table = cfg.OpenCommandTable(http, dry);   // 2026-12-20: the dh-table Worker (D1) when INDEXNODE_TABLE_URL is set, else the Azure table
         if (outDir != null) Directory.CreateDirectory(outDir);
         var alias = new AliasAsker(http, a);
         int applied = 0, dramas = 0, rowsChanged = 0, leadsChanged = 0, aliases = 0, failed = 0, merged = 0;

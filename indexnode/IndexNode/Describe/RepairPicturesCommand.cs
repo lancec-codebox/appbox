@@ -123,10 +123,10 @@ public static class RepairPicturesCommand
         if (ids.Count == 0) throw new ArgumentException("describe repair-pictures --landscape <id>|--ids <file> [--dry-run] [--out-local <dir>] [--limit N] [--samples N]");
         int samples = a.Get("samples") is { } sv ? int.Parse(sv) : 5;
         var cfg = NodeConfig.Load();
-        if (string.IsNullOrEmpty(cfg.Sas) || string.IsNullOrWhiteSpace(cfg.MediaTableSas)) throw new InvalidOperationException("repair-pictures needs the store SAS and the media table SAS (INDEXNODE_SAS_URL, INDEXNODE_MEDIA_TABLE_SAS_URL)");
+        if (string.IsNullOrEmpty(cfg.Sas) || !cfg.HasTable) throw new InvalidOperationException("repair-pictures needs the store SAS and the media table (INDEXNODE_SAS_URL, then INDEXNODE_TABLE_URL + INDEXNODE_TABLE_KEY or INDEXNODE_MEDIA_TABLE_SAS_URL)");
         var http = Commands.NewHttp(); var paths = new Paths(a.Get("prefix") ?? "index/");
         var store = new OpCountingStore(new RestStore(http, cfg.Sas), dry);
-        IMediaTable table = dry ? new ReadOnlyMediaTable(new RestMediaTable(http, cfg.MediaTableSas)) : new RestMediaTable(http, cfg.MediaTableSas);
+        IMediaTable table = cfg.OpenCommandTable(http, dry);   // the dh-table Worker (D1) when INDEXNODE_TABLE_URL is set
         if (outDir != null) Directory.CreateDirectory(outDir);
         int applied = 0, seen = 0, landscape = 0, portrait = 0, noSource = 0, noCover = 0, failed = 0, shown = 0; var report = new JsonArray();
         foreach (var raw0 in ids)
