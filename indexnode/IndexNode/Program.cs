@@ -327,6 +327,7 @@ public static class Commands
 
     public static async Task<int> RunAsync(Args a)
     {
+        if (StageRun.Wanted(NodeConfig.Load())) return await StageRun.RunAsync(a);   // stage URL + key and no SAS: the D1 / dh-stage flow, no storage credential
         var (cfg, store, paths, http) = Open(a);
         await JobQueue.RequireSnapshotAsync(store, paths, default);   // 0.13.0 cutover: no queue, no node (and never old job blobs)
         // --gpu: a node that runs only the GPU stages (sscd, clip, cast, ocrsubs) on the CUDA provider and never falls back to the CPU

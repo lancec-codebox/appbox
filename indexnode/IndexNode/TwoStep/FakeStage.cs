@@ -20,6 +20,7 @@ public sealed class FakeStage : IDisposable
     public readonly ConcurrentDictionary<string, byte[]> PieceStore = new(StringComparer.Ordinal); public int PiecePuts;
     public int Puts, Presigns, Completes, Releases, Statuses, MaxPartsInFlight; int inFlight;
     public ConcurrentBag<string> Released { get; } = [];
+      public ConcurrentBag<string> Heartbeats { get; } = [];
     public ConcurrentBag<string> PutNames { get; } = [];
     readonly ConcurrentDictionary<string, long> complete = new(StringComparer.Ordinal);
     readonly ConcurrentDictionary<string, string> expectedMd5 = new();
@@ -56,6 +57,7 @@ public sealed class FakeStage : IDisposable
             if (path.StartsWith("/pieces/")) { await Pieces(c, m, path); return; }
             if (m == "POST" && path == "/stage/presign") { Interlocked.Increment(ref Presigns); await Presign(c); return; }
             if (m == "POST" && path == "/stage/complete") { Interlocked.Increment(ref Completes); await Complete(c); return; }
+            if (m == "PUT" && path.StartsWith("/stage/status/nodes/")) { var hb = await Body(c); Heartbeats.Add(hb.ToJsonString()); Reply(c, 200, new JsonObject { ["ok"] = true }); return; }
             if (m == "GET" && path.StartsWith("/stage/status/")) { Interlocked.Increment(ref Statuses); Status(c, Uri.UnescapeDataString(path["/stage/status/".Length..])); return; }
             if (m == "GET" && path.StartsWith("/stage/video/")) { Video(c, Uri.UnescapeDataString(path["/stage/video/".Length..])); return; }
             Reply(c, 404, new JsonObject { ["error"] = "no route" });
