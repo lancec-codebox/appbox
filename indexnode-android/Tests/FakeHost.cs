@@ -16,6 +16,8 @@ public sealed class FakeHost(ITools? tools = null, string? dir = null) : IHost
     public readonly List<string> Statuses = new();
     public DeviceInfo Device { get; set; } = new() { Transport = "wifi", Vpn = false, Charging = true, BatteryPercent = 80, Model = "Pixel" };
     public Func<string, string, HostResponse>? Http;
+    /// <summary>Like Http but it also sees the request body (and wins when both are set).</summary>
+    public Func<string, string, string, HostResponse>? HttpBody;
     public Func<string, string, HostResponse>? Store;
     public Task<HostResponse> StoreAsync(string method, string pq, IReadOnlyDictionary<string, string>? h, byte[]? body, int max, CancellationToken ct) => Task.FromResult(Store!(method, pq));
     /// <summary>Every HttpAsync call, with its headers and body.</summary>
@@ -23,7 +25,8 @@ public sealed class FakeHost(ITools? tools = null, string? dir = null) : IHost
     public Task<HostResponse> HttpAsync(string method, string url, IReadOnlyDictionary<string, string>? h, byte[]? body, int max, CancellationToken ct)
     {
         lock (HttpCalls) HttpCalls.Add((method, url, h, body == null ? "" : System.Text.Encoding.UTF8.GetString(body)));
-        return Task.FromResult(Http != null ? Http(method, url) : new HostResponse { Status = 404 });
+        var text = body == null ? "" : System.Text.Encoding.UTF8.GetString(body);
+        return Task.FromResult(HttpBody != null ? HttpBody(method, url, text) : Http != null ? Http(method, url) : new HostResponse { Status = 404 });
     }
     public void Log(string m) { lock (Logs) Logs.Add(m); }
     public void SetStatus(string t, string? job = null, double? p = null) { lock (Statuses) Statuses.Add(t); }
