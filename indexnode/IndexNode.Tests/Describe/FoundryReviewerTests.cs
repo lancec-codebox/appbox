@@ -88,7 +88,7 @@ public class FoundryReviewerTests
                 Assert.Equal("record_fixes", (string?)b["tool_choice"]!["name"]);
                 return (200, FixesAnswer(OneFix));
             });
-            var run = new WindowedRun(new HttpClient(wup), Cfg()) { Env = _ => null, CopilotHttp = new HttpClient(cop) };
+            var run = new WindowedRun(new HttpClient(wup), WupCfg()) { Env = _ => null, CopilotHttp = new HttpClient(cop) };
             var (fixes, skipped, _) = await run.FixupCallAsync("prompt", CancellationToken.None);
             Assert.Null(skipped); Assert.Single(fixes!); Assert.Empty(wup.Seen); Assert.Single(cop.Seen);
         }
@@ -105,7 +105,7 @@ public class FoundryReviewerTests
         {
             var wup = new Fake((_, _) => (200, Cut("content_filter")));
             var cop = new Fake((_, _) => (200, FixesAnswer(OneFix)));
-            var run = new WindowedRun(new HttpClient(wup), Cfg()) { Env = _ => "k", CopilotHttp = new HttpClient(cop) };
+            var run = new WindowedRun(new HttpClient(wup), WupCfg()) { Env = _ => "k", CopilotHttp = new HttpClient(cop) };
             var (fixes, skipped, _) = await run.FixupCallAsync("prompt", CancellationToken.None);
             Assert.Null(skipped); Assert.Single(fixes!);
             Assert.Single(wup.Seen);   // not asked again on the same endpoint
@@ -122,7 +122,7 @@ public class FoundryReviewerTests
         {
             var wup = new Fake((_, _) => (200, Cut("content_filter")));
             var cop = new Fake((_, _) => (200, Cut("content_filter")));
-            var run = new WindowedRun(new HttpClient(wup), Cfg()) { Env = _ => "k", CopilotHttp = new HttpClient(cop) };
+            var run = new WindowedRun(new HttpClient(wup), WupCfg()) { Env = _ => "k", CopilotHttp = new HttpClient(cop) };
             var (fixes, skipped, _) = await run.FixupCallAsync("prompt", CancellationToken.None);
             Assert.Null(fixes); Assert.Contains("content_filter", skipped); Assert.Contains("wupeter3", skipped); Assert.Contains("copilot", skipped);
             Assert.Single(wup.Seen); Assert.Equal(3, cop.Seen.Count);   // the last endpoint keeps its three tries
@@ -138,7 +138,7 @@ public class FoundryReviewerTests
         {
             int n = 0; var caps = new List<int>();
             var wup = new Fake((_, b) => { caps.Add((int)JsonNode.Parse(b)!["max_output_tokens"]!); return n++ == 0 ? (200, Cut("max_output_tokens")) : (200, FixesAnswer(OneFix)); });
-            var run = new WindowedRun(new HttpClient(wup), Cfg()) { Env = _ => "k", CopilotHttp = new HttpClient(new Fake((_, _) => throw new InvalidOperationException("no copilot"))) };
+            var run = new WindowedRun(new HttpClient(wup), WupCfg()) { Env = _ => "k", CopilotHttp = new HttpClient(new Fake((_, _) => throw new InvalidOperationException("no copilot"))) };
             var (fixes, skipped, _) = await run.FixupCallAsync("prompt", CancellationToken.None);
             Assert.Null(skipped); Assert.Single(fixes!); Assert.Equal([32768, 65536], caps);
         }
@@ -152,7 +152,7 @@ public class FoundryReviewerTests
         var dir = Path.Combine(Path.GetTempPath(), "fx-row-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(dir);
         try
         {
-            var run = new WindowedRun(new HttpClient(new Fake((_, _) => (200, Cut("content_filter")))), Cfg()) { Env = _ => "k", CopilotHttp = new HttpClient(new Fake((_, _) => (200, FixesAnswer(OneFix)))) };
+            var run = new WindowedRun(new HttpClient(new Fake((_, _) => (200, Cut("content_filter")))), WupCfg()) { Env = _ => "k", CopilotHttp = new HttpClient(new Fake((_, _) => (200, FixesAnswer(OneFix)))) };
             typeof(WindowedRun).GetField("callsFile", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.SetValue(run, Path.Combine(dir, "calls.jsonl"));
             await run.FixupCallAsync("prompt", CancellationToken.None);
             var row = JsonNode.Parse(File.ReadAllLines(Path.Combine(dir, "calls.jsonl")).Single(l => l.Contains("\"fixup\"")))!;
@@ -172,7 +172,7 @@ public class FoundryReviewerTests
             int n = 0;
             var wup = new Fake((_, _) => (200, Cut("content_filter")));
             var cop = new Fake((_, _) => n++ == 0 ? (200, Cut("content_filter")) : (200, FixesAnswer(OneFix)));
-            var run = new WindowedRun(new HttpClient(wup), Cfg()) { Env = _ => "k", CopilotHttp = new HttpClient(cop) };
+            var run = new WindowedRun(new HttpClient(wup), WupCfg()) { Env = _ => "k", CopilotHttp = new HttpClient(cop) };
             typeof(WindowedRun).GetField("callsFile", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.SetValue(run, Path.Combine(dir, "calls.jsonl"));
             var (fixes, skipped, _) = await run.FixupCallAsync("prompt", CancellationToken.None);
             Assert.Null(skipped); Assert.Single(fixes!);
@@ -193,7 +193,7 @@ public class FoundryReviewerTests
             {
                 ReviewerEndpoints.ReadKeyFile = file; string? ak = null, au = null;
                 var h = new Fake((req, _) => { au = req.Headers.Authorization?.ToString(); ak = req.Headers.TryGetValues("api-key", out var v) ? v.Single() : null; return (200, FixesAnswer(OneFix)); });
-                var run = new WindowedRun(new HttpClient(h), Cfg()) { Env = env, CopilotHttp = new HttpClient(new Fake((_, _) => throw new InvalidOperationException("no copilot"))) };
+                var run = new WindowedRun(new HttpClient(h), WupCfg()) { Env = env, CopilotHttp = new HttpClient(new Fake((_, _) => throw new InvalidOperationException("no copilot"))) };
                 var (fx, sk, _) = await run.FixupCallAsync("p", CancellationToken.None); Assert.Null(sk);
                 return (au, ak);
             }
