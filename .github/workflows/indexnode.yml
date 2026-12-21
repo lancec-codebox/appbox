@@ -7,6 +7,11 @@ on:
   # Manual rebuild/publish of the version in the source (publishes only when its tag does not exist yet).
   # There is no tag trigger: the release job creates the tag itself, and a tag made with GITHUB_TOKEN does not start a workflow anyway.
   workflow_dispatch:
+    inputs:
+      test_tag:
+        description: 'Dry run of the broker publish: only this tag (e.g. test-sts-1) with one small asset goes to dhindex/releases; no local release, no latest.json / indexnode-latest'
+        required: false
+        default: ''
   pull_request:
     paths: ["indexnode/**", "indexnode-android/Contract/**", ".github/workflows/indexnode.yml"]
 
@@ -62,7 +67,9 @@ jobs:
           VERSION="$(sed -nE 's/.*<Version>([^<]+)<\/Version>.*/\1/p' indexnode/IndexNode/IndexNode.csproj | head -1)"
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "cannot read <Version> from indexnode/IndexNode/IndexNode.csproj (got '$VERSION')"; exit 1; }
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/indexnode-v$VERSION" >/dev/null 2>&1; then
+          if [ -n "${{ inputs.test_tag }}" ]; then
+            echo "publish=false" >> "$GITHUB_OUTPUT"; echo "test_tag set: the sts-test job runs instead of the release"
+          elif gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/indexnode-v$VERSION" >/dev/null 2>&1; then
             echo "publish=false" >> "$GITHUB_OUTPUT"; echo "indexnode-v$VERSION already exists: build and test only"
           else
             echo "publish=true" >> "$GITHUB_OUTPUT"; echo "indexnode-v$VERSION is new: the release job publishes it"
@@ -134,20 +141,30 @@ jobs:
         # No stored secret: the job's OIDC token (audience = the broker) buys a one-hour token for RELEASES_REPO only, under the rule
         # RELEASES_REPO:.github/sts/indexnode-release.yaml. Then the same script publishes (same assets, digests, notes, latest.json, indexnode-latest).
         # A refusal fails the job with the broker's reason; there is no fallback token. See indexnode/docs/release.md.
-        env:
-          BROKER: https://sts.ref12cf.workers.dev
         run: |
           set -euo pipefail
-          OIDC=$(curl -sf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$BROKER" | jq -r .value)
-          [ -n "$OIDC" ] && [ "$OIDC" != null ] || { echo "::error::no OIDC token (is 'id-token: write' set?)"; exit 1; }
-          echo "::add-mask::$OIDC"
-          RESP=$(mktemp)
-          CODE=$(curl -s -o "$RESP" -w '%{http_code}' -H "Authorization: Bearer $OIDC" \
-            -d "{\"target\":\"$RELEASES_REPO\",\"rule\":\"indexnode-release\"}" "$BROKER/token")
-          if [ "$CODE" != 200 ]; then
-            echo "::error title=STS broker refused ($CODE) for $RELEASES_REPO::$(jq -r '.reason // .error // "no reason given"' "$RESP" 2>/dev/null || echo "unreadable response")"
-            exit 1
-          fi
-          TOKEN=$(jq -r .token "$RESP"); rm -f "$RESP"
+          TOKEN=$(bash "$GITHUB_WORKSPACE/.github/scripts/sts-token.sh" "$RELEASES_REPO")
           echo "::add-mask::$TOKEN"
           GH_TOKEN="$TOKEN" bash "$GITHUB_WORKSPACE/.github/scripts/indexnode-publish.sh" "$RELEASES_REPO" dist
+
+  sts-test:
+    # Dry run (workflow_dispatch with test_tag): one small asset + its sha256 as release <test_tag> in dhindex/releases through the broker.
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.test_tag != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      RELEASES_REPO: dhindex/releases
+      TEST_TAG: ${{ inputs.test_tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Publish the test release through the broker
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          [[ "$TEST_TAG" =~ ^test-sts-[0-9A-Za-z.-]+$ ]] || { echo "::error::test_tag must look like test-sts-<n>"; exit 1; }
+          TOKEN=$(bash .github/scripts/sts-token.sh "$RELEASES_REPO")
+          echo "::add-mask::$TOKEN"
+          mkdir t && echo "sts test $TEST_TAG $GITHUB_SHA" > "t/$TEST_TAG.txt" && (cd t && sha256sum "$TEST_TAG.txt" > "$TEST_TAG.txt.sha256")
+          GH_TOKEN="$TOKEN" gh release create "$TEST_TAG" t/* -R "$RELEASES_REPO" --target main --title "$TEST_TAG (STS broker dry run)" --notes "Dry run of the STS broker publish. Safe to delete." --latest=false
