@@ -70,4 +70,37 @@ public class TableQueueTests
         var items = QueueCommand.ReleaseItems("""["a",{"id":"b","source":"s"},{"id":"c"}]""");
         Assert.Equal([(null, "a"), ("s", "b"), (null, "c")], items);
     }
+
+    [Theory]
+    [InlineData("/claim")] [InlineData("/complete")] [InlineData("/release")]
+    public async Task Post_routes_retry_5xx_with_2_4_backoff_then_succeed(string route)
+    {
+        var waits = new List<TimeSpan>(); var old = TableQueue.Backoff; TableQueue.Backoff = (d, _) => { waits.Add(d); return Task.CompletedTask; };
+        try
+        {
+            int n = 0;
+            var f = new Fake((q, _) => ++n < 3 ? (HttpStatusCode.InternalServerError, "boom") : (HttpStatusCode.OK, route == "/release" ? """{"released":1}""" : """{"items":[]}"""));
+            var qq = Q(f);
+            if (route == "/claim") await qq.ClaimAsync("n1", 5, TimeSpan.FromSeconds(60), null, null, null, default);
+            else if (route == "/complete") await qq.CompleteAsync("n1", [], default);
+            else await qq.ReleaseAsync("n1", null, default);
+            Assert.Equal(3, f.Seen.Count); Assert.All(f.Seen, s => Assert.Equal(route, s.Path));
+            Assert.Equal([TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(4)], waits);
+        }
+        finally { TableQueue.Backoff = old; }
+    }
+
+    [Fact]
+    public async Task Post_gives_up_after_three_retries_with_the_existing_error()
+    {
+        var waits = new List<TimeSpan>(); var old = TableQueue.Backoff; TableQueue.Backoff = (d, _) => { waits.Add(d); return Task.CompletedTask; };
+        try
+        {
+            var f = new Fake((_, _) => (HttpStatusCode.InternalServerError, "boom"));
+            var ex = await Assert.ThrowsAsync<StorageException>(() => Q(f).ClaimAsync("n1", 5, TimeSpan.FromSeconds(60), null, null, null, default));
+            Assert.Contains("/claim", ex.Message); Assert.Equal(4, f.Seen.Count);
+            Assert.Equal([TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(4), TimeSpan.FromSeconds(8)], waits);
+        }
+        finally { TableQueue.Backoff = old; }
+    }
 }

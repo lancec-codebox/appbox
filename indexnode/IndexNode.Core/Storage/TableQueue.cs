@@ -18,6 +18,8 @@ public sealed class TableQueue
         this.http = http; this.key = key.Trim(); baseUrl = u.GetLeftPart(UriPartial.Authority); Redact.Register(this.key);
     }
 
+/// <summary>The wait between retries of a queue POST; tests replace it so they need not sleep.</summary>
+    public static Func<TimeSpan, CancellationToken, Task> Backoff { get; set; } = (d, ct) => Task.Delay(d, ct);
     async Task<JsonObject> SendAsync(HttpMethod m, string path, JsonObject? body, CancellationToken ct)
     {
         for (int attempt = 1; ; attempt++)
@@ -30,7 +32,9 @@ public sealed class TableQueue
             using (r)
             {
                 var text = await r.Content.ReadAsStringAsync(ct);
-                if ((r.StatusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable or HttpStatusCode.BadGateway or HttpStatusCode.GatewayTimeout) && attempt < 4) { await Task.Delay(TimeSpan.FromMilliseconds(250 * attempt * attempt), ct); continue; }
+                // /claim /complete /release: any 5xx or 429 is retried 3 times after 2, 4, 8 s, then the usual error. Reads keep the short retry on 429/502/503/504.
+                if (m == HttpMethod.Post && ((int)r.StatusCode >= 500 || r.StatusCode == HttpStatusCode.TooManyRequests) && attempt < 4) { await Backoff(TimeSpan.FromSeconds(2 << (attempt - 1)), ct); continue; }
+                if (m != HttpMethod.Post && (r.StatusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable or HttpStatusCode.BadGateway or HttpStatusCode.GatewayTimeout) && attempt < 4) { await Task.Delay(TimeSpan.FromMilliseconds(250 * attempt * attempt), ct); continue; }
                 if (!r.IsSuccessStatusCode) throw new StorageException((int)r.StatusCode, "TableQueueError", Redact.Sas($"{m} {path}: HTTP {(int)r.StatusCode} {text[..Math.Min(text.Length, 600)]}"));
                 return JsonNode.Parse(text) as JsonObject ?? throw new InvalidDataException("queue route answered a non-object");
             }
