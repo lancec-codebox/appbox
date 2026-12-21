@@ -348,8 +348,8 @@ public static class Entry
             castIds.Add(id);
             castOut.Add(new JsonObject
             {
-                ["role"] = (string?)c["role"], ["villain"] = (bool?)c["villain"] ?? false, ["actor"] = (string?)c["actor"], ["actorEn"] = (string?)c["actorEn"], ["who"] = (string?)c["who"],
-                ["character"] = new JsonObject { ["en"] = (string?)ch["en"], ["zh"] = (string?)ch["zh"], ["alt"] = ((JsonArray?)ch["alt"] ?? []).DeepClone() },
+                ["role"] = (string?)c["role"], ["villain"] = (bool?)c["villain"] ?? false, ["actor"] = Cast.RealActor((string?)c["actor"]), ["actorEn"] = Cast.RealActor((string?)c["actorEn"]), ["who"] = (string?)c["who"],
+                ["character"] = new JsonObject { ["en"] = Cast.TitleCase((string?)ch["en"]), ["zh"] = (string?)ch["zh"], ["alt"] = new JsonArray(((JsonArray?)ch["alt"] ?? []).Select(a => (JsonNode?)(a is JsonValue av && av.TryGetValue<string>(out var asx) ? Cast.TitleCase(asx) : a?.DeepClone())).ToArray()) },
                 ["cluster"] = fs.Count > 0 ? fs[0] : null, ["faces"] = new JsonArray(fs.Select(f => (JsonNode?)f).ToArray()),
             });
         }

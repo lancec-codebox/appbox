@@ -90,6 +90,33 @@ public static class Cast
         return Entry.Fold(desc + "\n" + credits + "\n" + filtered + "\n" + all).ToLowerInvariant();
     }
 
+    /// <summary>2026-12-20 (7CBOAWY_G5E wrote 21 check:actor-unsupported rows for the model's literal "null"): the actor name, or null when the answer is no name (empty, "null", "none", "n/a", "unknown", a dash). The cast step's answer, the checks and the entry writer all read an actor through this.</summary>
+    public static string? RealActor(string? actor)
+    {
+        var a = actor?.Trim().Trim('"', '\'', '`', ' ');
+        if (string.IsNullOrEmpty(a)) return null;
+        return a.ToLowerInvariant() is "null" or "none" or "n/a" or "na" or "nil" or "unknown" or "undefined" or "-" or "--" or "—" or "无" or "无名" ? null : a;
+    }
+
+    static readonly HashSet<string> SmallWords = new(StringComparer.OrdinalIgnoreCase) { "of", "the", "and", "a", "an", "to", "in", "on", "for" };
+
+    /// <summary>2026-12-20 (owner: "Crown Prince", "Emperor", not "the crown prince" / "is the Emperor"): an English role or title written plain and title-cased: a leading "the ", "a ", "an ", "is ", "as " (and "is the", "as a") dropped, each word capitalised except of/the/and/a/an/to/in/on/for after the first, "'s" kept lower, words that already hold a capital past the first letter (McDonald, Mr.) and anything not a Latin word (Chinese) left as they are. A name with no article ("Lin Xia", "Secretary Wang") is only title-cased.</summary>
+    public static string? TitleCase(string? s)
+    {
+        if (string.IsNullOrWhiteSpace(s)) return s;
+        var t = s.Trim();
+        while (Regex.Match(t, @"^(?:is|as|the|an|a)\s+(?=\S)", RegexOptions.IgnoreCase) is { Success: true } m) t = t[m.Length..];
+        var words = t.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        for (int i = 0; i < words.Length; i++)
+        {
+            var w = words[i];
+            if (w.Length == 0 || !(w[0] is >= 'a' and <= 'z')) continue;   // already capital, a digit, a Chinese character or a bracket: kept
+            if (i > 0 && SmallWords.Contains(w)) continue;
+            words[i] = char.ToUpperInvariant(w[0]) + w[1..];
+        }
+        return string.Join(' ', words);
+    }
+
     /// <summary>Whether the actor's name (folded, case-insensitive) stands in <paramref name="haystack"/> (<see cref="Haystack"/>).</summary>
     public static bool ActorSupported(string actor, string haystack) => haystack.Contains(Entry.Fold(actor.Trim()).ToLowerInvariant(), StringComparison.Ordinal);
 
@@ -99,9 +126,9 @@ public static class Cast
         var f = Path.Combine(dir, "cast.json"); if (!File.Exists(f) || !File.Exists(Path.Combine(dir, "manifest.json"))) yield break;
         var hay = Haystack(dir); var names = Leads.CharacterNames(dir);
         foreach (var c in ((JsonNode.Parse(File.ReadAllText(f)) as JsonObject)?["cast"] as JsonArray ?? []).OfType<JsonObject>())
-            if ((string?)c["actor"] is { Length: > 0 } ac && Leads.CharacterOf(ac, names) is { } hit)
+            if (RealActor((string?)c["actor"]) is { } ac && Leads.CharacterOf(ac, names) is { } hit)
                 yield return DescribeProblems.Row("check:actor-is-character", "cast", "cast.actor", $"cast: actor \"{ac}\" of {(string?)c["c"]} is the character name {hit}", (string?)c["c"], [], null, "low");
-            else if ((string?)c["actor"] is { Length: > 0 } a && !ActorSupported(a, hay))
+            else if (RealActor((string?)c["actor"]) is { } a && !ActorSupported(a, hay))
                 yield return DescribeProblems.Row("check:actor-unsupported", "cast", "cast.actor", $"cast: actor \"{a}\" of {(string?)c["c"]} is in no description, credit or comment", (string?)c["c"], [], null, "low");
     }
 
@@ -168,12 +195,12 @@ public static class Cast
             if (!seen.Add(id)) { notes.Add($"{id}: twice: the first kept"); continue; }
             var role = (string?)x["role"] ?? ""; if (!Roles.Contains(role)) { notes.Add($"{id}: role \"{role}\" is not one of {string.Join(", ", Roles)}: minor"); role = "minor"; }
             var villain = x["villain"] is JsonValue vv && vv.TryGetValue<bool>(out var vb) && vb;
-            var actor = ((string?)x["actor"])?.Trim();
+            var actor = RealActor((string?)x["actor"]);   // a literal "null" is no actor
             if (actor is { Length: > 0 } && Leads.CharacterOf(actor, charNames) is { } isChar) { notes.Add($"{id}: actor \"{actor}\" is the character name {isChar}: dropped"); actor = null; }
             if (actor is { Length: > 0 } && !ActorSupported(actor, words)) { notes.Add($"{id}: actor \"{actor}\" is not in the uploader's description, credits or any comment: dropped"); actor = null; }
             if (actor is { Length: 0 }) actor = null;
             // cast-4: the name in Latin letters beside it; only with an actor, and only Latin letters (a Chinese name here is no romanization)
-            var actorEn = actor == null ? null : ((string?)x["actorEn"])?.Trim() is { Length: > 0 } ae && ae.All(ch => ch < 0x2E80) ? ae : null;
+            var actorEn = actor == null ? null : RealActor((string?)x["actorEn"]) is { Length: > 0 } ae && ae.All(ch => ch < 0x2E80) ? ae : null;
             if (actor != null && actorEn == null) notes.Add($"{id}: actor \"{actor}\" has no name in Latin letters");
             var p = pres[id];
             if (Regex.IsMatch((string?)x["who"] ?? "", @"\b(later|eventually|turns out|revealed?|reveals|ends up|finally)\b", RegexOptions.IgnoreCase)) notes.Add($"{id}: who \"{x["who"]}\" tells what comes later (who is as first shown)");
