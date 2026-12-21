@@ -1,3 +1,8 @@
+## 0.13.226
+
+- describe: no actor "null" rows (Cast.RealActor guard); character titles are plain title case; the default reviewer is Copilot only, wupeter3 is Entra only; reviewer HTTP errors are logged.
+- repair-faces, repair-pictures and source-classify open the media table through NodeConfig.OpenCommandTable, so they use the D1 Worker when INDEXNODE_TABLE_URL is set.
+
 ## 0.13.225
 
 - Listing is now the first step of the node run: daily-fresh source listing, create-only round row and per-node job status.
