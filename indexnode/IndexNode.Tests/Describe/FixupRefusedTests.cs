@@ -23,6 +23,7 @@ public class FixupRefusedTests
     static string FixesAnswer(string args) => new JsonObject { ["output"] = new JsonArray(new JsonObject { ["type"] = "function_call", ["name"] = "record_fixes", ["arguments"] = args }), ["usage"] = new JsonObject { ["input_tokens"] = 1200, ["output_tokens"] = 90 } }.ToJsonString();
     const string OneFix = """{"fixes":[{"n":1,"action":"replace","claim":"C slaps B.","times":["0:10:05"],"why":"0:10:05"}],"roster":[]}""";
     static DescribeRunConfig Cfg() => DescribeRunConfig.Resolve(null, new AiConfig(), k => k == "fixup" ? "on" : null, _ => null);
+    static DescribeRunConfig WupCfg() { var c = Cfg(); c.FixupEndpoints = [new() { Name = "wupeter3", BaseUrl = FoundryAuth.DefaultBaseUrl, Model = "gpt-6.2-sol-1", Protocol = AiConfig.ApiResponses, Credential = "entra" }, .. ReviewerEndpoints.Default()]; return c; }
 
     [Fact]
     public async Task Every_endpoint_answering_the_filter_400_is_a_refusal_naming_each_endpoint_and_the_message()
@@ -31,7 +32,7 @@ public class FixupRefusedTests
         try
         {
             var wup = new Fake((_, _) => (400, Filtered400)); var cop = new Fake((_, _) => (400, Filtered400));
-            var run = new WindowedRun(new HttpClient(wup), Cfg()) { Env = _ => "k", CopilotHttp = new HttpClient(cop) };
+            var run = new WindowedRun(new HttpClient(wup), WupCfg()) { Env = _ => "k", CopilotHttp = new HttpClient(cop) };
             var (fixes, skipped, _) = await run.FixupCallAsync("prompt", CancellationToken.None);
             Assert.Null(fixes); Assert.NotNull(skipped);
             Assert.NotNull(run.FilterRefusal); Assert.Equal(2, run.FilterRefusal!.Count);
@@ -49,7 +50,7 @@ public class FixupRefusedTests
         try
         {
             var wup = new Fake((_, _) => (400, Filtered400)); var cop = new Fake((_, _) => (200, FixesAnswer(OneFix)));
-            var run = new WindowedRun(new HttpClient(wup), Cfg()) { Env = _ => "k", CopilotHttp = new HttpClient(cop) };
+            var run = new WindowedRun(new HttpClient(wup), WupCfg()) { Env = _ => "k", CopilotHttp = new HttpClient(cop) };
             var (fixes, skipped, _) = await run.FixupCallAsync("prompt", CancellationToken.None);
             Assert.Null(skipped); Assert.Single(fixes!); Assert.Null(run.FilterRefusal);
         }
@@ -64,7 +65,7 @@ public class FixupRefusedTests
         {
             string Cut(string reason) => new JsonObject { ["status"] = "incomplete", ["incomplete_details"] = new JsonObject { ["reason"] = reason }, ["output"] = new JsonArray(new JsonObject { ["type"] = "function_call", ["name"] = "record_fixes", ["arguments"] = "{\"fixes\":[{\"n\":1" }) }.ToJsonString();
             var wup = new Fake((_, _) => (200, Cut("content_filter"))); var cop = new Fake((_, _) => (200, FixesAnswer("not json")));
-            var run = new WindowedRun(new HttpClient(wup), Cfg()) { Env = _ => "k", CopilotHttp = new HttpClient(cop) };
+            var run = new WindowedRun(new HttpClient(wup), WupCfg()) { Env = _ => "k", CopilotHttp = new HttpClient(cop) };
             var (fixes, skipped, _) = await run.FixupCallAsync("prompt", CancellationToken.None);
             Assert.Null(fixes); Assert.NotNull(skipped); Assert.Null(run.FilterRefusal);   // today's behaviour: a skipped fix-up (Transient in the stage)
         }
@@ -110,7 +111,7 @@ public class FixupRefusedTests
             res["fixedUp"] = false; res["fixup"] = "refused: every reviewer endpoint answered the content filter (HTTP 400)";
             res["fixupRefused"] = new JsonObject { ["endpoints"] = new JsonArray("wupeter3 https://w.test/v1", "copilot https://c.test"), ["message"] = "wupeter3: The response was filtered | copilot: The response was filtered" };
             var bad = new Fake((_, _) => (400, Filtered400));
-            var run = new WindowedRun(new HttpClient(bad), Cfg()) { Env = _ => "k", CopilotHttp = new HttpClient(bad) };
+            var run = new WindowedRun(new HttpClient(bad), WupCfg()) { Env = _ => "k", CopilotHttp = new HttpClient(bad) };
             await run.ProblemsAsync("u1", dir, res, CancellationToken.None);
             var rec = JsonNode.Parse(File.ReadAllText(Path.Combine(dir, DescribeProblems.File)))!;
             var row = rec["problems"]!.AsArray().OfType<JsonObject>().Single(r => (string?)r["source"] == "fixup-refused");
