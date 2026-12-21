@@ -259,7 +259,7 @@ public class NewFlowTests
     public async Task refreshKeys_errors_are_one_plain_line_each_and_never_touch_the_settings()
     {
         var h = new FakeHost(new FakeTools());
-        var e1 = await Assert.ThrowsAsync<InvalidOperationException>(() => Op(h, """{"op":"refreshKeys"}""")); Assert.Contains("Not signed in", e1.Message); Assert.Empty(h.HttpCalls);
+        var e1 = await Assert.ThrowsAsync<InvalidOperationException>(() => Op(h, """{"op":"refreshKeys"}""")); Assert.Contains("GitHub is not signed in", e1.Message); Assert.Contains("no phone-config.json", e1.Message); Assert.Empty(h.HttpCalls);
         h.Settings["ghToken"] = "gho_secrettoken123"; h.Settings["tableKey"] = "keep-this-key-1";
         h.Http = (m, u) => Json(403, ""); var e2 = await Assert.ThrowsAsync<InvalidOperationException>(() => Op(h, """{"op":"refreshKeys"}""")); Assert.Contains("not the owner", e2.Message);
         h.Http = (m, u) => Json(429, ""); var e3 = await Assert.ThrowsAsync<InvalidOperationException>(() => Op(h, """{"op":"refreshKeys"}""")); Assert.Contains("wait a minute", e3.Message);
@@ -267,6 +267,45 @@ public class NewFlowTests
         h.Http = (m, u) => Json(200, "<html>"); var e5 = await Assert.ThrowsAsync<InvalidOperationException>(() => Op(h, """{"op":"refreshKeys"}""")); Assert.Contains("unexpected", e5.Message);
         foreach (var e in new[] { e1, e2, e3, e4, e5 }) { Assert.DoesNotContain("\n", e.Message); Assert.DoesNotContain("gho_secrettoken123", e.Message); }
         Assert.Equal("keep-this-key-1", h.Settings["tableKey"]); Assert.False(h.Settings.ContainsKey("stageKey"));
+    }
+
+    static string BlobJson => CfgJson.Replace("{\"tableUrl", "{\"v\":1,\"at\":\"2026-12-21T18:00:00Z\",\"tableUrl");
+
+    [Fact]
+    public async Task refreshKeys_reads_phone_config_json_from_the_store_first_and_never_calls_github_or_the_Worker()
+    {
+        var h = new FakeHost(new FakeTools()); string? seen = null;
+        h.Store = (m, pq) => { seen = m + " " + pq; return Json(200, BlobJson); };
+        var r = JsonNode.Parse(await Op(h, """{"op":"refreshKeys"}"""))!;
+        Assert.Equal("GET /index/phone-config.json", seen);   // the container root of StoreUrl (https://acct.blob.core.windows.net/index)
+        Assert.Equal("store", (string?)r["via"]); Assert.Equal(6, ((JsonArray)r["refreshed"]!).Count);
+        Assert.Equal("worker-table-key-1", h.Settings["tableKey"]); Assert.Equal("worker-stage-key-2", h.Settings["stageKey"]); Assert.Equal("worker-search-key-3", h.Settings["searchKey"]);
+        Assert.Empty(h.HttpCalls);   // no GitHub token needed, nothing else called
+        foreach (var k in new[] { "worker-table-key-1", "worker-stage-key-2", "worker-search-key-3" }) Assert.DoesNotContain(k, r.ToJsonString());
+    }
+
+    [Fact]
+    public async Task refreshKeys_falls_back_to_the_github_config_when_the_blob_is_missing_unreadable_or_the_app_has_no_store()
+    {
+        foreach (var mode in new[] { "404", "garbage", "throws", "nostore" })
+        {
+            var h = new FakeHost(new FakeTools()); h.Settings["ghToken"] = "gho_secrettoken123";
+            if (mode == "nostore") h.StoreUrl = "";
+            h.Store = (m, pq) => mode == "404" ? Json(404, "") : mode == "garbage" ? Json(200, "<html>") : throw new HttpRequestException("net");
+            h.Http = (m, u) => u.EndsWith("/config") ? Json(200, CfgJson) : Json(404, "{}");
+            var r = JsonNode.Parse(await Op(h, """{"op":"refreshKeys"}"""))!;
+            Assert.Equal("github", (string?)r["via"]); Assert.Equal("worker-table-key-1", h.Settings["tableKey"]); Assert.Single(h.HttpCalls);
+        }
+    }
+
+    [Fact]
+    public async Task A_node_run_with_no_keys_reads_the_store_blob_before_it_starts()
+    {
+        var h = new FakeHost(new FakeTools()); int store = 0;
+        h.Store = (m, pq) => { store++; return Json(200, BlobJson); };
+        h.Http = (m, u) => Json(404, "{}");
+        try { await PhoneNode.RunAsync(h, new JsonObject { ["noRefresh"] = true }, default); } catch (Exception) { }   // what the run does after that is covered by the node tests
+        Assert.True(store >= 1); Assert.Equal("worker-table-key-1", h.Settings["tableKey"]);
     }
 
     [Fact]
