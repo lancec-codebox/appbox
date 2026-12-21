@@ -28,7 +28,7 @@ public class FixupRefusedTests
     [Fact]
     public async Task Every_endpoint_answering_the_filter_400_is_a_refusal_naming_each_endpoint_and_the_message()
     {
-        FoundryAuth.Reset(); ReviewerEndpoints.ReadKeyFile = _ => "k";
+        FoundryAuth.Reset(); FoundryAuth.Source = _ => ValueTask.FromResult(new Azure.Core.AccessToken("entra-tok", DateTimeOffset.UtcNow.AddHours(1))); ReviewerEndpoints.ReadKeyFile = _ => "k";
         try
         {
             var wup = new Fake((_, _) => (400, Filtered400)); var cop = new Fake((_, _) => (400, Filtered400));
@@ -40,13 +40,13 @@ public class FixupRefusedTests
             Assert.Contains(run.FilterRefusal, x => x.StartsWith("copilot") && x.Contains("content management policy"));
             Assert.Equal(1, wup.Calls); Assert.Equal(1, cop.Calls);   // a 400 on the prompt is not asked again
         }
-        finally { FoundryAuth.Reset(); ReviewerEndpoints.ReadKeyFile = null; }
+        finally { FoundryAuth.Source = null; FoundryAuth.Reset(); ReviewerEndpoints.ReadKeyFile = null; }
     }
 
     [Fact]
     public async Task One_endpoint_filtering_and_the_other_answering_is_fixed_up_as_before()
     {
-        FoundryAuth.Reset(); ReviewerEndpoints.ReadKeyFile = _ => "k";
+        FoundryAuth.Reset(); FoundryAuth.Source = _ => ValueTask.FromResult(new Azure.Core.AccessToken("entra-tok", DateTimeOffset.UtcNow.AddHours(1))); ReviewerEndpoints.ReadKeyFile = _ => "k";
         try
         {
             var wup = new Fake((_, _) => (400, Filtered400)); var cop = new Fake((_, _) => (200, FixesAnswer(OneFix)));
@@ -54,13 +54,13 @@ public class FixupRefusedTests
             var (fixes, skipped, _) = await run.FixupCallAsync("prompt", CancellationToken.None);
             Assert.Null(skipped); Assert.Single(fixes!); Assert.Null(run.FilterRefusal);
         }
-        finally { FoundryAuth.Reset(); ReviewerEndpoints.ReadKeyFile = null; }
+        finally { FoundryAuth.Source = null; FoundryAuth.Reset(); ReviewerEndpoints.ReadKeyFile = null; }
     }
 
     [Fact]
     public async Task An_ordinary_parse_failure_or_a_cut_is_not_a_refusal()
     {
-        FoundryAuth.Reset(); ReviewerEndpoints.ReadKeyFile = _ => "k";
+        FoundryAuth.Reset(); FoundryAuth.Source = _ => ValueTask.FromResult(new Azure.Core.AccessToken("entra-tok", DateTimeOffset.UtcNow.AddHours(1))); ReviewerEndpoints.ReadKeyFile = _ => "k";
         try
         {
             string Cut(string reason) => new JsonObject { ["status"] = "incomplete", ["incomplete_details"] = new JsonObject { ["reason"] = reason }, ["output"] = new JsonArray(new JsonObject { ["type"] = "function_call", ["name"] = "record_fixes", ["arguments"] = "{\"fixes\":[{\"n\":1" }) }.ToJsonString();
@@ -69,7 +69,7 @@ public class FixupRefusedTests
             var (fixes, skipped, _) = await run.FixupCallAsync("prompt", CancellationToken.None);
             Assert.Null(fixes); Assert.NotNull(skipped); Assert.Null(run.FilterRefusal);   // today's behaviour: a skipped fix-up (Transient in the stage)
         }
-        finally { FoundryAuth.Reset(); ReviewerEndpoints.ReadKeyFile = null; }
+        finally { FoundryAuth.Source = null; FoundryAuth.Reset(); ReviewerEndpoints.ReadKeyFile = null; }
     }
 
     [Fact]
@@ -102,7 +102,7 @@ public class FixupRefusedTests
     [Fact]
     public async Task A_refused_fixup_gets_a_fixup_refused_problem_row_in_the_run_record()
     {
-        FoundryAuth.Reset(); ReviewerEndpoints.ReadKeyFile = _ => "k";
+        FoundryAuth.Reset(); FoundryAuth.Source = _ => ValueTask.FromResult(new Azure.Core.AccessToken("entra-tok", DateTimeOffset.UtcNow.AddHours(1))); ReviewerEndpoints.ReadKeyFile = _ => "k";
         try
         {
             var dir = Directory.CreateTempSubdirectory("fr").FullName;
@@ -118,6 +118,6 @@ public class FixupRefusedTests
             Assert.Contains("wupeter3", (string?)row["what"]); Assert.Contains("The response was filtered", (string?)row["what"]); Assert.Equal("open", (string?)row["status"]);
             Assert.True((int?)res["problems"]!["found"] >= 1);
         }
-        finally { FoundryAuth.Reset(); ReviewerEndpoints.ReadKeyFile = null; }
+        finally { FoundryAuth.Source = null; FoundryAuth.Reset(); ReviewerEndpoints.ReadKeyFile = null; }
     }
 }
