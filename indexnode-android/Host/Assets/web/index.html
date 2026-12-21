@@ -2,7 +2,7 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <!-- The page has its own version: CI publishes it on the rolling release when this number is new, and the app loads the newest page that is newer than the one inside it.
      Raise ui-version with every change to this file; ui-min-host is the oldest app whose bridge this page needs. -->
-<meta name="ui-version" content="0.2.0"><meta name="ui-min-host" content="0.1.11">
+<meta name="ui-version" content="0.2.1"><meta name="ui-min-host" content="0.1.11">
 <title>IndexNode</title>
 <style>
  :root{--bg:#f4f5f7;--card:#fff;--ink:#16181d;--mute:#5d6470;--line:#dfe2e8;--accent:#1f5fbf;--accent-ink:#fff;--ok:#1a7f43;--bad:#b3261e;--warn:#9a5b00;--chip:#e7eaf0;--log-bg:#11141a;--log-ink:#d5d9e0}
@@ -140,11 +140,7 @@
 </div>
 <!-- ============ Fleet (0.2.0): the two webbox workflows, started from the phone ============ -->
 <div class="tab" id="t-fleet">
- <div class="card"><h2>GitHub</h2><div class="pad">
-  <div id="ghstate" style="color:var(--mute)">…</div>
-  <div id="ghcode" style="display:none;margin-top:8px"></div>
-  <div class="btns"><button class="b p" id="ghin">Sign in with GitHub</button><button class="b" id="ghout" style="display:none">Sign out</button></div>
-  <div class="msg" id="ghmsg"></div></div></div>
+ <div class="card" id="ghhint" style="display:none"><div class="pad">Not signed in to GitHub. <a href="#setup" id="ghgo">Sign in on Setup, step 3</a>: the keys arrive with it.</div></div>
  <div class="card"><h2>Processing (two-step)</h2><div class="pad" style="color:var(--mute)">fleet-two-step.yml on ref12labs/webbox. A dry run claims nothing and touches neither queue nor store.</div>
   <label class="f"><span>Nodes<small>1 to 8</small></span><input type="number" id="tscount" min="1" max="8" value="1"></label>
   <label class="f"><span>Items per node</span><input type="number" id="tsitems" min="1" max="999" value="25"></label>
@@ -178,7 +174,9 @@
  <div class="card steps"><div class="head"><span class="n">2</span><h3>Medusa (yt-dlp and ffmpeg)</h3></div>
   <div id="s-medusa"></div>
   <div class="pad"><div class="btns" style="margin-top:0"><button class="b p" id="pair">Pair with Medusa</button></div><div class="msg" id="pairmsg"></div></div></div>
-  <div class="card steps"><div class="head"><span class="n">3</span><h3>Workers (table, search, stage)</h3></div>
+  <div class="card steps"><div class="head"><span class="n">3</span><h3>GitHub and keys</h3></div>
+   <div class="pad"><div id="ghstate" style="color:var(--mute)">…</div><div id="ghcode" style="display:none;margin-top:8px"></div>
+    <div class="btns"><button class="b p" id="ghin">Sign in with GitHub</button><button class="b" id="ghout" style="display:none">Sign out</button></div><div class="msg" id="ghmsg"></div></div>
    <div id="s-workers"></div>
    <label class="f"><span>Table address<small>dh-table Worker (D1)</small></span><input type="url" id="wtu" autocapitalize="off" spellcheck="false" style="width:13em;text-align:right"></label>
    <label class="f"><span>Table key<small>x-table-key</small></span><input type="password" id="wtk" autocomplete="off" placeholder="not changed" style="width:10em;text-align:right"></label>
@@ -186,8 +184,8 @@
    <label class="f"><span>Search key<small>x-search-key</small></span><input type="password" id="wsk" autocomplete="off" placeholder="not changed" style="width:10em;text-align:right"></label>
    <label class="f"><span>Stage address<small>dh-stage Worker (R2 staging)</small></span><input type="url" id="wgu" autocapitalize="off" spellcheck="false" style="width:13em;text-align:right"></label>
    <label class="f"><span>Stage node key<small>x-node-key: downloads go up through it</small></span><input type="password" id="wgk" autocomplete="off" placeholder="not changed" style="width:10em;text-align:right"></label>
-   <div class="pad"><div class="btns" style="margin-top:0"><button class="b p" id="wsave">Save</button></div><div class="msg" id="wmsg"></div>
-   <div style="color:var(--mute);margin-top:6px">The keys are kept in this app's settings and sent only to their own Worker. The page never shows them again.</div></div></div>
+   <div class="pad"><div class="btns" style="margin-top:0"><button class="b p" id="wrefresh">Refresh keys</button><button class="b" id="wsave">Save typed values</button></div><div class="msg" id="wmsg"></div>
+   <div style="color:var(--mute);margin-top:6px">Signing in with GitHub fetches all the keys for you (the owner's account only); "Refresh keys" asks again. The fields stay editable as a manual fallback. Keys are kept in this app's settings and sent only to their own Worker; the page never shows them.</div></div></div>
 </div>
 <!-- ============ Settings ============ -->
 <div class="tab" id="t-settings">
@@ -320,11 +318,18 @@ const msgOf=(id,text,cls)=>{const e=$(id);if(e){e.className='msg'+(cls?' '+cls:'
 const nf=n=>Number(n||0).toLocaleString();
 
 // ---- Workers' settings (Setup, step 3) ----
-async function cfgLoad(){try{CFG=await P('config');cfgPaint();}catch(e){CFG=null;$('s-workers').innerHTML=check(false,'Plugin',nice(e));}}
+let autoKeys=false;
+async function cfgLoad(){try{CFG=await P('config');cfgPaint();await ghLoad();if(!autoKeys&&CFG&&CFG.github&&!(CFG.tableKey&&CFG.stageKey&&CFG.searchKey)){autoKeys=true;await refreshKeys(true);}}catch(e){CFG=null;$('s-workers').innerHTML=check(false,'Plugin',nice(e));}}
 function cfgPaint(){const c=CFG;if(!$('s-workers'))return;if(!c){$('s-workers').innerHTML=check(null,'Workers','Reading the settings…');return;}
   $('s-workers').innerHTML=check(!!c.tableKey,'Table (D1)',c.tableKey?'Key set':'No key','queue, sources, status')+check(!!c.searchKey,'Search',c.searchKey?'Key set':'No key','actors')+check(!!c.stageKey,'Staging (R2)',c.stageKey?'Key set':'No key','downloads go up through it');
   const set=(id,v)=>{const e=$(id);if(e&&document.activeElement!==e&&!e.dataset.dirty)e.value=v||'';};set('wtu',c.tableUrl);set('wsu',c.searchUrl);set('wgu',c.stageUrl);
   $('setupdot').style.display=(S&&(!S.configured))||!(c.tableKey&&c.stageKey)?'':'none';}
+async function refreshKeys(quiet){const b=$('wrefresh');if(b)b.disabled=true;if(!quiet)msgOf('wmsg','Asking the key service…','');
+  try{const r=await P('refreshKeys');CFG=r.config;for(const id of ['wtu','wsu','wgu','wtk','wsk','wgk'])delete $(id).dataset.dirty;cfgPaint();msgOf('wmsg','Keys received.','ok');}
+  catch(e){msgOf('wmsg',nice(e),'bad');}
+  if(b)b.disabled=false;}
+$('wrefresh').onclick=()=>refreshKeys(false);
+$('ghgo').onclick=e=>{e.preventDefault();show('setup');};
 for(const id of ['wtu','wsu','wgu','wtk','wsk','wgk'])$(id).addEventListener('input',()=>{$(id).dataset.dirty='1';});
 $('wsave').onclick=async()=>{const a={};const v=id=>$(id).value.trim();
   const cu=(id,k)=>{if(v(id)&&CFG&&v(id)!==CFG[k])a[k]=v(id);};cu('wtu','tableUrl');cu('wsu','searchUrl');cu('wgu','stageUrl');
@@ -430,21 +435,21 @@ $('srlist').onclick=async e=>{const b=e.target.closest('button[data-a]');if(!b||
 // ---- Fleet: GitHub device flow and the two workflows ----
 let GH=null, ghTimer=null;
 const flWhen=x=>x?new Date(x).toLocaleString([], {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}):'';
-function ghPaint(){const g=GH||{};$('ghstate').textContent=g.signedIn?'Signed in as '+(g.login||'GitHub')+'. Starting a run below is your word: it starts the workflow.':'Not signed in. Sign in once with GitHub (scopes repo and workflow); the token stays in this app.';
+function ghPaint(){const g=GH||{};if($('ghhint'))$('ghhint').style.display=g.signedIn?'none':'';$('ghstate').textContent=g.signedIn?'Signed in as '+(g.login||'GitHub')+'. The keys come with it; Start on the Fleet tab starts a workflow in your name.':'Not signed in. Sign in once with GitHub: the keys arrive with it, and the Fleet tab can start workflows. The token stays in this app.';
   $('ghin').style.display=g.signedIn?'none':'';$('ghout').style.display=g.signedIn?'':'none';}
 async function ghLoad(){try{GH=await P('ghWho');}catch(e){GH={signedIn:false};msgOf('ghmsg',nice(e),'bad');}ghPaint();return GH;}
 $('ghin').onclick=async()=>{$('ghin').disabled=true;msgOf('ghmsg','Asking GitHub for a code…','');
   try{const r=await P('ghStart');$('ghcode').style.display='';$('ghcode').innerHTML='<div class="sub">On github.com open <a href="'+esc(r.verificationUri)+'">'+esc(r.verificationUri)+'</a> and enter</div><div style="font-size:26px;letter-spacing:4px;font-weight:700;margin:6px 0">'+esc(r.userCode)+'</div>';
     msgOf('ghmsg','Waiting for you to approve it on GitHub…','');let iv=Math.max(3,r.interval||5);
     clearInterval(ghTimer);const poll=async()=>{try{const p=await P('ghPoll');
-        if(p.state==='ok'){clearInterval(ghTimer);$('ghcode').style.display='none';msgOf('ghmsg','Signed in.','ok');await ghLoad();flRuns();}
+        if(p.state==='ok'){clearInterval(ghTimer);$('ghcode').style.display='none';msgOf('ghmsg','Signed in.','ok');await ghLoad();if(p.keys){msgOf('wmsg',p.keys.message,p.keys.ok?'ok':'bad');}try{CFG=await P('config');cfgPaint();}catch(e2){}flRuns();}
         else if(p.state==='pending'){if(p.interval&&p.interval!==iv){iv=p.interval;clearInterval(ghTimer);ghTimer=setInterval(poll,iv*1000);}}
         else{clearInterval(ghTimer);$('ghcode').style.display='none';msgOf('ghmsg',p.state==='denied'?'You turned the sign-in down on GitHub.':p.state==='expired'?'The code expired: sign in again.':'No sign-in is waiting.','bad');}}
       catch(e){clearInterval(ghTimer);msgOf('ghmsg',nice(e),'bad');}};
     ghTimer=setInterval(poll,iv*1000);}
   catch(e){msgOf('ghmsg',nice(e),'bad');}
   $('ghin').disabled=false;};
-$('ghout').onclick=async()=>{await P('ghOut');GH={signedIn:false};ghPaint();$('tsruns').innerHTML=$('dlruns').innerHTML='';msgOf('ghmsg','Signed out.','');};
+$('ghout').onclick=async()=>{await P('ghOut');autoKeys=true;GH={signedIn:false};ghPaint();$('tsruns').innerHTML=$('dlruns').innerHTML='';msgOf('ghmsg','Signed out.','');};
 const runCard=r=>{const st=r.status==='completed'?(r.conclusion||'completed'):r.status;const cls=r.conclusion==='success'?'ok':r.conclusion==='failure'||r.conclusion==='timed_out'?'bad':r.status==='completed'?'warn':'run';
   return '<div class="res" style="padding:10px 14px;border-top:1px solid var(--line)"><div class="head"><span class="chip '+cls+'">'+esc(st)+'</span><span class="t">'+esc(r.title||('run '+r.id))+'</span></div><div class="sub">'+esc([flWhen(r.started),r.actor,r.event].filter(Boolean).join(' · '))+'</div><div class="links"><a href="'+esc(r.url)+'">Open the run on GitHub</a></div></div>';};
 async function flRuns(){if(!GH||!GH.signedIn)return;msgOf('flmsg','Loading the runs…','');

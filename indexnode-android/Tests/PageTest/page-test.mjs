@@ -51,16 +51,29 @@ const calls0 = await ev('window.__calls.map(c=>c.m==="plugin"?"plugin:"+c.a.op:c
 check(calls0.includes('plugin:status') && calls0.includes('plugin:describe'), 'Status: asks the plugin for status and describe');
 check(!calls0.some(c => /^(service)$/.test(c)), 'Status: no call to the old service bridge');
 
-// ---- Setup: keys ----
+// ---- Setup: sign in with GitHub, the keys arrive; Refresh keys; manual fallback ----
 await tab('setup'); await shot('2-setup');
 check((await ev("document.getElementById('s-workers').innerText")).includes('No key'), 'Setup: shows that no key is set yet');
-await clear(); await setv('wtk', 'table-key-123456'); await setv('wsk', 'search-key-123456'); await setv('wgk', 'stage-key-123456'); await click('wsave'); await sleep(400);
-const sc = await plugin(); eq(sc.map(x => x.op), ['setConfig'], 'Setup: Save sends one setConfig');
-eq([sc[0].tableKey, sc[0].searchKey, sc[0].stageKey], ['table-key-123456', 'search-key-123456', 'stage-key-123456'], 'Setup: the three keys are sent to the plugin');
+check((await ev("document.getElementById('ghstate').textContent")).includes('Not signed in'), 'Setup: the GitHub sign-in is on step 3 (signed out)');
+await clear(); await click('wrefresh'); await sleep(400);
+check((await ev("document.getElementById('wmsg').textContent")).includes('Not signed in') && (await ev("document.getElementById('wmsg').className")).includes('bad'), 'Setup: Refresh keys while signed out says so in one line');
+eq((await plugin()).map(x => x.op), ['refreshKeys'], 'Setup: the button calls refreshKeys');
+await clear(); await click('ghin'); await sleep(600);
+check((await ev("document.getElementById('ghcode').innerText")).includes('ABCD-1234'), 'Setup: shows the GitHub user code');
+await shot('2a-setup-code'); await sleep(7000);
+check((await ev("document.getElementById('ghstate').textContent")).includes('Signed in as ljcollins25'), 'Setup: signed in after the poll');
+check((await ev("document.getElementById('wmsg').textContent")).includes('Keys received') && (await ev("document.getElementById('s-workers').innerText")).includes('Key set'), 'Setup: the keys arrived with the sign-in (no typing)');
+await shot('2b-setup-signed-in');
+await ev("window.__keysMode='notowner'"); await clear(); await click('wrefresh'); await sleep(400);
+check((await ev("document.getElementById('wmsg').textContent")).includes('not the owner'), 'Setup: a refused account gets the one-line "not the owner"');
+await ev("window.__keysMode='owner'"); await click('wrefresh'); await sleep(400);
+check((await ev("document.getElementById('wmsg').textContent")).includes('Keys received'), 'Setup: Refresh keys succeeds again');
+await clear(); await setv('wtk', 'typed-table-key-12'); await click('wsave'); await sleep(400);
+const sc = await plugin(); eq(sc.map(x => x.op), ['setConfig'], 'Setup: the fields stay editable: Save sends one setConfig');
+eq(sc[0].tableKey, 'typed-table-key-12', 'Setup: the typed key is sent');
 check(!('tableUrl' in sc[0]), 'Setup: an untouched address is not sent');
-check(!(await ev('document.documentElement.outerHTML')).includes('table-key-123456'), 'Setup: the key is not left in the page (inputs cleared, nothing echoed)');
-await shot('2b-setup-saved');
-check((await ev("document.getElementById('s-workers').innerText")).includes('Key set'), 'Setup: shows the keys as set afterwards');
+check(!(await ev('document.documentElement.outerHTML')).includes('typed-table-key-12'), 'Setup: a key is not left in the page');
+check(!(await ev("document.body.innerText")).match(/check server/i), 'Setup: no mention of the check server');
 
 // ---- Sources ----
 await clear(); await tab('sources'); await shot('3-sources');
@@ -83,13 +96,9 @@ await shot('4b-search-results');
 check((await ev("document.getElementById('results').innerText")).includes('Actor One'), 'Search: the actors are listed');
 
 // ---- Fleet ----
-await clear(); await tab('fleet'); await shot('5-fleet-signed-out');
-check((await ev("document.getElementById('ghstate').textContent")).includes('Not signed in'), 'Fleet: starts signed out');
-await click('ghin'); await sleep(600);
-check((await ev("document.getElementById('ghcode').innerText")).includes('ABCD-1234'), 'Fleet: shows the GitHub user code');
-await shot('5b-fleet-code'); await sleep(7000);
-check((await ev("document.getElementById('ghstate').textContent")).includes('Signed in as ljcollins25'), 'Fleet: signed in after the poll');
-await sleep(600); await shot('5c-fleet');
+await clear(); await tab('fleet'); await sleep(600); await shot('5c-fleet');
+check((await ev("document.getElementById('ghhint').style.display")) === 'none', 'Fleet: signed in, so no sign-in hint');
+check(!(await ev("document.getElementById('t-fleet').innerText")).includes('Sign in with GitHub'), 'Fleet: the sign-in button is not on the Fleet tab');
 eq([await ev("document.getElementById('tscount').value"), await ev("document.getElementById('tsitems').value"), await ev("document.getElementById('tsdry').checked"), await ev("document.getElementById('tstag').value")], ['1', '25', true, 'latest'], 'Fleet: two-step defaults (count 1, items 25, dry run ON, latest)');
 eq([await ev("document.getElementById('dlnodes').value"), await ev("document.getElementById('dllisting').value"), await ev("document.getElementById('dlallow').value"), await ev("document.getElementById('dlhours').value"), await ev("document.getElementById('dlreg').value"), await ev("document.getElementById('dlrot').checked")], ['4', 'on', '0', '5.4', 'na', false], 'Fleet: downloader defaults (4 nodes, listing on, allowance 0, 5.4 h, na)');
 check(!(await ev("document.getElementById('t-fleet').innerHTML")).includes('check_url'), 'Fleet: no check_url field');

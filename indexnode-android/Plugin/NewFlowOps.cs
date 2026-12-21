@@ -19,7 +19,7 @@ namespace IndexNode.Plugin;
 /// </summary>
 public static class NewFlowOps
 {
-    public static readonly string[] Names = ["config", "setConfig", "status", "sources", "sourceSet", "addSource", "listSource", "describe", "actorSearch", "actor", "ghStart", "ghPoll", "ghWho", "ghOut", "fleetStart", "fleetRuns"];
+    public static readonly string[] Names = ["config", "setConfig", "status", "sources", "sourceSet", "addSource", "listSource", "describe", "actorSearch", "actor", "ghStart", "ghPoll", "refreshKeys", "ghWho", "ghOut", "fleetStart", "fleetRuns"];
     public const int MaxImageBytes = 8 * 1024 * 1024;
     static readonly string[] SourceSelect = ["kind", "name", "url", "ytId", "priority", "halted", "haltReason", "trusted", "schedule", "subscribers", "lookBack", "listed", "present", "lastFullAt", "listedAt", "lastResult", "verdict", "listNode", "listUntil", "added", "gone"];
 
@@ -42,7 +42,8 @@ public static class NewFlowOps
             "actorSearch" => await ActorSearchAsync(http, cfg, a, ct),
             "actor" => await ActorAsync(http, cfg, a, ct),
             "ghStart" => await FleetOps.DeviceStartAsync(host, cfg, ct),
-            "ghPoll" => await FleetOps.DevicePollAsync(host, cfg, ct),
+            "ghPoll" => await PollAndKeysAsync(host, cfg, ct),
+            "refreshKeys" => await PhoneConfig.RefreshKeysAsync(host, ct),
             "ghWho" => await FleetOps.WhoAsync(host, cfg, ct),
             "ghOut" => SignOut(host),
             "fleetStart" => await FleetOps.StartAsync(host, cfg, a, ct),
@@ -51,6 +52,18 @@ public static class NewFlowOps
         };
         if (r is JsonObject o) o["version"] = NodePlugin.Version;
         return r.ToJsonString();
+    }
+
+    /// <summary>ghPoll: one poll; on the poll that stores the token, the keys are fetched at once ("keys": {ok, message}) so the first run is: sign in, keys arrive, done.</summary>
+    static async Task<JsonObject> PollAndKeysAsync(IHost host, PhoneConfig cfg, CancellationToken ct)
+    {
+        var p = await FleetOps.DevicePollAsync(host, cfg, ct);
+        if ((string?)p["state"] == "ok")
+        {
+            try { var k = await PhoneConfig.RefreshKeysAsync(host, ct); p["keys"] = new JsonObject { ["ok"] = true, ["message"] = "Keys received." }; p["config"] = k["config"]?.DeepClone(); }
+            catch (InvalidOperationException e) { p["keys"] = new JsonObject { ["ok"] = false, ["message"] = e.Message }; }
+        }
+        return p;
     }
 
     /// <summary>ghOut: forget the GitHub token (and any sign-in in progress).</summary>

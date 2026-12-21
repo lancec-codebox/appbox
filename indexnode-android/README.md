@@ -21,6 +21,10 @@ Debug signing: `keytool -genkeypair -keystore debug.keystore -storepass android 
 
 ## Release notes
 
+### Plugin 0.2.1 and page 0.2.1 (no APK): sign in with GitHub, the keys arrive
+- The GitHub sign-in moved from the Fleet tab to Setup step 3 and is the only credential to enter. The plugin op `refreshKeys` calls `GET <table address>/config` on the dh-table Worker with the GitHub token (`Authorization: Bearer`); the Worker asks GitHub who it is, requires the owner's login (its var `OWNER_LOGIN`), and returns the table, stage and search addresses and keys, which are stored in the app's settings. The poll that completes the device flow fetches the keys at once; at startup the page fetches them when a token is stored and a key is missing; **Refresh keys** on Setup step 3 asks again. The fields stay editable as the manual fallback. Errors are one line: not signed in / not the owner / the key service unreachable.
+- Worker side: dhindex/dramahound PR "dh-table: GET /config" (branch table-config); secrets STAGE_NODE_KEY and SEARCH_KEY on dh-table.
+
 ### Plugin 0.2.0 and page 0.2.0 (no APK; needs app 0.1.11; the new flow)
 - **The check server is gone from the app.** Status, Sources and Search read the Workers through plugin ops (the page never holds a key): Status = `status` (dh-table `GET /status`: waiting, reserved, done, duplicate, unavailable, failed, per-node reservations) and `describe` (the describe progress records, as before); Sources = `sources` / `sourceSet` / `addSource` / `listSource` on the `source` rows in D1 (trust, priority, halt, list now; a listing claims the row with If-Match and writes the plan through the Worker); Search = `actorSearch` / `actor` on dh-search (`x-search-key`).
 - **Gone (no Worker route exists):** the Review tab (AI holds), the Pipeline graph and Recent card, Search sync, scene search by picture and by text (they need a query vector the site computes in its page), `addVideos`, and the frames/shots of a hit.

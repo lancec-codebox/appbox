@@ -53,6 +53,41 @@ public sealed record PhoneConfig(string? TableUrl, string? TableKey, string? Sea
         return new JsonObject { ["changed"] = changed, ["config"] = Public(h) };
     }
 
+    /// <summary>
+    /// refreshKeys: GET {tableUrl}/config with the stored GitHub token; the dh-table Worker checks the login against its OWNER_LOGIN and returns the keys.
+    /// Fills tableUrl/tableKey/stageUrl/stageKey/searchUrl/searchKey (the fields stay editable as the manual fallback; a refresh overwrites them with the Worker's values).
+    /// One-line errors: not signed in, not the owner (403), the Worker unreachable.
+    /// </summary>
+    public static async Task<JsonObject> RefreshKeysAsync(IHost h, CancellationToken ct)
+    {
+        var c = Load(h);
+        if (c.GhToken == null) throw new InvalidOperationException("Not signed in: sign in with GitHub first.");
+        var baseUrl = (c.TableUrl ?? DefaultTableUrl).TrimEnd('/');
+        HostResponse r;
+        try
+        {
+            r = await h.HttpAsync("GET", baseUrl + "/config", new Dictionary<string, string> { ["Authorization"] = "Bearer " + c.GhToken, ["Accept"] = "application/json", ["User-Agent"] = "indexnode-android" }, null, 64 << 10, ct);
+        }
+        catch (Exception e) when (e is HttpRequestException or TaskCanceledException or IOException) { throw new InvalidOperationException("The key service is unreachable: check the connection and try again."); }
+        if (r.Status == 403) throw new InvalidOperationException("This GitHub account is not the owner: the keys were not given.");
+        if (r.Status == 429) throw new InvalidOperationException("Too many tries: wait a minute and refresh the keys again.");
+        if (r.Status != 200) throw new InvalidOperationException("The key service is unreachable (HTTP " + r.Status + ").");
+        JsonObject? j;
+        try { j = JsonNode.Parse(r.Text) as JsonObject; } catch (System.Text.Json.JsonException) { j = null; }
+        if (j == null) throw new InvalidOperationException("The key service answered something unexpected.");
+        string? G(string k) => j[k] is JsonValue v && v.TryGetValue<string>(out var s) && !string.IsNullOrWhiteSpace(s) ? s.Trim() : null;
+        var changed = new JsonArray();
+        foreach (var (src, dst) in new[] { ("tableUrl", "tableUrl"), ("stageUrl", "stageUrl"), ("searchUrl", "searchUrl"), ("tableKey", "tableKey"), ("stageNodeKey", "stageKey"), ("searchKey", "searchKey") })
+        {
+            var v = G(src); if (v == null) continue;
+            if (dst.EndsWith("Url", StringComparison.Ordinal)) { v = v.TrimEnd('/'); if (!OkUrl(v)) continue; }
+            else { if (v.Length < 8 || v.Any(char.IsWhiteSpace)) continue; Redact.Register(v); }
+            h.SetSetting(dst, v); changed.Add(dst);
+        }
+        h.Log("keys: refreshed from the key service (" + changed.Count + " values)");
+        return new JsonObject { ["refreshed"] = changed, ["config"] = Public(h) };
+    }
+
     public (string Url, string Key) Table() => TableUrl != null && TableKey != null ? (TableUrl, TableKey) : throw new InvalidOperationException("The table key is not set: open Setup and enter the table address and key.");
     public (string Url, string Key) Search() => SearchUrl != null && SearchKey != null ? (SearchUrl, SearchKey) : throw new InvalidOperationException("The search key is not set: open Setup and enter the search key.");
     public (string Url, string Key) Stage() => StageUrl != null && StageKey != null ? (StageUrl, StageKey) : throw new InvalidOperationException("The stage key is not set: open Setup and enter the stage address and node key.");
