@@ -189,6 +189,43 @@ public class DescribeWriteTests
         Assert.Equal(["2wG_rE5OZbQ", "abc"], DescribeImport.ReadIds(p).Order());
     }
 
+    [Theory]   // 2026-12-20: the model's literal "null" (7CBOAWY_G5E: 21 rows) is no actor
+    [InlineData(null, null)] [InlineData("", null)] [InlineData("  ", null)] [InlineData("null", null)] [InlineData("Null", null)] [InlineData("\"null\"", null)]
+    [InlineData("None", null)] [InlineData("N/A", null)] [InlineData("unknown", null)] [InlineData("-", null)] [InlineData("无", null)]
+    [InlineData("lu yuan", "lu yuan")] [InlineData(" Li kehan ", "Li kehan")] [InlineData("Nullah Singh", "Nullah Singh")] [InlineData("黄婉璐", "黄婉璐")]
+    public void RealActor_DropsTheLiteralNull(string? given, string? want) => Assert.Equal(want, Cast.RealActor(given));
+
+    [Fact]
+    public void ActorRows_NeverRecordANullActor_ButStillFlagARealUnsupportedOne()
+    {
+        var dir = Directory.CreateTempSubdirectory("ar").FullName;
+        File.WriteAllText(Path.Combine(dir, "manifest.json"), "{}");
+        File.WriteAllText(Path.Combine(dir, "cast.json"), """{"cast":[{"c":"c1","actor":"null"},{"c":"c2","actor":"Null"},{"c":"c3","actor":""},{"c":"c4","actor":null},{"c":"c5","actor":"Nobody Known"}]}""");
+        var rows = Cast.ActorRows(dir).ToList();
+        Assert.All(rows, r => Assert.DoesNotContain("\"null\"", (string)r["what"]!, StringComparison.OrdinalIgnoreCase));
+        Assert.Equal(["c5"], rows.Select(r => (string)r["c"]!).ToList());
+    }
+
+    /// <summary>Roles and titles as batch 3 wrote them (the owner: "Crown Prince", "Emperor", not "the crown prince" / "is the Emperor").</summary>
+    [Theory]
+    [InlineData("The Emperor", "Emperor")] [InlineData("the Emperor", "Emperor")] [InlineData("is the Emperor", "Emperor")] [InlineData("as the Crown Prince", "Crown Prince")]
+    [InlineData("the crown prince", "Crown Prince")] [InlineData("the Seventh Prince", "Seventh Prince")] [InlineData("the Ninth Prince", "Ninth Prince")]
+    [InlineData("the late Emperor", "Late Emperor")] [InlineData("the imperial physician", "Imperial Physician")] [InlineData("the old Taoist", "Old Taoist")]
+    [InlineData("A doctor", "Doctor")] [InlineData("a grain merchant", "Grain Merchant")] [InlineData("a palace messenger", "Palace Messenger")] [InlineData("a Linjiang official", "Linjiang Official")]
+    [InlineData("A male student", "Male Student")] [InlineData("A taxi driver", "Taxi Driver")] [InlineData("The Su family's housekeeper", "Su Family's Housekeeper")]
+    [InlineData("The school's academic director", "School's Academic Director")] [InlineData("the Empress's other lady-in-waiting", "Empress's Other Lady-in-waiting")]
+    [InlineData("Strategist of the Ducks", "Strategist of the Ducks")] [InlineData("General of the Chickens", "General of the Chickens")] [InlineData("Master of Arts and Letters", "Master of Arts and Letters")]
+    [InlineData("Lin Xia's mother", "Lin Xia's Mother")] [InlineData("Secretary Wang", "Secretary Wang")] [InlineData("Mr. Zhou", "Mr. Zhou")] [InlineData("Lin Xia", "Lin Xia")] [InlineData("McDonald", "McDonald")]
+    [InlineData("林夏", "林夏")] [InlineData("王秘书", "王秘书")] [InlineData("Lin Xia 林夏", "Lin Xia 林夏")] [InlineData("", "")]
+    public void TitleCase_WritesPlainTitleCasedTitles(string given, string want) => Assert.Equal(want, Cast.TitleCase(given));
+
+    [Fact]
+    public void TitleCase_IsIdempotent_AndTheEntryWriterAppliesIt()
+    {
+        foreach (var s in new[] { "the crown prince", "is the Emperor", "a doctor", "Lin Xia", "Strategist of the Ducks" }) Assert.Equal(Cast.TitleCase(s), Cast.TitleCase(Cast.TitleCase(s)));
+        Assert.Null(Cast.TitleCase(null));
+    }
+
     [Fact]
     public void RedoProblem_IsARepairedRow_WithThePreviousCastCount()
     {
