@@ -75,6 +75,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write   # OIDC token for the STS broker (publish to RELEASES_REPO)
     concurrency:
       # two pushes to main can never publish at the same time; the second finds the tag and does nothing
       group: indexnode-release
@@ -128,11 +129,25 @@ jobs:
         if: steps.free.outputs.free == 'true'
         # --target makes gh create the tag at this commit; also moves indexnode-latest (static URLs, latest.json last)
         run: bash "$GITHUB_WORKSPACE/.github/scripts/indexnode-publish.sh" "$GITHUB_REPOSITORY" dist
-      - name: Publish release (RELEASES_REPO, public releases repo)
+      - name: Publish release (RELEASES_REPO, public releases repo, through the STS token broker)
         if: steps.free.outputs.free == 'true'
-        # Dual publish during the transition (docs/releases-dhindex.md). GITHUB_TOKEN cannot write another repo: RELEASES_TOKEN does.
+        # No stored secret: the job's OIDC token (audience = the broker) buys a one-hour token for RELEASES_REPO only, under the rule
+        # RELEASES_REPO:.github/sts/indexnode-release.yaml. Then the same script publishes (same assets, digests, notes, latest.json, indexnode-latest).
+        # A refusal fails the job with the broker's reason; there is no fallback token. See indexnode/docs/release.md.
         env:
-          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          BROKER: https://sts.ref12cf.workers.dev
         run: |
-          if [ -z "$GH_TOKEN" ]; then echo "::warning::RELEASES_TOKEN is not set: $RELEASES_REPO not updated (the lander publishes from the artifacts)"; exit 0; fi
-          bash "$GITHUB_WORKSPACE/.github/scripts/indexnode-publish.sh" "$RELEASES_REPO" dist
+          set -euo pipefail
+          OIDC=$(curl -sf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$BROKER" | jq -r .value)
+          [ -n "$OIDC" ] && [ "$OIDC" != null ] || { echo "::error::no OIDC token (is 'id-token: write' set?)"; exit 1; }
+          echo "::add-mask::$OIDC"
+          RESP=$(mktemp)
+          CODE=$(curl -s -o "$RESP" -w '%{http_code}' -H "Authorization: Bearer $OIDC" \
+            -d "{\"target\":\"$RELEASES_REPO\",\"rule\":\"indexnode-release\"}" "$BROKER/token")
+          if [ "$CODE" != 200 ]; then
+            echo "::error title=STS broker refused ($CODE) for $RELEASES_REPO::$(jq -r '.reason // .error // "no reason given"' "$RESP" 2>/dev/null || echo "unreadable response")"
+            exit 1
+          fi
+          TOKEN=$(jq -r .token "$RESP"); rm -f "$RESP"
+          echo "::add-mask::$TOKEN"
+          GH_TOKEN="$TOKEN" bash "$GITHUB_WORKSPACE/.github/scripts/indexnode-publish.sh" "$RELEASES_REPO" dist
