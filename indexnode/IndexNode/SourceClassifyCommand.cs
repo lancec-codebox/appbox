@@ -73,7 +73,7 @@ public static class SourceClassifyCommand
         var ai = AiConfig.Resolve(cfg.Ai, k => a.Get(k), Environment.GetEnvironmentVariable); Redact.Register(ai.Key);
         if (!ai.Configured) throw new InvalidOperationException("no AI endpoint (ai.* in the config or INDEXNODE_AI_* )");
         var model = ai.TextModel ?? throw new InvalidOperationException("no ai.text-model");
-        var tab = (MediaTables.For(store) is { } t && t is not IWriteOnlyMediaTable ? t : null) ?? (string.IsNullOrWhiteSpace(cfg.MediaTableSas) ? null : new RestMediaTable(http, cfg.MediaTableSas)) ?? throw new InvalidOperationException("no media table (the members' titles are in it)");
+        var tab = (MediaTables.For(store) is { } t && t is not IWriteOnlyMediaTable ? t : null) ?? (cfg.HasTable ? cfg.OpenCommandTable(http) : null) ?? throw new InvalidOperationException("no media table (the members' titles are in it)");
         var chat = new AiClient(http, ai);
         Func<string, CancellationToken, Task<(JsonObject, string)>> ask = async (p, ct) => (await chat.JsonAsync(model, JsonValue.Create(p)!, "submit_source_verdicts", ct), model);
 

@@ -28,6 +28,8 @@ public sealed class NodeConfig
     /// <summary>The media table client of this config: the Worker when INDEXNODE_TABLE_URL is set (a missing key fails here, at startup), else the Azure table through the SAS.</summary>
     public RestMediaTable OpenTable(HttpClient http, StoreMeter? meter = null)
         => !string.IsNullOrWhiteSpace(TableUrl) ? RestMediaTable.Worker(http, TableUrl!, TableKey ?? "", meter) : new RestMediaTable(http, MediaTableSas ?? throw new InvalidOperationException("no media table: INDEXNODE_TABLE_URL + INDEXNODE_TABLE_KEY, or the table SAS (INDEXNODE_MEDIA_TABLE_SAS_URL)"), meter);
+    /// <summary>2026-12-20: the media table a command works through: <see cref="OpenTable"/> (the Worker when INDEXNODE_TABLE_URL is set), read-only when dry. No command builds the Azure table client itself.</summary>
+    public IMediaTable OpenCommandTable(HttpClient http, bool dry = false) { var t = OpenTable(http); return dry ? new ReadOnlyMediaTable(t) : t; }
     public string? NodeId { get; set; }
     public string? NodeName { get; set; }
     public Dictionary<string, int>? Jobs { get; set; }
