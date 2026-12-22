@@ -147,6 +147,89 @@ public static class ProminentFaces
         return how;
     }
 
+    public const string LeadDecisionSource = "gate:lead-face";
+
+    /// <summary>Keeps one row per (source, status, what) of the check:lead-face / gate:lead-face rows (repeated passes stacked identical ones); found/open/repaired follow.</summary>
+    public static string? DedupeLead(string? problems)
+    {
+        if (string.IsNullOrWhiteSpace(problems) || JsonNode.Parse(problems) is not JsonObject o || o["problems"] is not JsonArray rows) return problems;
+        var seen = new HashSet<string>(); int dropOpen = 0, dropRep = 0;
+        foreach (var r in rows.OfType<JsonObject>().ToList())
+        {
+            var src = (string?)r["source"]; if (src != LeadFaceSource && src != LeadDecisionSource) continue;
+            if (seen.Add($"{src}|{(string?)r["status"]}|{(string?)r["what"]}")) continue;
+            rows.Remove(r); if ((string?)r["status"] == "repaired") dropRep++; else dropOpen++;
+        }
+        if (dropOpen + dropRep == 0) return problems;
+        void Sub(string k, int n) { if (n > 0 && o[k] is JsonValue v && v.TryGetValue<int>(out var x)) o[k] = Math.Max(0, x - n); }
+        Sub("found", dropOpen + dropRep); Sub("open", dropOpen); Sub("repaired", dropRep);
+        return o.ToJsonString(new System.Text.Json.JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
+    }
+
+    /// <summary>Marks the open gate:lead-face entryCover row repaired (the cover was rebuilt); counts follow. Returns the problems unchanged when there is none.</summary>
+    public static string? CoverRepaired(string? problems)
+    {
+        if (string.IsNullOrWhiteSpace(problems) || JsonNode.Parse(problems) is not JsonObject o || o["problems"] is not JsonArray rows) return problems;
+        int n = 0;
+        foreach (var r in rows.OfType<JsonObject>().Where(r => (string?)r["source"] == LeadDecisionSource && (string?)r["field"] == "entryCover" && (string?)r["status"] == "open")) { r["status"] = "repaired"; n++; }
+        if (n == 0) return problems;
+        if (o["open"] is JsonValue ov && ov.TryGetValue<int>(out var x)) o["open"] = Math.Max(0, x - n);
+        o["repaired"] = (o["repaired"] is JsonValue rv && rv.TryGetValue<int>(out var y) ? y : 0) + n;
+        return o.ToJsonString(new System.Text.Json.JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
+    }
+
+    static string RowLine(JsonObject c) => $"{(string?)c["character"]?["en"]} | {(string?)c["character"]?["zh"] ?? "-"} | {(string?)c["role"]} | actor {((string?)c["actor"] is { Length: > 0 } a ? a : "-")} | faces {c["faces"]?.ToJsonString() ?? "[]"} | {(string?)c["who"]}";
+    static bool HasFace(JsonObject c) => ((c["faces"] as JsonArray) ?? []).Any(x => x is JsonValue v && v.TryGetValue<int>(out var i) && i >= 0);
+
+    /// <summary>The lead-face case: the first lead row with no face, and the second-lead row that owns the most prominent face (its face first). Null when there is no such pair.</summary>
+    public static (JsonObject Lead, JsonObject Holder, Face Face)? LeadCase(JsonArray cast, IReadOnlyDictionary<int, List<double>> samples)
+    {
+        var counts = samples.ToDictionary(kv => kv.Key, kv => kv.Value.Count);
+        if (LeadFaceSmells(cast, counts).Count == 0) return null;
+        var ranked = counts.Where(kv => kv.Key >= 0 && kv.Value > 0).OrderByDescending(kv => kv.Value).ThenBy(kv => kv.Key).Select((kv, i) => (Face: kv.Key, N: kv.Value, Rank: i + 1)).ToList();
+        var rows = cast.OfType<JsonObject>().ToList();
+        var lead = rows.FirstOrDefault(c => RoleLabels.IsLead((string?)c["role"]) && !HasFace(c)); if (lead == null) return null;
+        foreach (var r in ranked)
+            if (rows.FirstOrDefault(c => RoleLabels.IsSecond((string?)c["role"]) && ((c["faces"] as JsonArray) ?? []).Any(x => x is JsonValue v && v.TryGetValue<int>(out var i) && i == r.Face)) is { } holder)
+                return (lead, holder, new Face(r.Face, r.N, r.Rank, samples[r.Face].Min(), samples[r.Face].Max()));
+        return null;
+    }
+
+    public static string LeadPrompt(JsonObject lead, JsonObject holder, Face f, JsonArray cast, IReadOnlyList<string> credits)
+    {
+        var pf = PromptFile.Load("lead-face"); var rows = string.Join("\n", cast.OfType<JsonObject>().Select(c => "- " + RowLine(c)));
+        string ln = (string?)lead["character"]?["en"] ?? "?", hn = (string?)holder["character"]?["en"] ?? "?";
+        return pf.Fill("task", ("lead", ln), ("holder", hn), ("face", f.Id.ToString()), ("count", f.Count.ToString()), ("rank", f.Rank.ToString()), ("first", Fmt(f.First)), ("last", Fmt(f.Last)),
+            ("leadRow", RowLine(lead)), ("holderRow", RowLine(holder)), ("cast", rows), ("credits", credits.Count == 0 ? "(none)" : string.Join("\n", credits.Select(u => "- " + u)))).TrimEnd()
+            + "\n\n" + pf.Text("answer").TrimEnd().Replace("{lead}", ln).Replace("{holder}", hn).Replace("{face}", f.Id.ToString());
+    }
+
+    /// <summary>
+    /// Applies the reviewer's decision to the cast. move: the face leaves the holder for the lead row (the holder's credit goes with it when the lead has none); swap: the two rows exchange roles;
+    /// leave / unusable: nothing. Returns what was done (for the gate:lead-face row), null when nothing changed.
+    /// </summary>
+    public static string? ApplyLead(JsonObject lead, JsonObject holder, Face f, JsonObject? answer)
+    {
+        string ln = (string?)lead["character"]?["en"] ?? "?", hn = (string?)holder["character"]?["en"] ?? "?"; var why = Describe.Txt(answer?["why"]);
+        switch (Describe.Txt(answer?["decision"])?.Trim().ToLowerInvariant())
+        {
+            case "move":
+            {
+                var hf = holder["faces"] as JsonArray ?? []; foreach (var x in hf.ToList()) if (x is JsonValue v && v.TryGetValue<int>(out var i) && i == f.Id) hf.Remove(x);
+                if ((int?)holder["cluster"] == f.Id) holder["cluster"] = hf.Select(x => (int?)x).FirstOrDefault();
+                var lf = lead["faces"] as JsonArray ?? (JsonArray)(lead["faces"] = new JsonArray()); lf.Add(f.Id); lead["cluster"] ??= f.Id;
+                string credit = "";
+                if (string.IsNullOrEmpty((string?)lead["actor"]) && !string.IsNullOrEmpty((string?)holder["actor"])) { lead["actor"] = holder["actor"]?.DeepClone(); lead["actorEn"] = holder["actorEn"]?.DeepClone(); holder["actor"] = null; holder["actorEn"] = null; credit = $", credit {(string?)lead["actor"]} followed the face"; }
+                return $"face {f.Id} moved from {hn} to the lead {ln}{credit}" + (why == null ? "" : $" ({why})");
+            }
+            case "swap":
+            {
+                (lead["role"], holder["role"]) = (holder["role"]?.DeepClone(), lead["role"]?.DeepClone());
+                return $"{hn} (face {f.Id}) is the lead and {ln} the {(string?)lead["role"]}: roles swapped" + (why == null ? "" : $" ({why})");
+            }
+            default: return null;
+        }
+    }
     /// <summary>What the gate did to a plan's upload row: the faces it found, what the reviewer settled, the ones left, the lead-face rows.</summary>
     public sealed record Outcome(List<Face> Found, List<string> Done, List<Face> Left, List<string> LeadFace, bool Changed);
 
@@ -155,7 +238,7 @@ public static class ProminentFaces
     /// Prominent uncast faces and lead rows without a face (while a second lead has a prominent face) each go to the reviewer (<paramref name="ask"/>: prompt and stills -> answer); its answers are applied
     /// to the entryCast, and a <see cref="Source"/> / <see cref="LeadFaceSource"/> row is added to entryProblems for each (settled when the reviewer gave the face a row, open when not). Returns null when nothing triggers.
     /// </summary>
-    public static async Task<Outcome?> GateAsync(JsonObject uploadRow, IReadOnlyDictionary<int, List<double>> samples, Func<string, IReadOnlyList<byte[]>, Task<JsonObject?>> ask, Func<Face, IReadOnlyList<byte[]>>? stills = null)
+public static async Task<Outcome?> GateAsync(JsonObject uploadRow, IReadOnlyDictionary<int, List<double>> samples, Func<string, IReadOnlyList<byte[]>, Task<JsonObject?>> ask, Func<Face, IReadOnlyList<byte[]>>? stills = null, Func<string, IReadOnlyList<byte[]>, Task<JsonObject?>>? askLead = null)
     {
         var cast = JsonNode.Parse((string?)uploadRow["entryCast"] ?? "[]") as JsonArray ?? [];
         var counts = samples.ToDictionary(kv => kv.Key, kv => kv.Value.Count);
@@ -166,11 +249,22 @@ public static class ProminentFaces
         string? problems = uploadRow["entryProblems"] is JsonValue v && v.TryGetValue<string>(out var s0) ? s0 : null;
         foreach (var d in done) problems = RepairRecord.AddProblem(problems, Source, "cast", "cast.face", d);
         foreach (var f in left) problems = RepairRecord.AddProblem(problems, Source, "cast", "cast.face", $"{Summarize([f])} has no cast row (the reviewer gave none)", "open");
+        int leadDone = 0;
+        if (askLead != null && LeadCase(cast, samples) is { } lc)
+        {
+            var how = ApplyLead(lc.Lead, lc.Holder, lc.Face, await askLead(LeadPrompt(lc.Lead, lc.Holder, lc.Face, cast, un), stills?.Invoke(lc.Face) ?? []));
+            if (how != null)
+            {
+                leadDone++; problems = RepairRecord.AddProblem(problems, LeadDecisionSource, "cast", "cast.face", how);
+                if (how.Contains("roles swapped")) problems = RepairRecord.AddProblem(problems, LeadDecisionSource, "pictures", "entryCover", "the lead rows changed: entry/cover.jpg and entryCoverCast are not rebuilt by this pass", "open");
+            }
+            else problems = RepairRecord.AddProblem(problems, LeadDecisionSource, "cast", "cast.face", $"the lead {(string?)lc.Lead["character"]?["en"]} has no face and {(string?)lc.Holder["character"]?["en"]} holds face {lc.Face.Id}: the reviewer left it (or gave no answer)", "open");
+        }
         var stillLead = LeadFaceSmells(cast, counts);
         foreach (var l in smell) problems = RepairRecord.AddProblem(problems, LeadFaceSource, "cast", "cast.face", $"the lead {l} has no face while a second lead has a prominent face{(stillLead.Contains(l) ? "" : " (settled by the reviewer)")}", stillLead.Contains(l) ? "open" : "repaired");
-        bool changed = done.Count > 0;
+        bool changed = done.Count > 0 || leadDone > 0;
         if (changed) uploadRow["entryCast"] = cast.ToJsonString();
-        uploadRow["entryProblems"] = problems;
+        uploadRow["entryProblems"] = DedupeLead(problems);
         return new Outcome(found, done, left, smell, changed);
     }
 

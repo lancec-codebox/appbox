@@ -80,6 +80,9 @@ public static class DescribeTools
         // prominent-face gate (2026-12-21): who an uncast prominent face is: an existing cast row (by English name) or a new row; the credit is one of the unassigned persons
         ("prominent-face", "record_face", "Who the face is: an existing cast row (existing: its English name) or a new character, with role and the credited person when the picture and cast make it theirs.", () => O(
             ("existing", Null("string")), ("character", OrNull(O(("en", S), ("zh", Null("string"))))), ("role", Null("string")), ("villain", T("boolean")), ("actor", Null("string")), ("who", Null("string")))),
+
+          // lead-face reviewer (2026-12-22): a lead row has no face while another row owns a prominent one: move the face, swap the roles, or leave
+          ("lead-face", "record_lead_face", "Whose the face is: move it to the faceless lead row, swap the two rows' roles, or leave the cast as it is.", () => O(("decision", Enum("move", "swap", "leave")), ("why", S))),
     ];
 
     /// <summary>Whether <paramref name="tool"/> is one of the describe tools (by step or by tool name).</summary>
