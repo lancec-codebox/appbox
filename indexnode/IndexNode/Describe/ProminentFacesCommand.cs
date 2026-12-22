@@ -10,9 +10,13 @@ namespace IndexNode;
 /// </summary>
 public static class ProminentFacesCommand
 {
+    /// <summary>The ONLY fields a live pass writes: the gated cast, the problems record with the gate rows, and entryVersion + 1.</summary>
+    public static JsonObject LiveProps(JsonObject gatedRow, int version) => new() { ["entryCast"] = (string?)gatedRow["entryCast"], ["entryProblems"] = (string?)gatedRow["entryProblems"], ["entryVersion"] = version + 1 };
+
     public static async Task<int> RunAsync(Args a)
     {
-        if (!(a.Has("dry-run") || a.Has("dry"))) throw new InvalidOperationException("describe prominent-faces is dry-run only until the owner has decided the live pass: add --dry-run");
+        bool live = a.Has("live");
+          if (!live && !(a.Has("dry-run") || a.Has("dry"))) throw new InvalidOperationException("describe prominent-faces needs --dry-run (read-only) or --live (reviews and writes the entry's cast and problems)");
         var ids = new List<string>(); var pos = a.Positional.Skip(1).ToList();
         if (a.Get("dry-run") is { } dv && dv != "true") pos.Insert(0, dv);
         if (a.Has("ids")) { var idf = a.Get("ids") is { } iv && iv != "true" ? iv : pos.FirstOrDefault() ?? throw new ArgumentException("--ids <file>"); if (a.Get("ids") == "true" && pos.Count > 0) pos.RemoveAt(0); ids.AddRange(File.ReadAllLines(idf).Select(l => l.Trim()).Where(l => l.Length > 0 && !l.StartsWith('#'))); }
@@ -43,7 +47,9 @@ public static class ProminentFacesCommand
         }
         if (string.IsNullOrEmpty(cfg.Sas) || !cfg.HasTable) throw new InvalidOperationException("prominent-faces needs the store SAS and the media table");
         var http = Commands.NewHttp(); var paths = new Paths(a.Get("prefix") ?? "index/");
-        var store = new OpCountingStore(new RestStore(http, cfg.Sas), true); IMediaTable table = cfg.OpenCommandTable(http, true);
+        var store = new OpCountingStore(new RestStore(http, cfg.Sas), true); IMediaTable table = cfg.OpenCommandTable(http, !live);
+        var gateRun = live ? new WindowedRun(http, DescribeRunConfig.Resolve(cfg.DescribeRun, AiConfig.Resolve(cfg.Ai, k => a.Get(k), Environment.GetEnvironmentVariable), k => a.Get(k), Environment.GetEnvironmentVariable), error: s => Console.Error.WriteLine("gate: " + RepairFacesCommand.Redact(s))) : null;
+        int written = 0;
         var outDir = a.Get("out-local"); if (outDir != null) Directory.CreateDirectory(outDir);
         int stopped = 0, clean = 0, failed = 0; var report = new JsonArray();
         foreach (var raw in ids)
@@ -62,13 +68,27 @@ public static class ProminentFacesCommand
                 if (un.Count > 0 || smell.Count > 0) stopped++; else clean++;
                 var top = samples.OrderByDescending(kv => kv.Value.Count).Take(6).Select(kv => $"{kv.Key}:{kv.Value.Count}");
                 Console.WriteLine($"{raw} ({id}): {(un.Count > 0 || smell.Count > 0 ? "STOP " + (un.Count > 0 ? ProminentFaces.Source + " " + ProminentFaces.Summarize(un) : "") + (smell.Count > 0 ? " " + ProminentFaces.LeadFaceSource + " lead without face: " + string.Join(", ", smell) : "") : "ok")}; top {string.Join(" ", top)}; cast faces [{string.Join(",", ProminentFaces.CastFaces(cast))}]{(credits.Count > 0 ? "; unassigned credits " + string.Join(" | ", credits) : "")}; {store.Reads} read(s)");
+                if (live && (un.Count > 0 || smell.Count > 0))
+                {   // the gate on the stored row: the same GateAsync as the describe write; only entryCast, entryProblems and entryVersion are written
+                    var full = await table.GetAsync(MediaTables.Upload, id, ["entryCast", "entryProblems", "entryVersion"], default) ?? throw new InvalidOperationException("no upload row");
+                    var urow = new JsonObject { ["entryCast"] = full.Str("entryCast") ?? "[]", ["entryProblems"] = full.Str("entryProblems") };
+                    var job = new StoreJob(store, paths, id);
+                    var gate = await ProminentFaces.GateAsync(urow, samples, (p, imgs) => gateRun!.FaceCallAsync(p, imgs, default), f => ProminentFaces.StillsAsync(job, f.Id, default).GetAwaiter().GetResult());
+                    if (gate != null)
+                    {
+                        Console.WriteLine($"{raw}: gate: {ProminentFaces.Summarize(gate.Found)}; settled {gate.Done.Count} ({string.Join(" | ", gate.Done)}), left {gate.Left.Count}, lead without face {gate.LeadFace.Count}");
+                        var props = LiveProps(urow, (int)(full.Num("entryVersion") ?? 0));
+                        await table.MergeAsync(MediaTables.Upload, id, props, default); written++;
+                        Console.WriteLine($"{raw}: written (entryVersion {full.Num("entryVersion")} -> {props["entryVersion"]}; cast {(gate.Changed ? "changed" : "unchanged")})");
+                    }
+                }
                 report.Add(new JsonObject { ["id"] = raw, ["upload"] = id, ["stop"] = un.Count > 0 || smell.Count > 0, ["uncast"] = new JsonArray(un.Select(f => (JsonNode?)new JsonObject { ["face"] = f.Id, ["count"] = f.Count, ["rank"] = f.Rank, ["first"] = f.First, ["last"] = f.Last }).ToArray()), ["leadWithoutFace"] = new JsonArray(smell.Select(s => (JsonNode?)s).ToArray()), ["credits"] = new JsonArray(credits.Select(c => (JsonNode?)c).ToArray()) });
             }
             catch (Exception e) { failed++; Console.WriteLine($"{raw}: FAILED {RepairFacesCommand.Redact(e.Message)}"); }
             await Task.Delay(int.TryParse(a.Get("pace-ms"), out var pm) ? pm : 4500);   // ~9 store ops per id: about 120 ops a minute, under the 200 breaker
         }
         if (outDir != null) File.WriteAllText(Path.Combine(outDir, "prominent-faces.dry.json"), report.ToJsonString(Roster.Pretty));
-        Console.WriteLine($"totals: {ids.Count} id(s), {stopped} the gate would stop, {clean} clean, {failed} failed; store reads {store.Reads} (writes {store.Writes}); dry run: nothing written");
+        Console.WriteLine($"totals: {ids.Count} id(s), {stopped} the gate would stop, {clean} clean, {failed} failed; store reads {store.Reads} (writes {store.Writes}); {(live ? written + " written" : "dry run: nothing written")}");
         return failed == 0 ? 0 : 1;
     }
 }

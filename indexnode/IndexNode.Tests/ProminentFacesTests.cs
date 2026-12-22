@@ -131,4 +131,17 @@ public class ProminentFacesTests
         Assert.Contains(ProminentFaces.Source, pr); Assert.Contains("open", pr);   // faces 3..5 got no answer: open rows
         Assert.Null(await ProminentFaces.GateAsync(new JsonObject { ["entryCast"] = Cast().ToJsonString() }, new Dictionary<int, List<double>> { [0] = [1, 2], [1] = [3] }, (p, i) => Task.FromResult<JsonObject?>(null)));
     }
+
+    [Fact]
+    public async Task A_live_pass_writes_only_the_cast_the_problems_and_the_next_entry_version()
+    {
+        var row = new JsonObject { ["entryCast"] = Cast().ToJsonString(), ["entryProblems"] = Problems };
+        var samples = Counts().ToDictionary(kv => kv.Key, kv => Enumerable.Range(0, kv.Value).Select(i => i * 2.0).ToList());
+        await ProminentFaces.GateAsync(row, samples, (p, imgs) => Task.FromResult<JsonObject?>((JsonObject)JsonNode.Parse("""{"character":{"en":"Wei Ming","zh":"魏明"},"role":"main","actor":null,"who":"the rival"}""")!), f => []);
+        var props = ProminentFacesCommand.LiveProps(row, 4);
+        Assert.Equal(["entryCast", "entryProblems", "entryVersion"], props.Select(kv => kv.Key).ToArray());
+        Assert.Equal(5, (int)props["entryVersion"]!);
+        Assert.Contains(ProminentFaces.Source, (string)props["entryProblems"]!);
+        Assert.Contains("Wei Ming", (string)props["entryCast"]!);
+    }
 }
