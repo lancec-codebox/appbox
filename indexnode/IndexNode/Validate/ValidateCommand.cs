@@ -14,9 +14,29 @@ public sealed class LiveEnv(IBlobSource r2, IFaceProbe? probe, Centres? centres,
         => await r2.GetAsync($"people/links/{dramaId}.json", ct) is { } b ? JsonNode.Parse(b) as JsonObject : null;
 
     /// <summary>Appearances per face (cluster) number: the cluster's own count when cast/clusters.json has one, else the faces of cast/faces.json tallied by their cluster.</summary>
+    readonly SemaphoreSlim storeGate = new(1); DateTime storeNext = DateTime.MinValue;
+    public double StorePerSecond = 0.5;   // one upload's cast.zip is about 5 store ops and the store breaker allows 200 a minute
+
+    /// <summary>One upload's face table, paced; a store-budget refusal waits and tries again instead of failing the entry.</summary>
     public async Task<Dictionary<int, int>?> AppearancesAsync(string upload, CancellationToken ct)
     {
         if (store == null) return null;
+        for (int attempt = 0; ; attempt++)
+        {
+            await storeGate.WaitAsync(ct);
+            try
+            {
+                var wait = storeNext - DateTime.UtcNow; if (wait > TimeSpan.Zero) await Task.Delay(wait, ct);
+                storeNext = DateTime.UtcNow.AddSeconds(1 / StorePerSecond);
+                return await ReadAppearancesAsync(upload, ct);
+            }
+            catch (Exception e) when (e.GetType().Name == "StorageBudgetExceeded" && attempt < 20) { storeNext = DateTime.UtcNow.AddSeconds(30); }
+            finally { storeGate.Release(); }
+        }
+    }
+
+    async Task<Dictionary<int, int>?> ReadAppearancesAsync(string upload, CancellationToken ct)
+    {
         if (await FrameChunks.ReadAsync(store, paths.Video(upload, "cast/clusters.json"), ct) is { } cb && JsonNode.Parse(cb)?["clusters"] is JsonArray ca)
         {
             var d = new Dictionary<int, int>();
@@ -111,7 +131,12 @@ public static class EntriesValidateCommand
         }
         var reportPath = Path.Combine(outDir, "report.tsv"); var exDir = Path.Combine(outDir, "examples");
         var done = new HashSet<string>(StringComparer.Ordinal);
-        if (a.Has("resume") && File.Exists(reportPath)) foreach (var l in File.ReadLines(reportPath).Skip(1)) done.Add(l.Split('\t')[0]);
+        if (a.Has("resume") && File.Exists(reportPath))
+        {
+            var lines = File.ReadAllLines(reportPath); var errored = lines.Skip(1).Select(l => l.Split('\t')).Where(p => p.Length > 1 && p[1] == "error").Select(p => p[0]).ToHashSet(StringComparer.Ordinal);
+            if (errored.Count > 0) { File.WriteAllLines(reportPath, lines.Where((l, i) => i == 0 || !errored.Contains(l.Split('\t')[0]))); Console.WriteLine($"resume: {errored.Count} entries ended in an error last time; they run again"); }
+            foreach (var l in File.ReadLines(reportPath).Skip(1)) done.Add(l.Split('\t')[0]);
+        }
         else { File.WriteAllText(reportPath, "dramaId\tcheck\tstatus\treason\n"); if (Directory.Exists(exDir)) Directory.Delete(exDir, true); }
         if (a.Get("limit") is { } lim) ids = ids.Take(int.Parse(lim)).ToList();
         var todo = ids.Where(i => !done.Contains(i)).ToList();
