@@ -56,8 +56,12 @@ public sealed class RestStore : IStore
     /// <summary>Delay before retry n (1-based). Tests set this to zero.</summary>
     public Func<int, TimeSpan> RetryDelay { get; set; } = n => TimeSpan.FromSeconds(Math.Pow(2, n));
 
+    /// <summary>Set for the whole of a stage-backed run (INDEXNODE_STAGE_URL): a fleet node holds no storage address, so no store may be built. Host-side tools never set it.</summary>
+    public static volatile bool RefuseStorageUrl;
+
     public RestStore(HttpClient http, string containerSasUrl)
     {
+        if (RefuseStorageUrl) throw new InvalidOperationException("a stage-backed run holds no storage URL: it reads and writes only through dh-stage (R2 staging)");
         this.http = http;
         var u = new Uri(containerSasUrl);
         origin = u.GetLeftPart(UriPartial.Authority);

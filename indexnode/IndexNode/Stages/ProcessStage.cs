@@ -13,6 +13,8 @@ public sealed class ProcessStage(Tools tools, IStore store, NodeConfig config, H
 
     /// <summary>`indexnode process --job`: redo the listed steps of an already processed job (their existing outputs are replaced; processed.json and the video are left alone).</summary>
     public bool Redo { get; init; }
+    /// <summary>The stage-backed fleet run: one claim runs every listed step in this call (no fan-out into step jobs).</summary>
+    public bool Whole { get; init; }
 
     /// <summary>The model client for describe and translate; tests put a fake here.</summary>
     public Func<HttpClient, AiConfig, IChat>? Chat { get; init; }
@@ -77,7 +79,7 @@ public sealed class ProcessStage(Tools tools, IStore store, NodeConfig config, H
             Log.Info($"process {id}: this node cannot run step(s) {string.Join(',', unsupported)}: skipping the job, released without an attempt");
             throw new JobSkipped("unsupported step: " + string.Join(',', unsupported));
         }
-        if (!stepJob && job.Stage == "process" && !steps.Contains("compress") && !Redo)
+        if (!stepJob && job.Stage == "process" && !steps.Contains("compress") && !Redo && !Whole)
         {
             // compatibility path: a legacy process job fans out into step jobs (only where they do not exist yet) and is done
             var made = new List<string>();

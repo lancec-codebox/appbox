@@ -100,6 +100,29 @@ public sealed class StageClient(HttpClient http, string baseUrl, string nodeKey,
     public async Task<string> VideoUrlAsync(string id, CancellationToken ct) =>
         (string?)(await CallAsync(HttpMethod.Get, "/stage/video/" + Uri.EscapeDataString(id), null, ct))["url"] ?? throw new StageException($"stage/video/{id}: no url in the answer", 502);
 
+    /// <summary>GET /stage/get/&lt;uploadId&gt;?name=: a presigned GET of one staged object (404: not staged, or past the 7-day lifecycle).</summary>
+    public async Task<string> GetUrlAsync(string uploadId, string name, CancellationToken ct) =>
+        (string?)(await CallAsync(HttpMethod.Get, "/stage/get/" + Uri.EscapeDataString(uploadId) + "?name=" + Uri.EscapeDataString(name), null, ct))["url"] ?? throw new StageException($"stage/get/{uploadId}: no url in the answer", 502);
+
+    /// <summary>Downloads one staged object to a file through its presigned GET; 3 retries with backoff.</summary>
+    public async Task DownloadAsync(string uploadId, string name, string path, CancellationToken ct)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                var url = await GetUrlAsync(uploadId, name, ct);
+                using var resp = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
+                if ((int)resp.StatusCode >= 500 && attempt < Retries) { await wait(Backoff * Math.Pow(2, attempt), ct); continue; }
+                if (!resp.IsSuccessStatusCode) throw new StageException($"GET {uploadId}/{name}: HTTP {(int)resp.StatusCode}", (int)resp.StatusCode);
+                Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
+                await using var o = File.Create(path); await resp.Content.CopyToAsync(o, ct);
+                return;
+            }
+            catch (HttpRequestException) when (attempt < Retries) { await wait(Backoff * Math.Pow(2, attempt), ct); }
+        }
+    }
+
     /// <summary>PUT one object (or one part of a multipart upload) to a presigned URL: the body is a range of a file, re-opened on every attempt; 3 retries with backoff. Returns the ETag.</summary>
     public async Task<string?> PutRangeAsync(string url, string path, long offset, long length, CancellationToken ct)
     {

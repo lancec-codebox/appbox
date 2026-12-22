@@ -59,6 +59,7 @@ public sealed class FakeStage : IDisposable
             if (m == "POST" && path == "/stage/complete") { Interlocked.Increment(ref Completes); await Complete(c); return; }
             if (m == "PUT" && path.StartsWith("/stage/status/nodes/")) { var hb = await Body(c); Heartbeats.Add(hb.ToJsonString()); Reply(c, 200, new JsonObject { ["ok"] = true }); return; }
             if (m == "GET" && path.StartsWith("/stage/status/")) { Interlocked.Increment(ref Statuses); Status(c, Uri.UnescapeDataString(path["/stage/status/".Length..])); return; }
+            if (m == "GET" && path.StartsWith("/stage/get/")) { GetUrl(c, Uri.UnescapeDataString(path["/stage/get/".Length..]), c.Request.QueryString["name"] ?? ""); return; }
             if (m == "GET" && path.StartsWith("/stage/video/")) { Video(c, Uri.UnescapeDataString(path["/stage/video/".Length..])); return; }
             Reply(c, 404, new JsonObject { ["error"] = "no route" });
         }
@@ -95,6 +96,7 @@ public sealed class FakeStage : IDisposable
     async Task R2(HttpListenerContext c, string path)
     {
         var rest = path["/r2/".Length..]; var slash = rest.IndexOf('/'); var id = Uri.UnescapeDataString(rest[..slash]); var name = Uri.UnescapeDataString(rest[(slash + 1)..]);
+        if (c.Request.HttpMethod == "GET" && c.Request.QueryString["get"] == "1") { var op = ObjectPath(id, name); if (!File.Exists(op)) { c.Response.StatusCode = 404; c.Response.Close(); return; } c.Response.ContentLength64 = new FileInfo(op).Length; await using (var fsr = File.OpenRead(op)) await fsr.CopyToAsync(c.Response.OutputStream); c.Response.Close(); return; }
         if (c.Request.HttpMethod == "GET") { var p = Path.Combine(dir, "videos", id + ".mp4"); if (!File.Exists(p)) { c.Response.StatusCode = 404; c.Response.Close(); return; } c.Response.ContentLength64 = new FileInfo(p).Length; await using var fs = File.OpenRead(p); await fs.CopyToAsync(c.Response.OutputStream); c.Response.Close(); return; }
         int part = int.Parse(c.Request.QueryString["part"] ?? "1");
         var now = Interlocked.Increment(ref inFlight); int max; do { max = MaxPartsInFlight; } while (now > max && Interlocked.CompareExchange(ref MaxPartsInFlight, now, max) != max);
@@ -158,6 +160,16 @@ public sealed class FakeStage : IDisposable
         var files = new JsonObject();
         foreach (var kv in sizes.Where(k => k.Key.StartsWith(id + "/", StringComparison.Ordinal))) { var n = kv.Key[(id.Length + 1)..]; files[n] = complete.ContainsKey(kv.Key) ? new JsonObject { ["state"] = CompleteState, ["size"] = kv.Value, ["destKey"] = (dest.GetValueOrDefault(id) ?? "index/" + id) + "/" + n } : new JsonObject { ["state"] = "presigned" }; }
         Reply(c, 200, new JsonObject { ["uploadId"] = id, ["destPrefix"] = dest.GetValueOrDefault(id), ["files"] = files });
+    }
+
+    public int Gets; public readonly ConcurrentBag<string> GetNames = [];
+    /// <summary>Puts an object into staging as if a node had uploaded it (a test's download-stage output).</summary>
+    public void Seed(string id, string name, byte[] bytes) { var p = ObjectPath(id, name); Directory.CreateDirectory(Path.GetDirectoryName(p)!); File.WriteAllBytes(p, bytes); sizes[id + "/" + name] = bytes.Length; complete[id + "/" + name] = bytes.Length; }
+    void GetUrl(HttpListenerContext c, string id, string name)
+    {
+        if (!File.Exists(ObjectPath(id, name))) { Reply(c, 404, new JsonObject { ["error"] = "object is not staged" }); return; }
+        Interlocked.Increment(ref Gets); GetNames.Add(id + "/" + name);
+        Reply(c, 200, new JsonObject { ["uploadId"] = id, ["name"] = name, ["url"] = $"{Url}/r2/{Uri.EscapeDataString(id)}/{Uri.EscapeDataString(name)}?get=1&X-Amz-Signature=SECRET{Guid.NewGuid():N}", ["expiresIn"] = 900 });
     }
 
     void Video(HttpListenerContext c, string id)

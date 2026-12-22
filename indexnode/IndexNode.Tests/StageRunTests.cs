@@ -14,15 +14,16 @@ public class StageRunTests : IDisposable
     readonly Dictionary<string, string?> env = new();
     public StageRunTests() { Directory.CreateDirectory(root); }
     void Env(string k, string? v) { if (!env.ContainsKey(k)) env[k] = Environment.GetEnvironmentVariable(k); Environment.SetEnvironmentVariable(k, v); }
-    public void Dispose() { foreach (var kv in env) Environment.SetEnvironmentVariable(kv.Key, kv.Value); StageRun.Produce = null; try { Directory.Delete(root, true); } catch { } }
+    public void Dispose() { foreach (var kv in env) Environment.SetEnvironmentVariable(kv.Key, kv.Value); StageRun.Produce = null; StageRun.ProduceProcess = null; RestStore.RefuseStorageUrl = false; try { Directory.Delete(root, true); } catch { } }
 
     /// <summary>The dh-table Worker's queue routes, in memory; every other host goes to the network (the fake stage is on loopback).</summary>
     sealed class Router(List<string> ids) : DelegatingHandler(new HttpClientHandler())
     {
-        public List<string> Completed = [], Released = [], Claimed = []; public List<string> States = [];
+        public List<string> Completed = [], Released = [], Claimed = []; public List<string> States = [], Queries = [];
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage q, CancellationToken ct)
         {
             if (q.RequestUri!.Host != "table.test") return await base.SendAsync(q, ct);
+            Queries.Add(q.RequestUri.AbsolutePath + q.RequestUri.Query);
             var body = q.Content == null ? null : JsonNode.Parse(await q.Content.ReadAsStringAsync(ct))!.AsObject();
             JsonObject r;
             switch (q.RequestUri.AbsolutePath)
@@ -55,6 +56,68 @@ public class StageRunTests : IDisposable
         var v = Path.Combine(storeDir, "videos", it.Id); Directory.CreateDirectory(Path.Combine(v, "sample"));
         File.WriteAllText(Path.Combine(v, "info.json"), "{\"id\":\"" + it.Id + "\"}"); File.WriteAllText(Path.Combine(v, "sample", "seg0.mp4"), "segment-" + it.Id);
         return Task.CompletedTask;
+    }
+
+
+    static Task ProcessOutputs(string storeDir, QueueItem it, CancellationToken ct)
+    {
+        var v = Path.Combine(storeDir, "videos", it.Id);
+        Assert.True(File.Exists(Path.Combine(v, "video.mp4")) && File.Exists(Path.Combine(v, "video.json")));   // the inputs came down from staging
+        Directory.CreateDirectory(Path.Combine(v, "frames")); File.WriteAllText(Path.Combine(v, "frames", "manifest.json"), "{}"); File.WriteAllText(Path.Combine(v, "processed.json"), "{}");
+        return Task.CompletedTask;
+    }
+
+    [Fact]
+    public async Task Process_stage_pulls_inputs_from_staging_claims_with_stage_process_and_uploads_only_outputs()
+    {
+        var (stage, router) = Setup("vidP"); using var _s = stage; StageRun.ProduceProcess = ProcessOutputs;
+        stage.Seed("vidP", "video.mp4", [1, 2, 3]); stage.Seed("vidP", "video.json", "{}"u8.ToArray()); stage.Seed("vidP", "info.json", "{}"u8.ToArray());
+        var rc = await StageRun.RunAsync(Args.Parse(["--stages", "process", "--once"]), default, new HttpClient(router));
+        Assert.Equal(0, rc);
+        Assert.Contains("/claim?stage=process", router.Queries); Assert.Contains("/complete?stage=process", router.Queries);
+        Assert.Equal(["vidP"], router.Completed); Assert.Empty(router.Released);
+        Assert.Contains("vidP/video.mp4", stage.GetNames); Assert.Contains("vidP/video.json", stage.GetNames);
+        Assert.True(stage.Has("vidP.frames", "manifest.json")); Assert.True(stage.Has("vidP", "processed.json"));
+        Assert.DoesNotContain(stage.PutNames, n => n.StartsWith("vidP/video.mp4") || n.StartsWith("vidP/video.json"));   // inputs are not sent back
+    }
+
+    [Fact]
+    public async Task Process_stage_without_the_descriptor_in_staging_is_released()
+    {
+        var (stage, router) = Setup("vidQ"); using var _s = stage; StageRun.ProduceProcess = ProcessOutputs;
+        stage.Seed("vidQ", "video.mp4", [1]);
+        await StageRun.RunAsync(Args.Parse(["--stages", "process", "--once"]), default, new HttpClient(router));
+        Assert.Empty(router.Completed); Assert.Equal(["vidQ"], router.Released);
+    }
+
+    [Fact]
+    public async Task Download_claim_keeps_its_old_route_without_a_stage_query()
+    {
+        var (stage, router) = Setup("vidD"); using var _s = stage; StageRun.Produce = Files;
+        await StageRun.RunAsync(Args.Parse(["--stages", "sample", "--once"]), default, new HttpClient(router));
+        Assert.Contains("/claim", router.Queries); Assert.DoesNotContain(router.Queries, x => x.Contains("stage="));
+    }
+
+    [Fact]
+    public async Task Stage_backed_run_never_constructs_a_RestStore_and_ignores_the_region_rule()
+    {
+        var (stage, router) = Setup("vidR"); using var _s = stage; StageRun.ProduceProcess = ProcessOutputs;
+        Env("INDEXNODE_REGION", "eastasia");   // the SAS path would refuse a process stage outside the control region; the stage-backed one reads no Azure and runs anywhere
+        stage.Seed("vidR", "video.mp4", [1]); stage.Seed("vidR", "video.json", "{}"u8.ToArray());
+        Assert.Equal(0, await StageRun.RunAsync(Args.Parse(["--stages", "process", "--once"]), default, new HttpClient(router)));
+        Assert.True(RestStore.RefuseStorageUrl);
+        var e = Assert.Throws<InvalidOperationException>(() => new RestStore(new HttpClient(), "https://acct.blob.core.windows.net/c?sv=1&sig=x"));
+        Assert.Contains("no storage URL", e.Message); Assert.Equal(["vidR"], router.Completed);
+    }
+
+    [Fact]
+    public async Task Process_stage_runs_alone_and_only_per_upload_steps()
+    {
+        var (stage, router) = Setup(); using var _s = stage;
+        Assert.Equal(2, await StageRun.RunAsync(Args.Parse(["--stages", "process,sample", "--once"]), default, new HttpClient(router)));
+        Assert.Equal(2, await StageRun.RunAsync(Args.Parse(["--stages", "group", "--once"]), default, new HttpClient(router)));
+        Assert.Equal(["frames", "sscd", "clip", "centers", "thumbs", "transcribe", "ocrsubs", "cast"], StageRun.ProcessSteps);
+        Assert.DoesNotContain(StageRun.ProcessSteps, x => x is "group" or "actors" or "actors-index" or "check" or "describe" or "translate");
     }
 
     [Fact]

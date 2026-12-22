@@ -41,21 +41,24 @@ public sealed class TableQueue
         }
     }
 
+    /// <summary>"?stage=process" for the process stage; the download stage (the default) adds nothing, so its calls are unchanged.</summary>
+    static string StageQuery(string? stage) => string.IsNullOrEmpty(stage) || stage == "download" ? "" : "?stage=" + Uri.EscapeDataString(stage);
+
     /// <summary>POST /claim: reserves up to <paramref name="n"/> waiting rows for <paramref name="node"/> for <paramref name="ttl"/> (an expired reservation is taken over by the same statement). <paramref name="ids"/> limits the claim to a candidate list (kept in that order; at most 400); <paramref name="source"/> to one source. At most 100 per call.</summary>
-    public async Task<List<QueueItem>> ClaimAsync(string node, int n, TimeSpan ttl, string? source, IReadOnlyList<string>? ids, string? round, CancellationToken ct)
+    public async Task<List<QueueItem>> ClaimAsync(string node, int n, TimeSpan ttl, string? source, IReadOnlyList<string>? ids, string? round, CancellationToken ct, string? stage = null)
     {
         var b = new JsonObject { ["node"] = node, ["n"] = Math.Min(n, 100), ["ttl"] = (int)Math.Ceiling(ttl.TotalSeconds) };
         if (source != null) b["source"] = source; if (round != null) b["round"] = round;
         if (ids != null) b["ids"] = new JsonArray(ids.Select(i => (JsonNode?)JsonValue.Create(i)).ToArray());
-        var j = await SendAsync(HttpMethod.Post, "/claim", b, ct);
+        var j = await SendAsync(HttpMethod.Post, "/claim" + StageQuery(stage), b, ct);
         return (j["items"] as JsonArray ?? []).OfType<JsonObject>().Select(i => new QueueItem((string)i["source"]!, (string)i["id"]!, i["props"] as JsonObject ?? new JsonObject(), i["maxHeight"] is JsonValue v && v.TryGetValue<int>(out var h) ? h : null)).ToList();
     }
 
     /// <summary>POST /complete: the node's finished items ({source, id, state = done|duplicate|unavailable|failed, uploadId?}); per item true = recorded, false = lost (the reservation was taken over, or the row is already terminal).</summary>
-    public async Task<List<(string Source, string Id, bool Ok)>> CompleteAsync(string node, IReadOnlyList<(string Source, string Id, string State, string? UploadId)> items, CancellationToken ct)
+    public async Task<List<(string Source, string Id, bool Ok)>> CompleteAsync(string node, IReadOnlyList<(string Source, string Id, string State, string? UploadId)> items, CancellationToken ct, string? stage = null)
     {
         var a = new JsonArray(); foreach (var it in items) { var o = new JsonObject { ["source"] = it.Source, ["id"] = it.Id, ["state"] = it.State }; if (it.UploadId != null) o["uploadId"] = it.UploadId; a.Add(o); }
-        var j = await SendAsync(HttpMethod.Post, "/complete", new JsonObject { ["node"] = node, ["items"] = a }, ct);
+        var j = await SendAsync(HttpMethod.Post, "/complete" + StageQuery(stage), new JsonObject { ["node"] = node, ["items"] = a }, ct);
         return (j["items"] as JsonArray ?? []).OfType<JsonObject>().Select(i => ((string)i["source"]!, (string)i["id"]!, (string?)i["result"] == "ok")).ToList();
     }
 
