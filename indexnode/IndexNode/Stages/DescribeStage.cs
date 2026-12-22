@@ -119,6 +119,14 @@ public sealed class DescribeStage(HttpClient http, DescribeRunConfig cfg, Descri
         var pick = EntryDrama.For(groups, id);
         var (plan, bad) = DescribeImport.BuildPlan(run, id, Protocol.NowUtc(), Path.Combine(dir, "entry"), cfg.AllowUnfixed == true || refused, pick.DramaKey);
         if (plan == null) throw new InvalidOperationException($"describe {id}: missing input for the entry: {string.Join("; ", bad)}");
+        if (ProminentFaces.Enabled)
+        {   // owner gate 2026-12-21 (INDEXNODE_PROMINENT_FACES=1): prominent faces must be cast; one reviewer step settles the ones that are not; recorded as gate:prominent-face / check:lead-face
+            await StoreMeter.Current.PaceAsync("describe prominent-faces", ct);
+            var samples = await RepairFacesCommand.ReadSamplesAsync(ctx.Store, ctx.Paths, id, ct);
+            var job = new StoreJob(ctx.Store, ctx.Paths, id); var gateRun = new WindowedRun(http, cfg, error: s => Log.Info($"describe {id}: {s}"));
+            var gate = await ProminentFaces.GateAsync(plan.Upload.Row, samples, (p, imgs) => gateRun.FaceCallAsync(p, imgs, ct), f => ProminentFaces.StillsAsync(job, f.Id, ct).GetAwaiter().GetResult());
+            if (gate != null) Log.Info($"describe {id}: prominent-face gate: {ProminentFaces.Summarize(gate.Found)}; settled {gate.Done.Count}, left {gate.Left.Count}, lead without face {gate.LeadFace.Count}");
+        }
         if (redo)
         {   // --redo-ids: the entry is written over the old one (entryVersion stays 4, entryAt is now); the problems record says so
             await StoreMeter.Current.PaceAsync("describe redo previous cast", ct);

@@ -1,0 +1,199 @@
+using System.Text;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+
+namespace IndexNode;
+
+/// <summary>
+/// 2026-12-21 (owner gate, after g-EwGZwSrAjTo: two credited male leads and only one got a face): PROMINENT FACES MUST BE CAST. The entry's faces are ranked by appearances (face samples on screen);
+/// a face in the top <see cref="Top"/>, or with at least <see cref="Share"/> of the top face's appearances, that no cast row owns blocks the write (<see cref="Source"/>). One reviewer step per such face
+/// (its still, first/last time, the cast list, the credited persons no row has) answers who it is; <see cref="Apply"/> adds a cast row for it (or gives it to an existing row) and hands it the credit it names.
+/// A role the reviewer does not give is "main". Pure apart from <see cref="ReviewAsync"/>.
+/// </summary>
+public static class ProminentFaces
+{
+    public const string Source = "gate:prominent-face";
+    public const int Top = 6;
+    public const double Share = 0.25;
+
+    public sealed record Face(int Id, int Count, int Rank, double First, double Last);
+
+    /// <summary>Whether the gate runs in the windowed write (FromStepsV3) when it is not asked for: setting INDEXNODE_PROMINENT_FACES=1 (off until the owner has seen the dry run).</summary>
+    public static bool Enabled => Environment.GetEnvironmentVariable("INDEXNODE_PROMINENT_FACES") == "1";
+
+    /// <summary>The prominent faces no cast row owns, most appearances first. counts: face -> appearances (negative faces are no face); first/last: face -> times, when known.</summary>
+    public static List<Face> Uncast(IReadOnlyDictionary<int, int> counts, IEnumerable<int> castFaces, IReadOnlyDictionary<int, (double First, double Last)>? span = null, int top = Top, double share = Share)
+    {
+        var owned = castFaces.ToHashSet();
+        var ranked = counts.Where(kv => kv.Key >= 0 && kv.Value > 0).OrderByDescending(kv => kv.Value).ThenBy(kv => kv.Key).ToList();
+        if (ranked.Count == 0) return [];
+        int max = ranked[0].Value; var res = new List<Face>();
+        for (int i = 0; i < ranked.Count; i++)
+        {
+            var (f, n) = (ranked[i].Key, ranked[i].Value);
+            if (owned.Contains(f) || !(i < top || n >= share * max)) continue;
+            var (a, b) = span != null && span.TryGetValue(f, out var s) ? s : (double.NaN, double.NaN);
+            res.Add(new Face(f, n, i + 1, a, b));
+        }
+        return res;
+    }
+
+    /// <summary>From face samples (face -> times, as cast/faces.json holds them).</summary>
+    public static List<Face> Uncast(IReadOnlyDictionary<int, List<double>> samples, IEnumerable<int> castFaces, int top = Top, double share = Share) =>
+        Uncast(samples.ToDictionary(kv => kv.Key, kv => kv.Value.Count), castFaces, samples.Where(kv => kv.Value.Count > 0).ToDictionary(kv => kv.Key, kv => (kv.Value.Min(), kv.Value.Max())), top, share);
+
+    public const string LeadFaceSource = "check:lead-face";
+
+    /// <summary>
+    /// Owner 2026-12-21 (g-MdxT1FgxP3E: the roster gave the male lead a credit and no face, and made the man with the face "second lead"): the lead rows with no face while a second-lead row owns a
+    /// prominent face. Itself a gate trigger (<see cref="LeadFaceSource"/>), whether or not a prominent face is uncast. Returns the lead rows' English names.
+    /// </summary>
+    public static List<string> LeadFaceSmells(JsonArray cast, IReadOnlyDictionary<int, int> counts, int top = Top, double share = Share)
+    {
+        var ranked = counts.Where(kv => kv.Key >= 0 && kv.Value > 0).OrderByDescending(kv => kv.Value).ThenBy(kv => kv.Key).ToList();
+        if (ranked.Count == 0) return [];
+        int max = ranked[0].Value; var prominent = ranked.Where((kv, i) => i < top || kv.Value >= share * max).Select(kv => kv.Key).ToHashSet();
+        bool Has(JsonObject c) => ((c["faces"] as JsonArray) ?? []).Any(x => x is JsonValue v && v.TryGetValue<int>(out var i) && i >= 0);
+        var rows = cast.OfType<JsonObject>().ToList();
+        if (!rows.Any(c => RoleLabels.IsSecond((string?)c["role"]) && ((c["faces"] as JsonArray) ?? []).Any(x => x is JsonValue v && v.TryGetValue<int>(out var i) && prominent.Contains(i)))) return [];
+        return rows.Where(c => RoleLabels.IsLead((string?)c["role"]) && !Has(c)).Select(c => (string?)c["character"]?["en"] ?? "?").ToList();
+    }
+
+    /// <summary>The faces every row of an entryCast owns.</summary>
+    public static List<int> CastFaces(JsonArray cast) =>
+        cast.OfType<JsonObject>().SelectMany(c => ((c["faces"] as JsonArray) ?? []).Select(x => x is JsonValue v && v.TryGetValue<int>(out var i) ? i : -1)).Where(i => i >= 0).Distinct().ToList();
+
+    /// <summary>The windowed flow's folder: faces/checked.json (seen per face) against cast/checked.json (faces per row, "also" included).</summary>
+    public static List<Face> UncastFromSteps(string dir, int top = Top, double share = Share)
+    {
+        JsonObject? Read(string rel) { var f = Path.Combine(dir, rel); return File.Exists(f) ? JsonNode.Parse(File.ReadAllText(f)) as JsonObject : null; }
+        var faces = ((Read(Path.Combine("faces", "checked.json"))?["faces"] as JsonArray) ?? []).OfType<JsonObject>().Where(f => f["face"] != null).ToList();
+        var counts = new Dictionary<int, int>(); foreach (var f in faces) counts[(int)f["face"]!] = (int?)f["seen"] ?? 0;
+        var owned = CastFaces((Read(Path.Combine(Cast.Folder, "checked.json"))?["cast"] as JsonArray) ?? []);
+        return Uncast(counts, owned, null, top, share);
+    }
+
+    public static string Summarize(IEnumerable<Face> faces) => string.Join("; ", faces.Select(f => $"face {f.Id} (rank {f.Rank}, {f.Count} appearances)"));
+
+    /// <summary>The problems row for a blocked or settled entry.</summary>
+    public static JsonObject Row(string what, string? c = null) => DescribeProblems.Row(Source, "cast", "cast.face", what, c, ["cast.face"], null, "high");
+
+    static readonly Regex Unassigned = new(@"unassigned \((?<p>[^)]*)\)", RegexOptions.Compiled);
+
+    /// <summary>The credited persons no cast row has: the "unassigned (A; B)" parts of the credits:persons repair rows in entryProblems, minus any person who is the actor of a row now (by any of their names, folded).</summary>
+    public static List<string> UnassignedCredits(string? problemsJson, JsonArray cast)
+    {
+        var res = new List<string>();
+        if (string.IsNullOrWhiteSpace(problemsJson) || JsonNode.Parse(problemsJson) is not JsonObject o) return res;
+        var actors = cast.OfType<JsonObject>().SelectMany(c => new[] { (string?)c["actor"], (string?)c["actorEn"] }).Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => Key(s!)).ToHashSet();
+        foreach (var row in (o["problems"] as JsonArray ?? []).OfType<JsonObject>().Where(r => (string?)r["source"] == RepairCreditsCommand.Source))
+            foreach (Match m in Unassigned.Matches((string?)row["what"] ?? ""))
+                foreach (var p in m.Groups["p"].Value.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                {
+                    var person = CreditNames.Persons(p).FirstOrDefault(); if (person == null || person.Names.Any(n => actors.Contains(Key(n)))) continue;
+                    if (!res.Contains(person.ToString())) res.Add(person.ToString());
+                }
+        return res;
+    }
+
+    static string Key(string s) => Regex.Replace(Entry.Fold(s).ToLowerInvariant(), @"[\s\-'.]+", "");
+
+    static string Fmt(double t) => double.IsNaN(t) ? "?" : TimeSpan.FromSeconds(t).ToString(t >= 3600 ? @"h\:mm\:ss" : @"m\:ss");
+
+    /// <summary>The reviewer's prompt: one prominent face, the cast as it stands, the credited persons without a row.</summary>
+    public static string Prompt(Face f, JsonArray cast, IReadOnlyList<string> unassigned)
+    {
+        var pf = PromptFile.Load("prominent-face"); var rows = new StringBuilder();
+        foreach (var c in cast.OfType<JsonObject>())
+            rows.AppendLine($"- {(string?)c["character"]?["en"]} | {(string?)c["character"]?["zh"] ?? "-"} | {(string?)c["role"]} | actor {((string?)c["actor"] is { Length: > 0 } a ? a : "-")} | faces {c["faces"]?.ToJsonString() ?? "[]"} | {(string?)c["who"]}");
+        return pf.Fill("task", ("face", f.Id.ToString()), ("count", f.Count.ToString()), ("rank", f.Rank.ToString()), ("first", Fmt(f.First)), ("last", Fmt(f.Last)),
+            ("cast", rows.ToString().TrimEnd()), ("credits", unassigned.Count == 0 ? "(none)" : string.Join("\n", unassigned.Select(u => "- " + u)))).TrimEnd() + "\n\n" + pf.Text("answer").TrimEnd();
+    }
+
+    /// <summary>
+    /// Adds the face to the cast: to the existing row the answer names (character.en, folded), else as a new row (role from the answer when it is one of <see cref="Cast.Roles"/>, else main). A credit the answer
+    /// names that is one of <paramref name="unassigned"/> and that the row has none for becomes the row's actor/actorEn. Returns what was done (for the problems row), null when the answer is unusable.
+    /// </summary>
+    public static string? Apply(JsonArray cast, Face face, JsonObject? answer, IReadOnlyList<string> unassigned)
+    {
+        if (answer == null) return null;
+        var en = (Describe.Txt(answer["character"]?["en"]) ?? Describe.Txt(answer["existing"]) ?? "").Trim();
+        if (en.Length == 0) return null;
+        var row = cast.OfType<JsonObject>().FirstOrDefault(c => Key(en) == Key((string?)c["character"]?["en"] ?? ""));
+        string how;
+        if (row != null)
+        {
+            var fs = row["faces"] as JsonArray ?? (JsonArray)(row["faces"] = new JsonArray());
+            if (!fs.Any(x => x is JsonValue v && v.TryGetValue<int>(out var i) && i == face.Id)) fs.Add(face.Id);
+            row["cluster"] ??= face.Id; how = $"face {face.Id} given to {en}";
+        }
+        else
+        {
+            var role = RoleLabels.Normalize(Describe.Txt(answer["role"])) is { } r && Cast.Roles.Contains(r) ? r : "main";
+            row = new JsonObject
+            {
+                ["role"] = role, ["villain"] = answer["villain"] is JsonValue vv && vv.TryGetValue<bool>(out var vb) && vb, ["actor"] = null, ["actorEn"] = null, ["who"] = (Describe.Txt(answer["who"]) ?? "").Trim(),
+                ["character"] = new JsonObject { ["en"] = Cast.TitleCase(en), ["zh"] = Describe.Txt(answer["character"]?["zh"]) ?? "", ["alt"] = new JsonArray() },
+                ["cluster"] = face.Id, ["faces"] = new JsonArray(face.Id),
+            };
+            cast.Add(row); how = $"face {face.Id} added as {role} {en}";
+        }
+        if (Describe.Txt(answer["actor"]) is { Length: > 0 } actor && string.IsNullOrEmpty((string?)row["actor"]))
+        {
+            var p = CreditNames.Persons(actor).FirstOrDefault();
+            var hit = p == null ? null : unassigned.FirstOrDefault(u => CreditNames.Persons(u).FirstOrDefault() is { } up && up.Names.Any(n => p.Names.Any(m => Key(m) == Key(n))));
+            if (hit != null && CreditNames.Persons(hit).First() is { } person) { row["actor"] = person.Primary; row["actorEn"] = person.Latin; how += $", credit {person}"; }
+        }
+        return how;
+    }
+
+    /// <summary>What the gate did to a plan's upload row: the faces it found, what the reviewer settled, the ones left, the lead-face rows.</summary>
+    public sealed record Outcome(List<Face> Found, List<string> Done, List<Face> Left, List<string> LeadFace, bool Changed);
+
+    /// <summary>
+    /// THE GATE, after the cast and before the write (owner 2026-12-21): the plan row's entryCast against the face samples of the run (cast.zip's cast/faces.json, read by the caller: face -> times).
+    /// Prominent uncast faces and lead rows without a face (while a second lead has a prominent face) each go to the reviewer (<paramref name="ask"/>: prompt and stills -> answer); its answers are applied
+    /// to the entryCast, and a <see cref="Source"/> / <see cref="LeadFaceSource"/> row is added to entryProblems for each (settled when the reviewer gave the face a row, open when not). Returns null when nothing triggers.
+    /// </summary>
+    public static async Task<Outcome?> GateAsync(JsonObject uploadRow, IReadOnlyDictionary<int, List<double>> samples, Func<string, IReadOnlyList<byte[]>, Task<JsonObject?>> ask, Func<Face, IReadOnlyList<byte[]>>? stills = null)
+    {
+        var cast = JsonNode.Parse((string?)uploadRow["entryCast"] ?? "[]") as JsonArray ?? [];
+        var counts = samples.ToDictionary(kv => kv.Key, kv => kv.Value.Count);
+        var found = Uncast(samples, CastFaces(cast)); var smell = LeadFaceSmells(cast, counts);
+        if (found.Count == 0 && smell.Count == 0) return null;
+        var un = UnassignedCredits(uploadRow["entryProblems"] is JsonValue pv && pv.TryGetValue<string>(out var ps) ? ps : null, cast);
+        var (done, left) = await ReviewAsync(ask, cast, found, un, stills);
+        string? problems = uploadRow["entryProblems"] is JsonValue v && v.TryGetValue<string>(out var s0) ? s0 : null;
+        foreach (var d in done) problems = RepairRecord.AddProblem(problems, Source, "cast", "cast.face", d);
+        foreach (var f in left) problems = RepairRecord.AddProblem(problems, Source, "cast", "cast.face", $"{Summarize([f])} has no cast row (the reviewer gave none)", "open");
+        var stillLead = LeadFaceSmells(cast, counts);
+        foreach (var l in smell) problems = RepairRecord.AddProblem(problems, LeadFaceSource, "cast", "cast.face", $"the lead {l} has no face while a second lead has a prominent face{(stillLead.Contains(l) ? "" : " (settled by the reviewer)")}", stillLead.Contains(l) ? "open" : "repaired");
+        bool changed = done.Count > 0;
+        if (changed) uploadRow["entryCast"] = cast.ToJsonString();
+        uploadRow["entryProblems"] = problems;
+        return new Outcome(found, done, left, smell, changed);
+    }
+
+    /// <summary>The face's stills from cast.zip: its portrait and up to two candidate head shots (cast/portrait_&lt;face&gt;.jpg, cast/cand_hs_&lt;face&gt;_&lt;k&gt;.jpg); nothing when the zip holds none.</summary>
+    public static async Task<IReadOnlyList<byte[]>> StillsAsync(IJobSource src, int face, CancellationToken ct)
+    {
+        var res = new List<byte[]>();
+        if (await src.ReadAsync($"cast/portrait_{face}.jpg", ct) is { Length: > 0 } p) res.Add(p);
+        for (int k = 0; k < 4 && res.Count < 3; k++) if (await src.ReadAsync($"cast/cand_hs_{face}_{k}.jpg", ct) is { Length: > 0 } b) res.Add(b);
+        return res;
+    }
+
+    /// <summary>One reviewer call per uncast face (stills: the face's picture bytes when known). Faces with no usable answer stay in <paramref name="left"/>.</summary>
+    public static async Task<(List<string> Done, List<Face> Left)> ReviewAsync(Func<string, IReadOnlyList<byte[]>, Task<JsonObject?>> ask, JsonArray cast, IReadOnlyList<Face> faces, IReadOnlyList<string> unassigned,
+        Func<Face, IReadOnlyList<byte[]>>? stills = null)
+    {
+        var done = new List<string>(); var left = new List<Face>(); var open = unassigned.ToList();
+        foreach (var f in faces)
+        {
+            var how = Apply(cast, f, await ask(Prompt(f, cast, open), stills?.Invoke(f) ?? []), open);
+            if (how == null) { left.Add(f); continue; }
+            done.Add(how); open = open.Where(u => !how.Contains("credit " + u, StringComparison.Ordinal)).ToList();
+        }
+        return (done, left);
+    }
+}

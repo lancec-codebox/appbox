@@ -77,6 +77,9 @@ public static class DescribeTools
         ("alias", "record_alias", "Whether two roster names are one person: same (true/false) and why.", () => O(("same", T("boolean")), ("shared", T("boolean")), ("why", S))),
         // 0.13.171 the repair call (briefs/describe-stage-problems-repair.md): one answer per numbered problem, repaired field or why it stands
         ("repair", "record_repairs", "One answer per numbered problem: repair (field, c, to) or stands (why).", () => O(("repairs", A(O(("n", T("integer")), ("action", Enum("repair", "stands")), ("field", Null("string")), ("c", Null("string")), ("to", Null("string")), ("why", S)))))),
+        // prominent-face gate (2026-12-21): who an uncast prominent face is: an existing cast row (by English name) or a new row; the credit is one of the unassigned persons
+        ("prominent-face", "record_face", "Who the face is: an existing cast row (existing: its English name) or a new character, with role and the credited person when the picture and cast make it theirs.", () => O(
+            ("existing", Null("string")), ("character", OrNull(O(("en", S), ("zh", Null("string"))))), ("role", Null("string")), ("villain", T("boolean")), ("actor", Null("string")), ("who", Null("string")))),
     ];
 
     /// <summary>Whether <paramref name="tool"/> is one of the describe tools (by step or by tool name).</summary>

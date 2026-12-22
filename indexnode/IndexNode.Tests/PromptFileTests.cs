@@ -9,12 +9,12 @@ namespace IndexNode.Tests;
 /// <summary>The prompts live in Prompts/*.yaml (embedded); the committed samples under Prompts/samples/ are the full requests for one fixture drama and are checked here.</summary>
 public class PromptFileTests
 {
-    static readonly string[] Files = ["describe", "twist-check", "translate", "ending", "entry", "roster", "chunk", "face", "faces", "story", "summary", "cast", "classify", "leads", "probe"];
+    static readonly string[] Files = ["describe", "twist-check", "translate", "ending", "entry", "roster", "chunk", "face", "faces", "story", "summary", "cast", "classify", "leads", "probe", "prominent-face"];
 
     [Fact]
     public void Every_prompt_file_loads_has_a_version_and_nothing_is_missing()
     {
-        foreach (var n in Files) { var f = PromptFile.Load(n); Assert.Matches(@"^[a-z]+-\d+$", f.Version); }
+        foreach (var n in Files) { var f = PromptFile.Load(n); Assert.Matches(@"^[a-z]+(-[a-z]+)*-\d+$", f.Version); }
         Assert.Equal("describe-9", PromptFile.Load("describe").Version); Assert.Equal("describe-9", Describe.PromptVersion); Assert.Equal("translate-3", Translate.PromptVersion);
         Assert.Equal(16, PromptFile.Load("describe").List("example-titles").Count); Assert.Contains("aunt-uncle", PromptFile.Load("describe").List("relation-kinds"));
         Assert.Contains("describe-8 (2026-11-19)", File.ReadAllText(Path.Combine(Root(), "IndexNode", "Prompts", "describe.yaml")));   // the history comment moved with the text

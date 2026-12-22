@@ -102,15 +102,22 @@ public static class ReviewerEndpoints
 
     /// <summary>One pass of the list: the first answer wins. Returns the answer, the client that answered (usage), the entry, the attempts (name: why) and the last error.</summary>
     public static async Task<(JsonObject? Answer, AiClient? Client, ReviewerEndpoint? By, List<string> Tried, Exception? Last, List<string> Filtered)> CallAsync(
-        IReadOnlyList<ReviewerEndpoint> list, HttpClient http, string? effort, string? key, Func<string, string?> env, string prompt, string tool, CancellationToken ct, HttpClient? copilotHttp = null)
+        IReadOnlyList<ReviewerEndpoint> list, HttpClient http, string? effort, string? key, Func<string, string?> env, string prompt, string tool, CancellationToken ct, HttpClient? copilotHttp = null, IReadOnlyList<byte[]>? images = null)
     {
+        JsonNode content = JsonValue.Create(prompt)!;
+        if (images is { Count: > 0 })
+        {   // the prominent-face reviewer's stills: text, then each picture as a data URL (jpeg)
+            var parts = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = prompt });
+            foreach (var b in images) parts.Add(new JsonObject { ["type"] = "image_url", ["image_url"] = new JsonObject { ["url"] = "data:image/jpeg;base64," + Convert.ToBase64String(b) } });
+            content = parts;
+        }
         var tried = new List<string>(); Exception? last = null; var filtered = new List<string>();   // filtered: the endpoints whose answer was the content-filter 400 (all of them = the fix-up is refused)
         for (int i = 0; i < list.Count; i++)
         {
             var e = list[i];
             var (client, missing) = Build(e, http, effort, key, env, copilotHttp);
             if (client == null) { tried.Add($"{e.Name}: {missing}"); last = new AiHttpException($"{e.Name}: {missing}", 0); continue; }
-            try { return (await client.JsonAsync(e.Model, JsonValue.Create(prompt), tool, ct, filterFailsOver: i < list.Count - 1), client, e, tried, null, filtered); }
+            try { return (await client.JsonAsync(e.Model, content.DeepClone(), tool, ct, filterFailsOver: i < list.Count - 1), client, e, tried, null, filtered); }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch (AiHttpException x) when (IsFilterRefusal(x)) { tried.Add($"{e.Name}: HTTP 400 content filter"); filtered.Add($"{e.Name}: {x.Message}"); last = x; }   // 0.13.204: the next endpoint may take the prompt
             catch (AiHttpException x) when (FallsThrough(x.Status)) { tried.Add($"{e.Name}: HTTP {x.Status}"); last = x; Log.Info($"describe reviewer {e.Name}: {ErrorDetail(x, FoundryAuth.IsFoundry(e.BaseUrl))}"); }   // 2026-12-20: status, the body's error code/message (200 characters, no headers) and the credential type DefaultAzureCredential selected

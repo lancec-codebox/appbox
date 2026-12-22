@@ -109,7 +109,7 @@ public static class RepairFacesCommand
     }
 
     /// <summary>cast/faces.json from cast.zip: the end record, the central directory and that one member by byte range (a ghost is hydrated by the first read).</summary>
-    static async Task<Dictionary<int, List<double>>> ReadSamplesAsync(IStore store, Paths paths, string id, CancellationToken ct)
+    internal static async Task<Dictionary<int, List<double>>> ReadSamplesAsync(IStore store, Paths paths, string id, CancellationToken ct)
     {
         var bytes = await ReadCastMemberAsync(store, paths, id, "cast/faces.json", ct) ?? throw new InvalidOperationException($"{id}: cast.zip has no cast/faces.json");
         var d = new Dictionary<int, List<double>>();

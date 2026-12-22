@@ -9,13 +9,13 @@ public static class RepairRecord
     static readonly JsonSerializerOptions Flat = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
     /// <summary>entryProblems with one more row (status repaired); the stored rows and the counts stay, found and repaired grow by one.</summary>
-    public static string AddProblem(string? existing, string source, string step, string field, string what)
+    public static string AddProblem(string? existing, string source, string step, string field, string what, string status = "repaired")
     {
         var o = !string.IsNullOrWhiteSpace(existing) && JsonNode.Parse(existing) is JsonObject eo ? eo : new JsonObject();
         var rows = o["problems"] as JsonArray ?? (JsonArray)(o["problems"] = new JsonArray());
-        var r = DescribeProblems.Row(source, step, field, what, null, null, null, "info"); r.Remove("allow"); r["status"] = "repaired";
+        var r = DescribeProblems.Row(source, step, field, what, null, null, null, "info"); r.Remove("allow"); r["status"] = status;
         rows.Add(r);
-        foreach (var k in new[] { "found", "repaired" }) o[k] = (o[k] is JsonValue v && v.TryGetValue<int>(out var n) ? n : 0) + 1;
+        foreach (var k in status == "repaired" ? new[] { "found", "repaired" } : new[] { "found", "open" }) o[k] = (o[k] is JsonValue v && v.TryGetValue<int>(out var n) ? n : 0) + 1;
         foreach (var k in new[] { "standing", "open" }) o[k] ??= 0;
         return o.ToJsonString(Flat);
     }

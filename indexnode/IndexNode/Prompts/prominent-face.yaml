@@ -1,0 +1,20 @@
+# The prominent-face reviewer (owner gate 2026-12-21, after g-EwGZwSrAjTo): one face that is among the most on screen but has no cast row. Input: the face's still, how often and when it is on screen,
+# the cast as it stands, the credited persons no row has. The model replies with the cast row of that face. The C# fills the {placeholders}; there is no other copy of this text.
+# Prompt version history (newest first):
+#   prominent-face-1 (2026-12-21): first version.
+version: prominent-face-1
+
+task: |
+  You review the cast list of ONE short drama. One face is among the most on screen but no cast row has it. The attached picture is that face.
+  Face {face}: {count} sampled frames (rank {rank} of the drama's faces), first seen at {first}, last at {last}.
+  ## The cast as it stands
+  Each: English name | Chinese name | role | actor | faces | who
+  {cast}
+  ## Credited persons no cast row has (hints only: the uploader's credits, not matched to a face)
+  {credits}
+
+answer: |
+  ## Your reply
+  Decide who the face is. If it is a character already in the cast list (a second face of the same character, or a lead or other row that has no face yet: the roster can give a role to the wrong character and a credit to a row whose face is another person's), give that row's English name in "existing". Otherwise it is a character the cast list lacks: give a new row.
+  `role` is one of "lead", "second lead", "main", "supporting", "minor"; when you cannot tell, "main". `actor` is one of the credited persons above, written as given, only when the picture and the cast make it that person's role; else null.
+  Reply with ONE JSON object and nothing else: {"existing": null, "character": {"en": "Lan Bo", "zh": "蓝博"}, "role": "main", "villain": false, "actor": null, "who": "one short English line, as first shown"}
