@@ -19,12 +19,12 @@ public class CastOrderTests
             C(5, "supporting", 20),             // the female lead's parent
             C(4, "main", 40),                   // fewer seconds than c3: after it
             C(3, "main", 50),                   // most screen time of the main cast: first
-            C(2, "male lead", 90),
-            C(1, "female lead", 100),
+            C(2, "lead", 90),
+            C(1, "lead", 100),
             C(0, "supporting", 5));
         var rel = new JsonArray(R(6, 1, "grandparent"), R(1, 5, "child"), R(7, 2, "sibling"), R(8, 4, "cousin"), R(0, 9, "friend"));
         var o = Publish.OrderCast(cast, rel);
-        Assert.Equal(new[] { "c1", "c2", "c3", "c4", "c6", "c5", "c7", "c8", "c9", "c0" }, o.Select(x => (string)x!["id"]!).ToArray());
+        Assert.Equal(new[] { "c2", "c1", "c3", "c4", "c7", "c6", "c5", "c8", "c9", "c0" }, o.Select(x => (string)x!["id"]!).ToArray());
         string? G(string id) => o.First(x => (string)x!["id"]! == id)!["castGroup"] is JsonValue v ? (string)v! : null;
         Assert.Equal("c1", G("c6")); Assert.Equal("c1", G("c5")); Assert.Equal("c2", G("c7")); Assert.Equal("c4", G("c8"));
         Assert.Null(G("c9")); Assert.Null(G("c0"));
@@ -33,7 +33,7 @@ public class CastOrderTests
     [Fact]
     public void Dual_leads_both_come_first_and_a_friend_relation_is_not_kin()
     {
-        var o = Publish.OrderCast(new JsonArray(C(1, "supporting", 80), C(2, "female lead", 10), C(3, "female lead", 20)), new JsonArray(R(1, 2, "friend")));
-        Assert.Equal(new[] { "c3", "c2", "c1" }, o.Select(x => (string)x!["id"]!).ToArray()); Assert.Null(o[2]!["castGroup"]);
+        var o = Publish.OrderCast(new JsonArray(C(1, "supporting", 80), C(2, "lead", 10), C(3, "lead", 20)), new JsonArray(R(1, 2, "friend")));
+        Assert.Equal(new[] { "c2", "c3", "c1" }, o.Select(x => (string)x!["id"]!).ToArray()); Assert.Null(o[2]!["castGroup"]);
     }
 }

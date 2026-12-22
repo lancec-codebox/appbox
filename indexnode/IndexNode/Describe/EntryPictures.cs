@@ -7,14 +7,15 @@ namespace IndexNode;
 /// 0.13.174 (owner, 2026-12-09): the entry's pictures, written with the entry: <c>entry/portraits/&lt;face&gt;.jpg</c> (about 180 px wide) per cast face and <c>entry/cover.jpg</c>.
 /// Portrait: the faces call's pick (cast/cand_hs_&lt;face&gt;_&lt;k&gt;.jpg), else the cast step's cast/portrait_&lt;face&gt;.jpg.
 /// Cover: one or two 359x405 panels (2 px gap, JPEG ~86), each cut around the detected face from the 360x640 still cast/cand_&lt;face&gt;_&lt;k&gt;.jpg with the same k as the portrait.
-/// Who: the cast with a lead role (female lead, male lead) in cast order, up to 2; fewer: filled from second female/male lead by screen time; one: a one-panel cover; none: no cover, and why.
+/// Who: the first two cast rows with the lead role, in roster order (no second-lead fallback); one: a one-panel cover; none: no cover, and why.
 /// </summary>
 public static class EntryPictures
 {
     public const int PanelW = 359, PanelH = 405, Gap = 2, CoverQuality = 86, PortraitW = 180, PortraitQuality = 85;
     public const string CoverBlob = "entry/cover.jpg";
     public static string PortraitBlob(int face) => $"entry/portraits/{face}.jpg";
-    static readonly string[] Leads = ["female lead", "male lead"], Seconds = ["second female lead", "second male lead"];
+    // 2026-12-21: the cover is the first two lead rows in roster order; no second-lead fallback
+
 
     public sealed record Pick(string Cast, int Face, string Role, string? Name);
     public sealed record Result(Dictionary<string, byte[]> Blobs, List<Pick> Cover, string? NoCover, List<string> Notes);
@@ -23,15 +24,13 @@ public static class EntryPictures
     public static (List<Pick> Picks, string? Why) CoverCast(JsonArray cast, IReadOnlyList<string> castIds, IReadOnlyDictionary<int, double> screen)
     {
         var items = cast.OfType<JsonObject>().Select((c, i) => (C: c, Id: i < castIds.Count ? castIds[i] : $"#{i}", Role: (string?)c["role"] ?? "", Face: ((JsonArray?)c["faces"])?.Select(x => (int?)x).FirstOrDefault(x => x != null))).ToList();
-        var leads = items.Where(x => Leads.Contains(x.Role)).ToList();
+        var leads = items.Where(x => RoleLabels.IsLead(x.Role)).ToList();
         var faceless = leads.Where(x => x.Face == null).ToList();
         var picks = leads.Where(x => x.Face != null).Take(2).ToList();
-        if (picks.Count < 2)
-            picks.AddRange(items.Where(x => Seconds.Contains(x.Role) && x.Face != null).OrderByDescending(x => screen.GetValueOrDefault(x.Face!.Value)).Take(2 - picks.Count));
         var res = picks.Select(x => new Pick(x.Id, x.Face!.Value, x.Role, (string?)x.C["character"]?["en"])).ToList();
         string? why = res.Count > 0 ? null
-            : leads.Count == 0 && !items.Any(x => Seconds.Contains(x.Role)) ? "no lead or second lead in the cast"
-            : "no lead or second lead has a face matched" + (faceless.Count > 0 ? $" ({string.Join(", ", faceless.Select(x => x.Role + " " + (string?)x.C["character"]?["en"]))} has none)" : "");
+              : leads.Count == 0 ? "no lead in the cast"
+              : "no lead has a face matched" + (faceless.Count > 0 ? $" ({string.Join(", ", faceless.Select(x => x.Role + " " + (string?)x.C["character"]?["en"]))} has none)" : "");
         return (res, why);
     }
 

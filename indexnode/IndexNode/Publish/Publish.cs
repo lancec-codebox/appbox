@@ -107,7 +107,7 @@ public static class Publish
         replaced = true;
         if (Str(c["description"]) is { } d && !NotIntroduced(d)) return d;
         if (Str(c["label"]) is { } l && !NotIntroduced(l)) return l;
-        return Str(c["role"]) switch { "male lead" or "female lead" => "One of the leads.", "main" => "A main character.", _ => "A supporting character." };
+        return Str(c["role"]) switch { "lead" or "male lead" or "female lead" => "One of the leads.", "main" => "A main character.", _ => "A supporting character." };
     }
 
     /// <summary>Where a picture came from, so it can be re-cut from a full-HD copy of the same moment: { upload, t, crop: [x, y, w, h] as fractions of the source frame, focus: [x, y] as fractions of the picture }.</summary>
@@ -201,8 +201,8 @@ public static class Publish
         string Role(JsonObject c) => c["role"]?.GetValue<string>() ?? "supporting";
         int Cl(JsonObject c) => c["faceCluster"]!.GetValue<int>();
         double Secs(JsonObject c) => c["screenSeconds"]?.GetValue<double>() ?? 0;
-        bool Lead(JsonObject c) => Role(c) is "female lead" or "male lead";
-        var leads = items.Where(Lead).OrderBy(c => Role(c) == "female lead" ? 0 : 1).ThenByDescending(Secs).ToList();
+        bool Lead(JsonObject c) => RoleLabels.IsLead(Role(c));
+        var leads = items.Where(Lead).ToList();   // 2026-12-21: roster order (no female-first sort)
         var mains = items.Where(c => Role(c) == "main").OrderByDescending(Secs).ToList();
         var rest = items.Where(c => !Lead(c) && Role(c) != "main").ToList();
         // supporting -> the anchors (cluster ids) it is close kin of, either direction
@@ -522,11 +522,11 @@ public static class Publish
         return Imaging.EncodeJpeg(Imaging.CropResizeLanczos(im, c[0] * im.W, c[1] * im.H, c[2] * im.W, c[3] * im.H, CoverW, CoverH));
     }
 
-    /// <summary>cover/lead1.jpg (female lead) and lead2.jpg (male lead): two separate 9:16 crops at 360x640, no text (no together cover). Each entry is { file, t, window, cast, focus: [x, y] }, the face centre as fractions of the image. A lead without a flattering shot is omitted. Returns the drama.json "cover" object, or null when there is none.</summary>
+    /// <summary>cover/lead1.jpg and lead2.jpg (the first two lead rows, in roster order): two separate 9:16 crops at 360x640, no text (no together cover). Each entry is { file, t, window, cast, focus: [x, y] }, the face centre as fractions of the image. A lead without a flattering shot is omitted. Returns the drama.json "cover" object, or null when there is none.</summary>
     static async Task<JsonObject?> CoversAsync(IJobSource src, JsonObject describe, JsonObject? facesDoc, SubtitleBand? subs, double frameW, string tmp, string upload, double dur, CancellationToken ct)
     {
         var cast = (describe["cast"] as JsonArray)?.OfType<JsonObject>().ToList() ?? [];
-        var f = cast.FirstOrDefault(c => c["role"]?.GetValue<string>() == "female lead"); var m = cast.FirstOrDefault(c => c["role"]?.GetValue<string>() == "male lead");
+        var ls = cast.Where(c => RoleLabels.IsLead(c["role"]?.GetValue<string>())).Take(2).ToList(); var f = ls.Count > 0 ? ls[0] : null; var m = ls.Count > 1 ? ls[1] : null;
         var picks = describe["picks"] as JsonObject; var cover = new JsonObject();
         double cutoff = describe["cutoffSeconds"]?.GetValue<double>() ?? CoverStart(dur);
         Directory.CreateDirectory(Path.Combine(tmp, "cover"));
@@ -571,7 +571,7 @@ public static class Publish
     static void Poster(JsonObject describe, string tmp)
     {
         var cast = (describe["cast"] as JsonArray)?.OfType<JsonObject>().ToList() ?? [];
-        var f = cast.FirstOrDefault(c => c["role"]?.GetValue<string>() == "female lead"); var m = cast.FirstOrDefault(c => c["role"]?.GetValue<string>() == "male lead");
+        var ls = cast.Where(c => RoleLabels.IsLead(c["role"]?.GetValue<string>())).Take(2).ToList(); var f = ls.Count > 0 ? ls[0] : null; var m = ls.Count > 1 ? ls[1] : null;
         if (f == null || m == null) return;
         var a = Path.Combine(tmp, "cast", Id(f["cluster"]!.GetValue<int>()) + ".jpg"); var b = Path.Combine(tmp, "cast", Id(m["cluster"]!.GetValue<int>()) + ".jpg");
         if (!File.Exists(a) || !File.Exists(b)) return;

@@ -33,7 +33,7 @@ public static class Entry
     public static readonly string[] UploadFields = ["entryTitle", "entryTitleZh", "entryName", "entryNameZh", "entryDescription", "entryPlotOutline", "entryPlotBlob", "entryCast", "entryCuesBlob", "entryClaimsBlob", "entrySource", "entryAt", "entryVersion"];
     /// <summary>A table string property holds at most 32,767 characters; a plot outline over this goes to a blob (entry/plot.en.txt) instead.</summary>
     public const int TableTextMax = 32000;
-    public static readonly string[] Roles = ["female lead", "male lead", "main"];
+    public static readonly string[] Roles = [RoleLabels.Lead, "main"];   // 2026-12-21: ungendered
     static readonly JsonSerializerOptions Pretty = new() { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
     /// <summary>One stored comment: its id, the id of the comment it answers ("root" for a top-level one), its text.</summary>
@@ -227,7 +227,7 @@ public static class Entry
             ["v"] = V, ["upload"] = src.JobId, ["source"] = "", ["facts"] = new JsonArray(new JsonObject { ["claim"] = "", ["times"] = new JsonArray("0:00:00") }),
             ["title"] = new JsonObject { ["en"] = "", ["zh"] = "" }, ["officialName"] = new JsonObject { ["zh"] = "", ["en"] = "" },
             ["description"] = new JsonObject { ["en"] = "" }, ["plotOutline"] = new JsonObject { ["en"] = "" },
-            ["cast"] = new JsonArray(new JsonObject { ["role"] = "female lead", ["cluster"] = null, ["character"] = new JsonObject { ["en"] = "", ["zh"] = "", ["alt"] = new JsonArray() }, ["actor"] = null, ["who"] = "" }),
+            ["cast"] = new JsonArray(new JsonObject { ["role"] = "lead", ["cluster"] = null, ["character"] = new JsonObject { ["en"] = "", ["zh"] = "", ["alt"] = new JsonArray() }, ["actor"] = null, ["who"] = "" }),
             ["cues"] = null,
         };
         TextFile.WriteAllText(Path.Combine(outDir, "answer.example.json"), example.ToJsonString(Pretty));
@@ -278,7 +278,7 @@ public static class Entry
             foreach (var (l, i) in la.Select((x, i) => (x as JsonObject, i)))
             {
                 if (l == null) { bad.Add($"cast[{i}] is not an object"); continue; }
-                var role = S(l["role"]); if (!Roles.Contains(role)) bad.Add($"cast[{i}].role \"{role}\" is not one of {string.Join(", ", Roles)}");
+                var role = RoleLabels.Normalize(S(l["role"])) ?? ""; if (!Roles.Contains(role)) bad.Add($"cast[{i}].role \"{role}\" is not one of {string.Join(", ", Roles)}");
                 int? cl = l["cluster"] is JsonValue cv && cv.TryGetValue<int>(out var ci) ? ci : null;
                 if (cl != null && clusters != null && !clusters.Contains(cl.Value)) bad.Add($"cast[{i}].cluster {cl} is not one of the upload's clusters ({string.Join(", ", clusters)})");
                 var ce = S(l["character"]?["en"]); if (string.IsNullOrEmpty(ce)) bad.Add($"cast[{i}].character.en is empty");
@@ -287,7 +287,7 @@ public static class Entry
                 leads.Add(new JsonObject { ["role"] = role, ["cluster"] = cl, ["character"] = new JsonObject { ["en"] = ce, ["zh"] = S(l["character"]?["zh"]), ["alt"] = new JsonArray(((l["character"]?["alt"] as JsonArray) ?? []).Select(S).Where(x => !string.IsNullOrEmpty(x)).Distinct().Select(x => (JsonNode?)JsonValue.Create(x)).ToArray()) }, ["actor"] = S(l["actor"]), ["who"] = S(l["who"]), ["speaks"] = speaks });
             }
         else bad.Add("cast is missing");
-        if (!leads.Any(l => (string?)l!["role"] is "female lead" or "male lead")) bad.Add("cast has no female lead and no male lead");
+        if (!leads.Any(l => RoleLabels.IsLead((string?)l!["role"]))) bad.Add("cast has no lead");
         var row = new JsonObject
         {
             ["entryTitle"] = te, ["entryTitleZh"] = tz ?? "", ["entryName"] = ne ?? "", ["entryNameZh"] = nz ?? "", ["entryDescription"] = de,
@@ -354,14 +354,13 @@ public static class Entry
             });
         }
         // across the steps: at least one lead, each lead with a face; the description names the female lead
-        foreach (var r in new[] { "female lead", "male lead" })
         {
-            var leads = castOut.OfType<JsonObject>().Where(x => (string?)x["role"] == r).ToList();
-            if (leads.Count == 0 && r == "female lead" && !castOut.OfType<JsonObject>().Any(x => (string?)x["role"] == "male lead")) Find("cast: no lead", "cast", "cast.role", "no-lead", null, "cast.role");   // a drama may have one lead only (cast-2)
-            foreach (var l in leads) if (l["cluster"] == null) Find($"cast: the {r} {l["character"]?["en"]} has no face (the faces step paired none with them)", "cast", "cast.face", "lead-face", castIds[castOut.IndexOf(l)], "cast.face");
+            var leads = castOut.OfType<JsonObject>().Where(x => RoleLabels.IsLead((string?)x["role"])).ToList();
+            if (leads.Count == 0) Find("cast: no lead", "cast", "cast.role", "no-lead", null, "cast.role");   // a drama may have no lead at all (cast-2)
+            foreach (var l in leads) if (l["cluster"] == null) Find($"cast: the lead {l["character"]?["en"]} has no face (the faces step paired none with them)", "cast", "cast.face", "lead-face", castIds[castOut.IndexOf(l)], "cast.face");
         }
-        var fl = castOut.OfType<JsonObject>().FirstOrDefault(x => (string?)x["role"] == "female lead");
-        if (fl != null && de != null && (string?)fl["character"]?["en"] is { Length: > 0 } fn && !de.Contains(fn, StringComparison.OrdinalIgnoreCase)) Find($"description: does not name the female lead {fn}", "description", "description", "fl-named", null, "description");
+        var fl = castOut.OfType<JsonObject>().FirstOrDefault(x => RoleLabels.IsLead((string?)x["role"]));   // the first lead in roster order
+        if (fl != null && de != null && (string?)fl["character"]?["en"] is { Length: > 0 } fn && !de.Contains(fn, StringComparison.OrdinalIgnoreCase)) Find($"description: does not name the lead {fn}", "description", "description", "fl-named", null, "description");
         var claims = (JsonArray?)story!["claims"] ?? [];
         if (claims.Count == 0) Find("story: no claims", "story", "claims", "no-claims", null);
         if (problems != null) problems.AddRange(RosterChecks(castOut, castIds, claims));
@@ -391,14 +390,11 @@ public static class Entry
         JsonObject R(string check, string field, string what, string c, string? other, params string[] allow)
         { var r = DescribeProblems.Row("check:" + check, "cast", field, what, c, allow); if (other != null) r["other"] = other; return r; }
         string Name(int i) => $"{ids[i]} {Sx(cs[i]["character"]?["en"])}";
-        foreach (var role in new[] { "female lead", "male lead" })
-        {
-            var ix = Enumerable.Range(0, cs.Count).Where(i => Sx(cs[i]["role"]) == role).ToList();
-            if (ix.Count == 0) rows.Add(R($"no-{role.Replace(' ', '-')}", "cast.role", $"cast: no {role} (some dramas have none: say so, or give the role to the character who is)", ids.Count > 0 ? ids[0] : "", null, "cast.role"));
-            for (int k = 1; k < ix.Count; k++) rows.Add(R("two-" + role.Replace(' ', '-'), "cast.role", $"cast: two {role}s, {Name(ix[0])} and {Name(ix[k])} (the same person under two names, or one is not a lead)", ids[ix[k]], ids[ix[0]], "cast.role", "cast.same"));
+        {   // ungendered roles (2026-12-21): a drama has one or two leads; none or more than two is a problem
+            var ix = Enumerable.Range(0, cs.Count).Where(i => RoleLabels.IsLead(Sx(cs[i]["role"]))).ToList();
+            if (ix.Count == 0) rows.Add(R("no-lead", "cast.role", "cast: no lead (some dramas have none: say so, or give the role to the character who is)", "", null, "cast.role"));
+            for (int k = 2; k < ix.Count; k++) rows.Add(R("many-lead", "cast.role", $"cast: {ix.Count} leads, {Name(ix[0])}, {Name(ix[1])} and {Name(ix[k])} (a drama has one or two leads: the same person under two names, or one is not a lead)", ids[ix[k]], ids[ix[0]], "cast.role", "cast.same"));
         }
-        if (rows.FirstOrDefault(r => (string?)r["source"] == "check:no-female-lead") is { } nf) nf["c"] = null;
-        if (rows.FirstOrDefault(r => (string?)r["source"] == "check:no-male-lead") is { } nm) nm["c"] = null;
         for (int i = 0; i < cs.Count; i++)
             for (int j = i + 1; j < cs.Count; j++)
             {

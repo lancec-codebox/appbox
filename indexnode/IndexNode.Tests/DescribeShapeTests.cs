@@ -121,8 +121,8 @@ public class DescribeShapeTests
     const string Reply = """
     {"title":{"en":"Reborn as the Villainess","zh":"重生"},"fullTitle":{"en":"Reborn as the Villainess (Full Version)"},"teaser":{"en":"Reborn, she vows to marry the crown prince. The villain Gu schemes."},"synopsis":{"en":"Everything."},
      "tags":["villain","antagonist","reborn as the villainess"],"era":"ancient","fantasy":false,
-     "cast":[{"cluster":0,"role":"female lead","roleAtStart":"A noble girl.","description":"d0","label":{"en":"Lin"}},
-             {"cluster":1,"role":"female lead","roleAtStart":"A second heroine.","description":"d1","label":{"en":"Mei"}},
+     "cast":[{"cluster":0,"role":"lead","roleAtStart":"A noble girl.","description":"d0","label":{"en":"Lin"}},
+             {"cluster":1,"role":"lead","roleAtStart":"A second heroine.","description":"d1","label":{"en":"Mei"}},
              {"cluster":2,"role":"supporting","roleAtStart":"The grandmother.","description":"d2","label":{"en":"Grandmother"}},
              {"cluster":3,"role":"main","roleAtStart":"A friend.","description":"d3","label":{"en":"Friend"}}],
      "relations":[{"from":2,"to":0,"kind":"Grandparent","type":"grandmother","label":{"en":"her grandmother"},"since":0,"until":null,"spoiler":true,"implied":false},{"from":0,"to":3,"kind":"pals","type":"x","label":{"en":"x"},"since":0,"until":null,"implied":true}]}
@@ -135,7 +135,7 @@ public class DescribeShapeTests
         Assert.Equal("Reborn as the Villainess", (string)n["title"]!["en"]!); Assert.Equal("Reborn as the Villainess (Full Version)", (string)n["fullTitle"]!["en"]!);
         Assert.Equal(new[] { "villain", "antagonist", "reborn as the villainess" }, n["tags"]!.AsArray().Select(x => (string)x!).ToArray());
         Assert.Contains("The villain Gu schemes.", (string)n["teaser"]!["en"]!);
-        Assert.Equal(new[] { "female lead", "female lead", "supporting", "main" }, n["cast"]!.AsArray().Select(x => (string)x!["role"]!).ToArray()); // both leads kept
+        Assert.Equal(new[] { "lead", "lead", "supporting", "main" }, n["cast"]!.AsArray().Select(x => (string)x!["role"]!).ToArray()); // both leads kept
     }
 
     [Fact]
@@ -154,7 +154,7 @@ public class DescribeShapeTests
     static (JsonArray Cast, DescribeInput D) Mains(params (int Id, double Secs, string Name)[] mains)
     {
         var cl = new List<MainCluster> { new(0, 200, 5, false), new(1, 100, 9, false) }; cl.AddRange(mains.Select(m => new MainCluster(m.Id, m.Secs, 12, false)));
-        var cast = new JsonArray(new JsonObject { ["cluster"] = 0, ["role"] = "female lead", ["label"] = new JsonObject { ["en"] = "Lin" } }, new JsonObject { ["cluster"] = 1, ["role"] = "male lead", ["label"] = new JsonObject { ["en"] = "Hao" } });
+        var cast = new JsonArray(new JsonObject { ["cluster"] = 0, ["role"] = "lead", ["label"] = new JsonObject { ["en"] = "Lin" } }, new JsonObject { ["cluster"] = 1, ["role"] = "lead", ["label"] = new JsonObject { ["en"] = "Hao" } });
         foreach (var m in mains) cast.Add(new JsonObject { ["cluster"] = m.Id, ["role"] = "main", ["label"] = new JsonObject { ["en"] = m.Name } });
         return (cast, new DescribeInput { Title = "t", Duration = 600, Clusters = cl });
     }
@@ -190,7 +190,7 @@ public class DescribeShapeTests
         Assert.Equal([2, 3, 4, 5, 6, 7], mains);                                            // six remain: the most face time
         Assert.Equal("main limit", (string)cast[8]!["demoted"]!); Assert.Equal("supporting", (string)cast[8]!["role"]!);   // G, the 7th by face time
         Assert.Equal("main limit", (string)cast[9]!["demoted"]!);
-        Assert.Equal("female lead", (string)cast[0]!["role"]!);                                  // leads are not counted or touched
+        Assert.Equal("lead", (string)cast[0]!["role"]!);                                  // leads are not counted or touched
         var (c2, d2) = Mains((2, 90, "A"), (3, 80, "B"), (4, 70, "C")); Describe.DemoteLowScreenMains(c2, d2, null, null, 2);   // the limit is a setting
         Assert.Equal(2, c2.OfType<JsonObject>().Count(c => (string)c["role"]! == "main"));
         // a named character below the floor still counts toward the limit and goes last
@@ -208,7 +208,7 @@ public class DescribeShapeTests
         Assert.Equal("main", (string)n["cast"]![2]!["role"]!); Assert.False(((JsonObject)n["cast"]![2]!).ContainsKey("demoted"));
         var strict = JsonNode.Parse(r.ToJsonString())!.AsObject(); var cs = new JsonArray(strict["cast"]!.AsArray().Select(x => JsonNode.Parse(x!.ToJsonString())).ToArray()); Describe.DemoteLowScreenMains(cs, d, 0.25);
         Assert.Equal("supporting", (string)cs[3]!["role"]!); Assert.Equal("screen time", (string)cs[3]!["demoted"]!);
-        var j = new JsonArray(new JsonObject { ["cluster"] = 0, ["role"] = "male lead" }, new JsonObject { ["cluster"] = 3, ["role"] = "main" });
+        var j = new JsonArray(new JsonObject { ["cluster"] = 0, ["role"] = "lead" }, new JsonObject { ["cluster"] = 3, ["role"] = "main" });
         Describe.DemoteLowScreenMains(j, d, 0.05); Assert.Equal("main", (string)j[1]!["role"]!);   // 10 s >= 0.05 x 100 s: the factor is a setting
     }
 
@@ -217,7 +217,7 @@ public class DescribeShapeTests
     {
         var pr = Describe.BuildMain(In(), "v").Prompt;
         Assert.DoesNotContain("cutoff", pr, StringComparison.OrdinalIgnoreCase); Assert.DoesNotContain("NEVER use the words", pr); Assert.DoesNotContain("spoiler is", pr); Assert.DoesNotContain("\"spoiler\"", pr);
-        Assert.Contains("lead-in", pr); Assert.Contains("grandmother", pr); Assert.Contains("ex-husband", pr); Assert.DoesNotContain("\"villain\"", pr); Assert.Contains("BOTH significant screen time AND", pr); Assert.Contains("aunt-uncle", pr); Assert.Contains("dual leads", pr);
+        Assert.Contains("lead-in", pr); Assert.Contains("grandmother", pr); Assert.Contains("ex-husband", pr); Assert.DoesNotContain("\"villain\"", pr); Assert.Contains("BOTH significant screen time AND", pr); Assert.Contains("aunt-uncle", pr); Assert.Contains("one or two", pr);
         Assert.DoesNotContain("exactly one 'female lead'", pr);
     }
 

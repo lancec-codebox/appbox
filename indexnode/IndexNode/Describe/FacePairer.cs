@@ -146,8 +146,8 @@ public static class FacePairer
     public static string? RosterGender(JsonObject? c, string? role)
     {
         if (c == null) return null;
-        if (role is "female lead" or "second female lead") return "f";   // a lead's role says the gender; the who-text may be about someone else
-        if (role is "male lead" or "second male lead") return "m";
+        if (RoleLabels.Hint(c["gender"]) is { } hint) return hint;   // 2026-12-21: the private hint on the roster row / cast row
+        if (RoleLabels.LegacyGender(role) is { } lg) return lg;   // an entry from before the roles were ungendered: the old label says the gender; the who-text may be about someone else
         var text = S(c["who"]) + " " + S(c["gender"]);
         int f = Fem.Matches(text).Count, m = Mal.Matches(text).Count;
         if (role != null) { if (role.Contains("female")) f += 3; else if (role.Contains("male")) m += 3; }
@@ -205,9 +205,10 @@ public static class FacePairer
         var faces = samples.Keys.OrderBy(x => x).ToList();
         var roster = inp.Roster.OfType<JsonObject>().GroupBy(c => S(c["id"])).ToDictionary(g => g.Key, g => g.First());
         var roles = inp.Cast.OfType<JsonObject>().GroupBy(c => S(c["c"])).ToDictionary(g => g.Key, g => S(g.First()["role"]));
-        var ids = roles.Keys.Concat(inp.Candidates.Keys).Where(roster.ContainsKey).Distinct().OrderBy(x => x, StringComparer.Ordinal).ToList();
+        var hints = inp.Cast.OfType<JsonObject>().GroupBy(c => S(c["c"])).ToDictionary(g => g.Key, g => RoleLabels.Hint(g.First()["gender"]));
+          var ids = roles.Keys.Concat(inp.Candidates.Keys).Where(roster.ContainsKey).Distinct().OrderBy(x => x, StringComparer.Ordinal).ToList();
         var chars = ids.Select(id => new Ch { Id = id, Node = roster[id], Role = roles.GetValueOrDefault(id) ?? "", Moments = RawMoments(roster[id], inp.Claims), Name = S(roster[id]["en"]) }).ToList();
-        foreach (var c in chars) { c.Gender = RosterGender(c.Node, c.Role); c.Age = RosterAge(c.Node); c.Names = NamesOf(c.Node); }
+        foreach (var c in chars) { c.Gender = hints.GetValueOrDefault(c.Id) ?? RosterGender(c.Node, c.Role); c.Age = RosterAge(c.Node); c.Names = NamesOf(c.Node); }
         if (faces.Count == 0 || chars.Count == 0) { foreach (var c in chars) res.Picks[c.Id] = new Pick { C = c.Id, Name = c.Name, Moments = c.Moments.Count }; return res; }
 
         // base rate: the share of a grid over the drama with the face on screen within the window
@@ -279,8 +280,8 @@ public static class FacePairer
             }
         // 3. soft prior (in the scoring): the POV lead's face is the most-seen face unless its lift there is negative. A face on screen almost all the time has a base rate near 1, so its lift is near 0 for everyone: this is the one place screen time counts.
         string? povLead = null;
-        if (inp.Pov is { Length: > 0 } pv0 && (pv0.StartsWith("female", StringComparison.OrdinalIgnoreCase) ? "female lead" : pv0.StartsWith("male", StringComparison.OrdinalIgnoreCase) ? "male lead" : null) is { } povRole)
-            povLead = chars.FirstOrDefault(c => c.Role == povRole && c.Moments.Count > 0)?.Id;
+        if (inp.Pov is { Length: > 0 } pv0 && PovGender(pv0) is { } povG)
+            povLead = chars.FirstOrDefault(c => RoleLabels.IsLead(c.Role) && c.Gender == povG && c.Moments.Count > 0)?.Id;
         if (povLead != null && res.MostSeen is { } ms && ById(povLead) is { } pl && alive[povLead].Contains(ms) && Lift(pl, ms) >= -0.02)
         {
             pairs.RemoveAll(p => p.C == pl && p.Face == ms);
@@ -361,8 +362,10 @@ public static class FacePairer
             }
             return (null, null);
         }
-        static int Billing(Ch c) => c.Role switch { "female lead" or "male lead" or "second female lead" or "second male lead" => 3, "main" => 2, "supporting" => 1, _ => 0 };
-        static bool IsLead(Ch c) => c.Role is "female lead" or "male lead" or "second female lead" or "second male lead";
+        static int Billing(Ch c) => RoleLabels.IsLead(c.Role) || RoleLabels.IsSecond(c.Role) ? 3 : c.Role switch { "main" => 2, "supporting" => 1, _ => 0 };
+      /// <summary>The gender ("f"/"m") of a drama's POV ("female"/"male"), else null.</summary>
+      static string? PovGender(string pov) => pov.StartsWith("female", StringComparison.OrdinalIgnoreCase) ? "f" : pov.StartsWith("male", StringComparison.OrdinalIgnoreCase) ? "m" : null;
+        static bool IsLead(Ch c) => RoleLabels.IsLead(c.Role) || RoleLabels.IsSecond(c.Role);
         void Row(Ch c, string what) => res.Problems.Add(DescribeProblems.Row("check:pairing", "faces", "cast.face", what, c.Id, ["cast.face", "cast.same"]));
         var pinned = new List<(Ch C, int Face, double Lift)>();
         foreach (var c in chars)
@@ -431,8 +434,8 @@ public static class FacePairer
         // ask whether they are two people with one face (a face-swap or disguise). Yes: both hold the face, the lead's primary face is the most-seen one, her own face stays a secondary face when it is from the opening.
         if (inp.Pov is { Length: > 0 } pov0 && inp.Confirm != null && res.MostSeen is { } ms0)
         {
-            var role0 = pov0.StartsWith("female", StringComparison.OrdinalIgnoreCase) ? "female lead" : pov0.StartsWith("male", StringComparison.OrdinalIgnoreCase) ? "male lead" : null;
-            var ld = role0 == null ? null : chars.FirstOrDefault(c => c.Role == role0);
+            var g0 = PovGender(pov0);
+            var ld = g0 == null ? null : chars.FirstOrDefault(c => RoleLabels.IsLead(c.Role) && c.Gender == g0);
             if (ld != null && picks[ld.Id] is { Status: "paired", Face: { } own } lp && own != ms0 && Hits(ld, ms0) > Hits(ld, own) && Hits(ld, ms0) >= st.MinHits)
             {
                 var other0 = chars.FirstOrDefault(o => o != ld && picks[o.Id].Status == "paired" && picks[o.Id].Face == ms0 && IsStored(o.Id, ms0));
@@ -481,11 +484,11 @@ public static class FacePairer
         // 3. soft prior: the POV lead should hold the most-seen face
         if (inp.Pov is { Length: > 0 } pov)
         {
-            var role = pov.StartsWith("female", StringComparison.OrdinalIgnoreCase) ? "female lead" : pov.StartsWith("male", StringComparison.OrdinalIgnoreCase) ? "male lead" : null;
-            var lead = role == null ? null : chars.FirstOrDefault(c => c.Role == role);
+            var povG1 = PovGender(pov);
+            var lead = povG1 == null ? null : chars.FirstOrDefault(c => RoleLabels.IsLead(c.Role) && c.Gender == povG1);
             if (lead != null && picks[lead.Id] is { Face: { } lf, Lift: { } ll } && lf != res.MostSeen && ll >= 0)
                 res.Problems.Add(DescribeProblems.Row("check:pov", "faces", "cast.face",
-                    $"pov lead is not the most-seen face: {pov} drama, {role} {lead.Id} {lead.Name} has face {lf} ({samples[lf].Count} samples), the most-seen face is {res.MostSeen} ({samples[res.MostSeen!.Value].Count} samples)", lead.Id, ["cast.face", "cast.same"]));
+                    $"pov lead is not the most-seen face: {pov} drama, lead {lead.Id} {lead.Name} has face {lf} ({samples[lf].Count} samples), the most-seen face is {res.MostSeen} ({samples[res.MostSeen!.Value].Count} samples)", lead.Id, ["cast.face", "cast.same"]));
         }
         return res;
     }

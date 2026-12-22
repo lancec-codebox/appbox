@@ -137,7 +137,7 @@ public class DescribeTests
         Assert.Contains("villain", res.ToJsonString(), StringComparison.OrdinalIgnoreCase); // no word filter any more
         Assert.Equal(new[] { "rebirth", "villain plot", "revenge" }, res["tags"]!.AsArray().Select(t => (string)t!).ToArray());
         var cast = res["cast"]!.AsArray(); Assert.Equal(2, cast.Count); // unknown cluster 9 dropped
-        Assert.Equal("female lead", (string)cast[0]!["role"]!); Assert.Equal("female lead", (string)cast[1]!["role"]!); // dual leads are kept
+        Assert.Equal("lead", (string)cast[0]!["role"]!); Assert.Equal("lead", (string)cast[1]!["role"]!); // dual leads are kept (a gendered answer reads as lead)
         Assert.Equal("张三", (string)cast[0]!["actor"]!); Assert.Null(cast[1]!["actor"]); // 王五 is not in the credits
         var rel = res["relations"]!.AsArray(); Assert.Equal(2, rel.Count); // the self-relation is dropped
         Assert.False(((JsonObject)rel[0]!).ContainsKey("spoiler")); Assert.False(((JsonObject)rel[1]!).ContainsKey("spoiler"));

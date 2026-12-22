@@ -207,7 +207,7 @@ public static class DescribeProblems
     {
         var m = (Load(Path.Combine(dir, "cast.json"))?["cast"] as JsonArray ?? []).OfType<JsonObject>().FirstOrDefault(x => S(x["c"]) == c);
         var role = S(m?["role"]) ?? "";
-        if (role is "female lead" or "male lead" or "second female lead" or "second male lead" or "main") return $"{c} is {role}: a lead or main is never made an extra";
+        if (RoleLabels.IsLead(role) || RoleLabels.IsSecond(role) || role is "main") return $"{c} is {role}: a lead or main is never made an extra";
         var ch = RosterChars(dir).FirstOrDefault(x => S(x["id"]) == c);
         var names = (ch?["alt"] as JsonArray ?? []).Select(x => S(x) ?? "").Append(S(ch?["en"]) ?? "").Append(S(ch?["zh"]) ?? "").Where(x => x.Length > 1).ToList();
         var text = string.Join("\n", (First(dir, "claims.fixed.json", "claims.windowed.json")?["claims"] as JsonArray ?? []).Select(x => S(x?["claim"])));

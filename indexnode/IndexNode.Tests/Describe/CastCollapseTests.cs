@@ -8,7 +8,7 @@ namespace IndexNode.Tests;
 public class CastCollapseTests
 {
     static JsonArray Roster() => (JsonArray)JsonNode.Parse("""[{"id":"c1","en":"Fu Lingsheng","times":["0:01:00"]},{"id":"c5","en":"Fu Lingsheng's friend","times":["0:10:00"]},{"id":"c9","en":"Master Ling","times":["0:20:00"]}]""")!;
-    static JsonArray CastRows() => (JsonArray)JsonNode.Parse("""[{"c":"c1","role":"supporting","faces":[1]},{"c":"c5","role":"minor","faces":[7]},{"c":"c9","role":"male lead","villain":true,"faces":[9]},{"c":"c5","role":"minor","faces":[7]}]""")!;
+    static JsonArray CastRows() => (JsonArray)JsonNode.Parse("""[{"c":"c1","role":"supporting","faces":[1]},{"c":"c5","role":"minor","faces":[7]},{"c":"c9","role":"lead","villain":true,"faces":[9]},{"c":"c5","role":"minor","faces":[7]}]""")!;
 
     /// <summary>The run's own test: no two cast rows share an id.</summary>
     public static void AssertOneRowPerId(JsonArray cast)
@@ -21,7 +21,7 @@ public class CastCollapseTests
     {
         AssertOneRowPerId(cast);
         var c1 = cast.OfType<JsonObject>().Single(m => (string?)m["c"] == "c1");
-        Assert.Equal("male lead", (string?)c1["role"]);           // the higher role
+        Assert.Equal("lead", (string?)c1["role"]);           // the higher role
         Assert.True((bool?)c1["villain"]);                         // villain if either was
         Assert.Equal(new[] { 1, 9 }, ((JsonArray)c1["faces"]!).Select(x => (int)x!).OrderBy(x => x));
         Assert.DoesNotContain(faces.OfType<JsonObject>(), f => (string?)f["c"] == "c9");
