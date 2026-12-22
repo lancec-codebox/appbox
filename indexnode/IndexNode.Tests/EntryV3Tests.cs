@@ -22,6 +22,30 @@ public class EntryV3Tests
         return d;
     }
 
+    static string NamedCast(string castJson) { var d = Folder(); File.WriteAllText(Path.Combine(d, "cast", "checked.json"), castJson); return d; }
+
+    [Fact]
+    public void A_cast_row_with_a_name_for_its_id_is_mapped_to_the_roster_id_not_dropped()
+    {
+        var d = NamedCast("""{"v":1,"cast":[{"c":"Lin Xia","role":"lead","villain":false,"who":"a bride","faces":[0]},{"c":"周川","role":"main","villain":false,"who":"the groom","faces":[1]}]}""");
+        var (p, bad) = Entry.FromStepsV3(d, "up1", "2026-12-08T00:00:00Z", Work());
+        Assert.Empty(bad); Assert.NotNull(p);
+        var cast = JsonNode.Parse((string)p!.Upload.Row["entryCast"]!)!.AsArray();
+        Assert.Equal(["Lin Xia", "Zhou Chuan"], cast.Select(c => (string)c!["character"]!["en"]!).ToArray());
+    }
+
+    [Fact]
+    public void A_cast_row_whose_name_is_not_in_the_roster_is_kept_under_a_fresh_id_with_a_cast_roster_problem()
+    {
+        var d = NamedCast("""{"v":1,"cast":[{"c":"c1","role":"lead","villain":false,"who":"a bride","faces":[0]},{"c":"Mystery Man","role":"main","villain":false,"who":"a stranger","faces":[]}]}""");
+        var problems = new List<JsonObject>();
+        var (p, bad) = Entry.FromStepsV3(d, "up1", "2026-12-08T00:00:00Z", Work(), null, problems);
+        Assert.Empty(bad); Assert.NotNull(p);
+        var cast = JsonNode.Parse((string)p!.Upload.Row["entryCast"]!)!.AsArray();
+        Assert.Equal(2, cast.Count); Assert.Equal("Mystery Man", (string)cast[1]!["character"]!["en"]!);
+        Assert.Contains(problems, r => (string?)r["source"] == "check:cast-roster" && ((string?)r["what"] ?? "").Contains("kept as c3"));
+    }
+
     static string Work() => Path.Combine(Directory.CreateTempSubdirectory("entryv3work").FullName, "w");
 
     [Fact]

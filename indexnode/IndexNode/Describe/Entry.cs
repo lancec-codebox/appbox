@@ -350,7 +350,17 @@ public static class Entry
         var castOut = new JsonArray(); var castIds = new List<string>();
         foreach (var c in ((JsonArray?)cast!["cast"] ?? []).OfType<JsonObject>())
         {
-            var id = (string)c["c"]!; if (!chars.TryGetValue(id, out var ch)) { Find($"cast: {id} is not in the roster", "cast", "cast", "cast-roster", id); continue; }
+            var id = (string)c["c"]!; JsonObject? ch;
+              if (!chars.TryGetValue(id, out ch))
+              {   // the cast step wrote a NAME where a roster id belongs (543 entries, Dec 12-15): map it by name (en, zh, alt; folded); with no match keep the row under a fresh cN id, never lose it
+                  if (Cast.ResolveByName(chars, id) is { } mapped) { ch = chars[mapped]; notes.Add($"cast: \"{id}\" is a character name, not a roster id: mapped to {mapped}"); id = mapped; }
+                  else
+                  {
+                      var fresh = "c" + (chars.Keys.Select(k => int.TryParse(k.AsSpan(1), out var kn) ? kn : 0).DefaultIfEmpty(0).Max() + 1);
+                      ch = new JsonObject { ["id"] = fresh, ["en"] = id, ["zh"] = null, ["alt"] = new JsonArray() }; chars[fresh] = ch;
+                      Find($"cast: {id} is not in the roster: kept as {fresh}", "cast", "cast", "cast-roster", fresh); id = fresh;
+                  }
+              }
             if ((string?)c["role"] == Cast.Extra) continue;   // X1: an extra (by repair) stays in the roster and claims, not in the entry's cast list
             var fs = ((JsonArray?)c["faces"] ?? []).Select(f => (int)f!).ToList();
             castIds.Add(id);
