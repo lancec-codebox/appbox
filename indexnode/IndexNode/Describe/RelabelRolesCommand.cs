@@ -44,18 +44,19 @@ public static class RelabelRolesCommand
         var http = Commands.NewHttp();
         IMediaTable table = cfg.OpenCommandTable(http, dry);
         string[] cols = ["entryCast", "entryVersion", "entryProblems"];
-        var rows = new List<TableRow>();
+        var rows = new List<(string Id, TableRow Row)>();
         if (ids.Count > 0)
             foreach (var raw in ids)
             {
                 var id = RepairFacesCommand.Resolve(raw, a.Get("export"));
-                if (await table.GetAsync(MediaTables.Upload, id, cols, default) is { } r) rows.Add(r); else Console.WriteLine($"{id}: no upload row");
+                if (await table.GetAsync(MediaTables.Upload, id, cols, default) is { } r) rows.Add((id, r)); else Console.WriteLine($"{id}: no upload row");
             }
-        else rows = (await table.QueryAsync($"PartitionKey eq '{MediaTables.Upload}'", cols, default)).Where(r => (r.Num("entryVersion") ?? 0) >= 1).OrderBy(r => r.RowKey, StringComparer.Ordinal).ToList();
+        else rows = (await table.QueryAsync($"PartitionKey eq '{MediaTables.Upload}'", cols, default)).Where(r => (r.Num("entryVersion") ?? 0) >= 1).OrderBy(r => r.RowKey, StringComparer.Ordinal).Select(r => (r.RowKey, r)).ToList();
         int seen = 0, changed = 0, applied = 0, failed = 0, labels = 0;
-        foreach (var row in rows)
+        foreach (var (id, row) in rows)
         {
-            var id = row.RowKey; seen++;
+            if (string.IsNullOrEmpty(id)) throw new InvalidOperationException("relabel-roles: a row with no key");
+            seen++;
             try
             {
                 var cast = row.Str("entryCast"); if (row.Num("entryVersion") is not { } v || v < 1 || string.IsNullOrEmpty(cast)) continue;
