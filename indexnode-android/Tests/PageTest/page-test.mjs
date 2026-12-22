@@ -51,6 +51,23 @@ const calls0 = await ev('window.__calls.map(c=>c.m==="plugin"?"plugin:"+c.a.op:c
 check(calls0.includes('plugin:status') && calls0.includes('plugin:describe'), 'Status: asks the plugin for status and describe');
 check(!calls0.some(c => /^(service)$/.test(c)), 'Status: no call to the old service bridge');
 
+// ---- Status: Pipeline graph + Recent card (0.2.2, the dh-table event log) ----
+check(calls0.includes('plugin:stats') && calls0.includes('plugin:recent'), 'Status: asks the plugin for stats and recent');
+check((await ev("document.getElementById('plsum').textContent")).includes('418,125 waiting'), 'Pipeline: the summary line shows the /status counts');
+check((await ev("document.querySelectorAll('#plchart svg path.ln').length")) === 1 && (await ev("document.querySelectorAll('#pltable .plrow').length")) >= 6, 'Pipeline: the chart is drawn and the table lists the steps');
+check((await ev("document.getElementById('pltitle').textContent")).includes('Downloaded'), 'Pipeline: the chart starts on Downloaded');
+await ev("document.querySelector('#pltable .plrow[data-k=\"describe:completed\"]').click()"); await sleep(300);
+check((await ev("document.getElementById('pltitle').textContent")).includes('Described'), 'Pipeline: tapping a row charts that step');
+await ev("document.querySelector('#plcard .seg button[data-h=\"168\"]').click()"); await sleep(500);
+check((await ev("window.__calls.filter(c=>c.m==='plugin'&&c.a.op==='stats').pop().a.hours")) === 168, 'Pipeline: 7 days asks for 168 hours');
+check((await ev("document.querySelectorAll('#rclist .l').length")) === 50 && (await ev("document.getElementById('rcmore').style.display")) === '', 'Recent: 50 lines and Show more');
+check((await ev("document.querySelector('#rclist .l .m b').textContent")).startsWith('Drama episode'), 'Recent: a line shows the title');
+await click('rcby'); await sleep(400);
+check((await ev("document.querySelectorAll('#rclist .l').length")) === 2, 'Recent: By source groups into the two sources');
+await ev("document.getElementById('plcard').scrollIntoView()"); await sleep(200); await shot('1b-status-pipeline');
+await ev("document.getElementById('rccard').scrollIntoView()"); await sleep(200); await shot('1c-status-recent');
+await ev("window.scrollTo(0,0)");
+
 // ---- Setup: sign in with GitHub, the keys arrive; Refresh keys; manual fallback ----
 await tab('setup'); await shot('2-setup');
 check((await ev("document.getElementById('s-workers').innerText")).includes('No key'), 'Setup: shows that no key is set yet');

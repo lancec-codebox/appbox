@@ -2,7 +2,7 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <!-- The page has its own version: CI publishes it on the rolling release when this number is new, and the app loads the newest page that is newer than the one inside it.
      Raise ui-version with every change to this file; ui-min-host is the oldest app whose bridge this page needs. -->
-<meta name="ui-version" content="0.2.1"><meta name="ui-min-host" content="0.1.11">
+<meta name="ui-version" content="0.2.2"><meta name="ui-min-host" content="0.1.11">
 <title>IndexNode</title>
 <style>
  :root{--bg:#f4f5f7;--card:#fff;--ink:#16181d;--mute:#5d6470;--line:#dfe2e8;--accent:#1f5fbf;--accent-ink:#fff;--ok:#1a7f43;--bad:#b3261e;--warn:#9a5b00;--chip:#e7eaf0;--log-bg:#11141a;--log-ink:#d5d9e0}
@@ -104,7 +104,21 @@
    <div id="dsum" style="color:var(--mute)">Loading…</div>
    <div id="drows"></div>
    <div class="msg" id="dmsg"></div></div></div>
-   <div class="card"><h2>Ready to run</h2><div id="checks"></div></div>
+  <div class="card" id="plcard"><h2>Pipeline</h2><div class="pad">
+   <div id="plsum" style="color:var(--mute)">Loading the counts…</div>
+   <div class="seg" style="margin-top:8px"><button class="b on" data-h="24">24 hours</button><button class="b" data-h="72">3 days</button><button class="b" data-h="168">7 days</button><button class="b" id="plload">Refresh</button></div>
+   <div id="pltitle" style="margin-top:10px;font-weight:600"></div>
+   <div id="plchart"></div>
+   <div id="plpoint" style="color:var(--mute);font-size:12px;min-height:16px"></div>
+   <div class="msg" id="plmsg"></div></div>
+   <div id="pltable"></div></div>
+  <div class="card" id="rccard"><h2>Recent: entering the index</h2><div class="pad">
+   <div id="rcsum" style="color:var(--mute)">Open this tab to load the newest uploads that finished describe.</div>
+   <div class="seg" style="margin-top:8px"><button class="b on" id="rcnew">Newest</button><button class="b" id="rcby">By source</button><button class="b" id="rc1d">24 h</button><button class="b" id="rcload">Refresh</button></div>
+   <div class="msg" id="rcmsg"></div></div>
+   <div id="rclist" class="rc"></div>
+   <div class="pad"><button class="b" id="rcmore" style="display:none;width:100%">Show more</button></div></div>
+  <div class="card"><h2>Ready to run</h2><div id="checks"></div></div>
  <div class="card"><h2>Last run</h2><div id="last"></div></div>
  <div class="card"><h2>This phone</h2><div id="phone"></div></div>
  <!-- 0.1.10: the log of the old Activity tab (owner 2026-12-01: "it could just go at the bottom of the status page") -->
@@ -355,7 +369,7 @@ async function dLoad(){try{const r=await P('describe');
     $('dsum').textContent=nf(r.written)+' written · '+nf(r.left)+' left'+(r.etaHours!=null?' · about '+r.etaHours+' h to go':'');
     $('drows').innerHTML=row('Last hour',nf(r.writtenLastHour))+row('Last 24 hours',nf(r.writtenLast24h))+row('Failed (24 h)',nf(r.failedLast24h))+row('Rate',r.ratePerHour!=null?nf(Math.round(r.ratePerHour))+' per hour':'')+(r.nodes||[]).map(n=>row(n.node,n.active?'active':'idle',(n.version||'')+(n.at?' · '+ago(n.at):''))).join('');msgOf('dmsg','','');}
   catch(e){$('dsum').textContent='';msgOf('dmsg',nice(e),'bad');}}
-function qOpen(){if(Date.now()-qAt>30000){qLoad();dLoad();}}
+function qOpen(){if(Date.now()-qAt>30000){qLoad();dLoad();}plOpen();rcOpen();}
 $('qload').onclick=()=>{qLoad();dLoad();};
 
 // ---- Search (dh-search Worker): the actors in a picture ----
@@ -489,6 +503,67 @@ async function diag(){try{const d=await call('getDiagnostics');lastReport=d.repo
 async function copyText(t){try{await navigator.clipboard.writeText(t);return true;}catch(e){const a=document.createElement('textarea');a.value=t;document.body.appendChild(a);a.select();let ok=false;try{ok=document.execCommand('copy');}catch(_){}a.remove();return ok;}}
 act('copyd',async()=>{await diag();return (await copyText(lastReport))?'Copied ('+lastReport.length+' characters; no storage key or token in it)':'Copy failed: use Share on the Activity tab';},'diagmsg');
 act('cleard',async()=>{await call('clearDiagnostics');await diag();return 'Cleared';},'diagmsg');
+
+
+  // ---- Pipeline + Recent (page 0.2.2): the event log of dh-table. plugin ops stats = GET /events/summary, recent = GET /events/recent ----
+  let PL=null, plHours=24, plKey='download:completed', plLoading=false, plAt=0;
+  const STEPN={discover:'Discovered',sample:'Sampled',precheck:'Checked (precheck)',download:'Downloaded',grouping:'Grouped',clip:'Clipped',sscd:'Copy-detect (sscd)',frames:'Frames',thumbs:'Thumbnails',ocrsubs:'Subtitles (OCR)',transcribe:'Transcribed',cast:'Cast',centers:'Face centers',group:'Group',sync:'Synced',actors:'Actors',describe:'Described',refresh:'Refreshed',queue:'Queue'};
+  const STATEN={completed:'done',started:'started',released:'released',failed:'failed'};
+  const plName=k=>{const [s,t]=k.split(':');return (STEPN[s]||s)+(t&&(t!=='completed'||s==='queue')?' '+(STATEN[t]||t):'');};
+  const PLG=[['Download side',['discover','sample','precheck','download','grouping']],['Processing',['clip','sscd','frames','thumbs','ocrsubs','transcribe','cast','centers','group','sync','actors','describe']],['Queue and other',['queue','refresh']]];
+  const plNum=n=>n==null?'–':Number(n).toLocaleString();
+  const plTime=t=>new Date(t).toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
+  const plSum=a=>(a||[]).reduce((x,y)=>x+y,0);
+  const plSeries=k=>{const s=PL&&PL.series&&PL.series[k],b=(PL&&PL.buckets)||[];return s?b.map((t,i)=>[Date.parse(t),s[i]||0]):[];};
+  function plChart(){const pts=plSeries(plKey), W=320, H=130, L=44, R=8, T=8, B=20; $('pltitle').textContent=plName(plKey)+' per '+(PL&&PL.bucket==='d'?'day':'hour')+', last '+(plHours>=48?(plHours/24)+' days':plHours+' hours'); $('plpoint').textContent='';
+   if(pts.length<2){$('plchart').innerHTML='<div class="empty" style="padding:14px 0">No events in this span yet.</div>';return;}
+   let lo=0, hi=Math.max(...pts.map(p=>p[1])); if(hi<1)hi=1; const t0=pts[0][0], t1=pts[pts.length-1][0];
+   const x=t=>L+(W-L-R)*(t1===t0?1:(t-t0)/(t1-t0)), y=v=>T+(H-T-B)*(1-(v-lo)/(hi-lo));
+   const d=pts.map((p,i)=>(i?'L':'M')+x(p[0]).toFixed(1)+' '+y(p[1]).toFixed(1)).join(' '), last=pts[pts.length-1];
+   $('plchart').innerHTML='<svg viewBox="0 0 '+W+' '+H+'" role="img" aria-label="'+esc(plName(plKey))+' over time"><line class="gl" x1="'+L+'" y1="'+y(hi)+'" x2="'+(W-R)+'" y2="'+y(hi)+'"/><line class="gl" x1="'+L+'" y1="'+y(lo)+'" x2="'+(W-R)+'" y2="'+y(lo)+'"/>'
+    +'<text class="ax" x="'+(L-4)+'" y="'+(y(hi)+3)+'" text-anchor="end">'+plNum(hi)+'</text><text class="ax" x="'+(L-4)+'" y="'+(y(lo)+3)+'" text-anchor="end">'+plNum(lo)+'</text>'
+    +'<text class="ax" x="'+L+'" y="'+(H-5)+'">'+esc(plTime(t0))+'</text><text class="ax" x="'+(W-R)+'" y="'+(H-5)+'" text-anchor="end">now</text>'
+    +'<path class="ln" d="'+d+'"/><circle class="dot" id="pldot" r="4" cx="'+x(last[0]).toFixed(1)+'" cy="'+y(last[1]).toFixed(1)+'"/></svg>';
+   const svg=$('plchart').querySelector('svg'); const pick=ev=>{const b=svg.getBoundingClientRect(), px=((ev.touches?ev.touches[0].clientX:ev.clientX)-b.left)/b.width*W; let best=pts[0];for(const p of pts)if(Math.abs(x(p[0])-px)<Math.abs(x(best[0])-px))best=p;
+    const dot=$('pldot');dot.setAttribute('cx',x(best[0]).toFixed(1));dot.setAttribute('cy',y(best[1]).toFixed(1));$('plpoint').textContent=plTime(best[0])+': '+plNum(best[1]);};
+   svg.addEventListener('pointerdown',pick);svg.addEventListener('pointermove',e=>{if(e.pressure>0||e.pointerType==='mouse')pick(e);});}
+  function plDraw(){if(!PL)return;const n=PL.now||{}, tot=PL.totals||{}, keys=Object.keys(PL.series||{});
+   $('plsum').textContent=plNum(n.waiting)+' waiting · '+plNum(n.reserved)+' reserved · '+plNum(n.done)+' done · '+plNum(n.failed)+' failed · '+plNum(n.unavailable)+' unavailable';
+   if(!keys.includes(plKey)&&keys.length)plKey=keys.includes('download:completed')?'download:completed':keys[0];
+   const grp=(title,list)=>list.length?'<div class="plg">'+title+'</div>'+list.map(k=>{const v=tot[k]!=null?tot[k]:plSum(PL.series[k]);return '<div class="row plrow'+(k===plKey?' on':'')+'" data-k="'+esc(k)+'"><span class="k" style="flex:1">'+esc(plName(k))+'</span><span class="val" style="text-align:right">'+plNum(v)+'</span></div>';}).join(''):'';
+   const used=new Set();
+   $('pltable').innerHTML=PLG.map(g=>{const l=keys.filter(k=>g[1].includes(k.split(':')[0])&&(g[0]==='Queue and other'||k.endsWith(':completed')));l.forEach(k=>used.add(k));return grp(g[0]+' (in this span)',l);}).join('')+grp('Other',keys.filter(k=>!used.has(k)));
+   plChart();}
+  async function plLoad(){if(plLoading)return;plLoading=true;$('plmsg').className='msg';
+   try{PL=await P('stats',{hours:plHours,bucket:plHours>168?'d':'h'});plAt=Date.now();$('plmsg').textContent='';plDraw();}catch(e){$('plmsg').className='msg bad';$('plmsg').textContent=nice(e);if(!PL)$('plsum').textContent='The counts come from the dh-table event log.';}plLoading=false;}
+  function plOpen(){if(!PL||Date.now()-plAt>55000)plLoad();}
+  $('plload').onclick=plLoad;
+  for(const b of document.querySelectorAll('#plcard .seg button[data-h]'))b.onclick=()=>{plHours=+b.dataset.h;for(const o of document.querySelectorAll('#plcard .seg button[data-h]'))o.classList.toggle('on',o===b);plLoad();};
+  $('pltable').onclick=e=>{const r=e.target.closest('.plrow');if(!r)return;plKey=r.dataset.k;for(const o of document.querySelectorAll('#pltable .plrow'))o.classList.toggle('on',o===r);plChart();$('plcard').scrollIntoView({block:'start',behavior:'smooth'});};
+
+  // Recent: the newest uploads whose describe step finished (the recent op = GET /events/recent); By source = group=source; Halt = sourceSet halted (second tap confirms)
+  let RC=null, rcMode='new', rcShown=0, rcDay=false, rcLoading=false, RCHALT={}; const RCPAGE=50;
+  const rcAt=t=>t?String(t).slice(5,16).replace('T',' '):'?';
+  const rcHalt=(id,halted,name)=>id&&id!=='?'?(halted?'<span class="k ho">halted</span>':'<button data-a="rchalt" data-id="'+esc(id)+'" data-name="'+esc(name||id)+'">Halt</button>'):'';
+  const rcRow=r=>'<div class="l"><span class="w">'+esc(rcAt(r.at))+'</span><span class="m"><b>'+esc(r.title||r.upload)+'</b> <small>'+esc([r.channel||r.source||'',r.node||'',r.upload].filter(Boolean).join(' · '))+'</small></span>'+rcHalt(r.source,RCHALT[r.source],r.channel||r.source)+'</div>';
+  const rcSrc=s=>'<div class="l"><span class="n">'+s.count+'</span><span class="m"><b>'+esc(s.name||s.source||'(no source)')+'</b> <small>'+esc('newest '+rcAt(s.latest))+'<br>'+esc((s.items&&s.items[0]&&(s.items[0].title||s.items[0].upload))||'')+'</small></span>'+rcHalt(s.source,RCHALT[s.source],s.name)+'</div>';
+  function rcDraw(more){const l=rcMode==='by'?(RC&&RC.groups)||[]:(RC&&RC.items)||[];if(!more){rcShown=0;$('rclist').innerHTML='';}
+   const next=l.slice(rcShown,rcShown+RCPAGE);rcShown+=next.length;$('rclist').insertAdjacentHTML('beforeend',next.map(rcMode==='by'?rcSrc:rcRow).join(''));
+   if(!l.length)$('rclist').innerHTML='<div class="empty">'+(RC?'Nothing finished describe in this span.':'')+'</div>';
+   $('rcmore').style.display=l.length>rcShown?'':'none';$('rcmore').textContent='Show more ('+(l.length-rcShown)+' left)';
+   if(RC)$('rcsum').textContent=(rcMode==='by'?l.length+' sources feeding the newest uploads':'the newest '+l.length+' uploads')+(rcDay?' in the last 24 h':'')+' · time = when describe finished (UTC)';}
+  async function rcLoad(){if(rcLoading)return;rcLoading=true;msgOf('rcmsg','Loading…','');
+   try{const a={limit:rcMode==='by'?50:(rcDay?200:100),step:'describe'};if(rcMode==='by')a.group='source';if(rcDay)a.since=new Date(Date.now()-864e5).toISOString();RC=await P('recent',a);
+    msgOf('rcmsg','','');rcDraw();}
+   catch(e){msgOf('rcmsg',nice(e),'bad');}rcLoading=false;}
+  function rcOpen(){if(!RC)rcLoad();}
+  for(const [id,mode] of [['rcnew','new'],['rcby','by']])$(id).onclick=()=>{rcMode=mode;RC=null;$('rcnew').classList.toggle('on',mode==='new');$('rcby').classList.toggle('on',mode==='by');rcLoad();};
+  $('rc1d').onclick=()=>{rcDay=!rcDay;$('rc1d').classList.toggle('on',rcDay);RC=null;rcLoad();};
+  $('rcload').onclick=()=>{RC=null;rcLoad();};
+  $('rcmore').onclick=()=>rcDraw(true);
+  $('rclist').onclick=async e=>{const b=e.target.closest('button[data-a="rchalt"]');if(!b)return;const id=b.dataset.id;
+   if(b.dataset.sure!=='1'){b.dataset.sure='1';b.textContent='Tap again to halt';setTimeout(()=>{if(b.isConnected&&b.dataset.sure==='1'){b.dataset.sure='';b.textContent='Halt';}},4000);return;}
+   b.disabled=true;try{await P('sourceSet',{id,halted:true,by:(S&&S.nodeName)||''});RCHALT[id]=true;rcDraw();}catch(er){b.disabled=false;b.textContent='Halt';msgOf('rcmsg',nice(er),'bad');}};
 
 const first=location.hash.slice(1); if(['search','sources','fleet','setup','settings'].includes(first))show(first); else{log();qOpen();}
 cfgLoad(); refresh(); setInterval(()=>{refresh();if(tab==='status')log();},3000); setInterval(()=>{if(tab==='status')qOpen();},60000); setInterval(()=>{if(tab==='settings')diag();},6000);
