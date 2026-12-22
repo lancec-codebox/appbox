@@ -19,7 +19,7 @@ namespace IndexNode.Plugin;
 /// </summary>
 public static class NewFlowOps
 {
-    public static readonly string[] Names = ["config", "setConfig", "status", "sources", "sourceSet", "addSource", "listSource", "describe", "actorSearch", "actor", "ghStart", "ghPoll", "refreshKeys", "ghWho", "ghOut", "fleetStart", "fleetRuns"];
+    public static readonly string[] Names = ["config", "setConfig", "status", "sources", "sourceSet", "addSource", "listSource", "describe", "actorSearch", "actor", "ghStart", "ghPoll", "refreshKeys", "ghWho", "ghOut", "fleetStart", "fleetRuns", "stats", "recent"];
     public const int MaxImageBytes = 8 * 1024 * 1024;
     static readonly string[] SourceSelect = ["kind", "name", "url", "ytId", "priority", "halted", "haltReason", "trusted", "schedule", "subscribers", "lookBack", "listed", "present", "lastFullAt", "listedAt", "lastResult", "verdict", "listNode", "listUntil", "added", "gone"];
 
@@ -48,6 +48,8 @@ public static class NewFlowOps
             "ghOut" => SignOut(host),
             "fleetStart" => await FleetOps.StartAsync(host, cfg, a, ct),
             "fleetRuns" => await FleetOps.RunsAsync(host, cfg, a, ct),
+            "stats" => await EventsAsync(http, cfg, "/events/summary", a, ["hours", "bucket"], ct),
+            "recent" => await EventsAsync(http, cfg, "/events/recent", a, ["limit", "step", "since", "group"], ct),
             _ => throw new ArgumentException("unknown plugin operation " + op),
         };
         if (r is JsonObject o) o["version"] = NodePlugin.Version;
@@ -68,6 +70,19 @@ public static class NewFlowOps
 
     /// <summary>ghOut: forget the GitHub token (and any sign-in in progress).</summary>
     static JsonObject SignOut(IHost host) { host.SetSetting("ghToken", null); host.SetSetting("ghDevice", null); host.Log("github: signed out"); return new JsonObject { ["signedIn"] = false }; }
+
+    /// <summary>The Status tab's Pipeline and Recent cards (plugin 0.2.2): GET dh-table /events/summary and /events/recent (the event log), with the table key. Only the listed query names are forwarded.</summary>
+    static async Task<JsonObject> EventsAsync(HttpClient http, PhoneConfig cfg, string path, JsonObject? a, string[] names, CancellationToken ct)
+    {
+        var (url, key) = cfg.Table();
+        var qs = new List<string>();
+        foreach (var n in names) { var v = a?[n]; if (v != null) qs.Add(n + "=" + Uri.EscapeDataString(v.ToString())); }
+        using var q = new HttpRequestMessage(HttpMethod.Get, url.TrimEnd('/') + path + (qs.Count > 0 ? "?" + string.Join('&', qs) : ""));
+        q.Headers.TryAddWithoutValidation("x-table-key", key); q.Headers.TryAddWithoutValidation("Accept", "application/json");
+        using var r = await http.SendAsync(q, ct); var text = await r.Content.ReadAsStringAsync(ct);
+        if (!r.IsSuccessStatusCode) throw new InvalidOperationException("dh-table " + path + " HTTP " + (int)r.StatusCode + ": " + (text.Length > 200 ? text[..200] : text));
+        return JsonNode.Parse(text) as JsonObject ?? throw new InvalidOperationException("dh-table " + path + " returned no JSON object");
+    }
 
     static async Task<JsonObject> StatusAsync(HttpClient http, PhoneConfig cfg, CancellationToken ct)
     {

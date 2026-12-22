@@ -85,6 +85,20 @@ public class NewFlowTests
     }
 
     [Fact]
+    public async Task Stats_and_recent_read_the_event_routes_with_the_table_key_and_forward_only_the_known_query()
+    {
+        var h = Keyed(); var fn = new FnHandler((q, b) => (200, q.RequestUri!.AbsolutePath == "/events/summary" ? """{"hours":24,"bucket":"h","buckets":["2026-12-21T09:00:00Z"],"series":{"download:completed":[3]},"totals":{"download:completed":3},"events":3,"now":{"waiting":1}}""" : """{"items":[{"at":"2026-12-21T09:00:00.0000000Z","upload":"abc","step":"describe","state":"completed","title":"T","source":"ch-A"}],"n":1}"""));
+        var http = new HttpClient(fn);
+        var s = JsonNode.Parse(await Op(h, """{"op":"stats","hours":72,"bucket":"d","evil":"x"}""", http))!;
+        var r = JsonNode.Parse(await Op(h, """{"op":"recent","limit":20,"step":"describe","since":"2026-12-21T00:00:00Z","group":"source"}""", http))!;
+        Assert.Equal(("GET", "https://dh-table.ref12cf.workers.dev/events/summary?hours=72&bucket=d"), (fn.Calls[0].Method, fn.Calls[0].Url));
+        Assert.Equal("https://dh-table.ref12cf.workers.dev/events/recent?limit=20&step=describe&since=2026-12-21T00%3A00%3A00Z&group=source", fn.Calls[1].Url);
+        Assert.All(fn.Calls, c => Assert.Equal("table-key-123456", c.Headers["x-table-key"]));
+        Assert.Equal(3, (int)s["totals"]!["download:completed"]!); Assert.Equal("abc", (string?)r["items"]![0]!["upload"]); Assert.Equal(NodePlugin.Version, (string?)s["version"]);
+        Assert.Empty(h.HttpCalls);
+    }
+
+    [Fact]
     public async Task Sources_joins_the_source_rows_with_the_queue_counts_and_sorts_halted_last()
     {
         var h = Keyed();

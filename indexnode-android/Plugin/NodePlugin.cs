@@ -19,7 +19,7 @@ internal sealed class HostLogWriter(IHost host) : TextWriter
 /// </summary>
 public sealed class NodePlugin : IPlugin
 {
-    public const string Version = "0.2.1";
+    public const string Version = "0.2.2";
 
     public Task<string> SmokeAsync(IHost host)
     {
