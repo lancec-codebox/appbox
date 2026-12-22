@@ -60,7 +60,15 @@ public static class BindCreditsCommand
     public static async Task<int> RunAsync(Args a)
     {
         bool dry = a.Has("dry-run") || a.Has("dry");
-        var dir = a.Get("links") is { } lv && lv != "true" ? lv : throw new ArgumentException("describe bind-credits --links <dir>   (a mirror of the site's people/ folder: links/<dramaId>.json, actors/<P>.json)");
+        var prefix = a.Get("links-prefix") is { } lp && lp != "true" ? lp.Trim('/') : null;   // R2 (read-only, DH_SEARCH_R2_*): <prefix>/<dramaId>.json; the actors' files from --actors-prefix (default: actors/ beside the links folder)
+        var dir = a.Get("links") is { } lv && lv != "true" ? lv : prefix != null ? "" : throw new ArgumentException("describe bind-credits --links <dir> | --links-prefix <r2 prefix, e.g. people-p70/links>   (links/<dramaId>.json, actors/<P>.json)");
+        var actorsPrefix = a.Get("actors-prefix") is { } ap && ap != "true" ? ap.Trim('/') : prefix != null ? (prefix.Contains('/') ? prefix[..prefix.LastIndexOf('/')] : "") + "/actors" : "";
+        IBlobSource? r2 = null;
+        if (prefix != null)
+        {
+            string Env(string n) => Environment.GetEnvironmentVariable(n) is { Length: > 0 } v ? v : throw new InvalidOperationException($"{n} is not set (the R2 read credentials: DH_SEARCH_R2_ENDPOINT, DH_SEARCH_R2_ACCESS_KEY_ID, DH_SEARCH_R2_SECRET_ACCESS_KEY)");
+            r2 = new R2Source(Commands.NewHttp(), Env("DH_SEARCH_R2_ENDPOINT"), a.Get("bucket") ?? "dramahound-search", Env("DH_SEARCH_R2_ACCESS_KEY_ID"), Env("DH_SEARCH_R2_SECRET_ACCESS_KEY"), 5);
+        }
         var ids = new List<string>(); var pos = a.Positional.Skip(1).ToList();
         if (a.Get("dry-run") is { } dv && dv != "true") pos.Insert(0, dv);
         if (a.Has("ids")) { var idf = a.Get("ids") is { } iv && iv != "true" ? iv : pos.FirstOrDefault() ?? throw new ArgumentException("--ids <file>"); if (a.Get("ids") == "true" && pos.Count > 0) pos.RemoveAt(0); ids.AddRange(File.ReadAllLines(idf).Select(l => l.Trim()).Where(l => l.Length > 0 && !l.StartsWith('#'))); }
@@ -84,11 +92,38 @@ public static class BindCreditsCommand
             var id = RepairFacesCommand.Resolve(raw, a.Get("export")); seen++;
             try
             {
-                var lf = new[] { raw, raw.StartsWith("g-") ? raw : "g-" + raw }.Select(n => Path.Combine(dir, "links", n + ".json")).FirstOrDefault(File.Exists);
-                if (lf == null) { Console.WriteLine($"{raw}: no links file"); continue; }
-                var links = JsonNode.Parse(File.ReadAllText(lf)) as JsonObject;
+                JsonObject? links;
+                if (r2 != null)
+                {
+                    var key = raw.StartsWith("g-") ? raw : "g-" + raw;
+                    var lb = await r2.GetAsync($"{prefix}/{key}.json", default);
+                    if (lb == null) { Console.WriteLine($"{raw}: no links file ({prefix}/{key}.json)"); continue; }
+                    links = JsonNode.Parse(lb) as JsonObject;
+                    foreach (var pid in (links ?? []).Select(kv => kv.Value is JsonValue v && v.TryGetValue<string>(out var s) ? s : (string?)kv.Value?["id"]).Where(p => !string.IsNullOrEmpty(p)).Distinct())
+                        if (!cache.ContainsKey(pid!))
+                        {
+                            string[] names = [];
+                            if (await r2.GetAsync($"{actorsPrefix}/{pid}.json", default) is { } ab && JsonNode.Parse(ab) is JsonObject ao)
+                                names = new[] { (string?)ao["name"], (string?)ao["nameZh"] }.Concat((ao["aliases"] as JsonArray ?? []).Select(x => (string?)x)).Where(x => !string.IsNullOrWhiteSpace(x)).Select(x => x!).ToArray();
+                            cache[pid!] = names;
+                            if (a.Has("verbose")) Console.WriteLine($"  {pid}: {names.Length} name(s) from {actorsPrefix}/{pid}.json");
+                        }
+                    if (a.Has("verbose")) Console.WriteLine($"{raw}: {(links ?? []).Count} link(s) in {prefix}/{key}.json: {links?.ToJsonString().Head(300)}");
+                }
+                else
+                {
+                    var lf = new[] { raw, raw.StartsWith("g-") ? raw : "g-" + raw }.Select(n => Path.Combine(dir, "links", n + ".json")).FirstOrDefault(File.Exists);
+                    if (lf == null) { Console.WriteLine($"{raw}: no links file"); continue; }
+                    links = JsonNode.Parse(File.ReadAllText(lf)) as JsonObject;
+                }
                 if (await table.GetAsync(MediaTables.Upload, id, cols, default) is not { } row) { Console.WriteLine($"{raw}: no upload row ({id})"); continue; }
                 var cast = row.Str("entryCast"); if (row.Num("entryVersion") is not { } v || v < 1 || string.IsNullOrEmpty(cast)) continue;
+                if (a.Has("after-repair"))
+                {   // read-only preview: repair-credits' clearing of multi-actor credits in memory first, then the binding (never with a live write)
+                    if (!dry) throw new InvalidOperationException("--after-repair previews repair-credits + bind-credits together: dry run only");
+                    var (rtext, rch) = RepairCreditsCommand.Repair(cast); cast = rtext;
+                    foreach (var c in rch) Console.WriteLine($"{raw}: (repair-credits first) {c}");
+                }
                 var (text, ch) = Bind(cast, row.Str("description"), links, NamesOf);
                 foreach (var c in ch.Where(c => !c.Contains("-> "))) Console.WriteLine($"{raw}: {c}");
                 if (!ch.Any(c => c.Contains("-> "))) { Console.WriteLine($"{raw} ({id}): nothing to bind"); continue; }
