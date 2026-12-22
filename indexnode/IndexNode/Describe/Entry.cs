@@ -79,7 +79,17 @@ public static class Entry
     /// The actors a text credits on a role line ("💃 FL：Lin Junyi/林君怡", "主演 — 尤洋、胡家豪"): the names after a role word and a colon or dash, split at / , & | and "and".
     /// From the uploader's description these are the ACTORS: the roster check uses them to refuse an actor's name given as a character's other name.
     /// </summary>
-    public static List<string> ActorCredits(string? text)
+      /// <summary>The credited persons of the role lines (one <see cref="CreditPerson"/> each, in the order written); a person named on two lines once.</summary>
+      public static List<CreditPerson> CreditPersons(string? text)
+      {
+          var res = new List<CreditPerson>();
+          foreach (var line in Fold(text ?? "").Split('\n'))
+              foreach (System.Text.RegularExpressions.Match m in CreditLine.Matches(line))
+                  foreach (var p in CreditNames.Persons(m.Groups[1].Value))
+                      if (!res.Any(x => x.Names.Intersect(p.Names).Any())) res.Add(p);
+          return res;
+      }
+      public static List<string> ActorCredits(string? text)
     {
         var res = new List<string>();
         foreach (var line in Fold(text ?? "").Split('\n'))
