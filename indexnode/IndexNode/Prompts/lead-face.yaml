@@ -1,0 +1,25 @@
+# The lead-without-face reviewer (owner 2026-12-22, after g-MdxT1FgxP3E: the roster gave the male lead a credit and no face, and made the man with the face "second lead"): a lead row has no face while another
+# row (second lead / main) owns a prominent one. Input: that face's stills, both rows, the cast, the credited persons. The model decides move / swap / leave. The C# fills the {placeholders}; there is no other copy of this text.
+# Prompt version history (newest first):
+#   lead-face-1 (2026-12-22): first version.
+version: lead-face-1
+
+task: |
+  You review the cast list of ONE short drama. The lead row "{lead}" has no face, while the row "{holder}" owns face {face}, one of the most on screen ({count} sampled frames, rank {rank}, first seen at {first}, last at {last}). The attached pictures are that face.
+  ## The lead row (no face)
+  {leadRow}
+  ## The row that owns the face
+  {holderRow}
+  ## The cast as it stands
+  Each: English name | Chinese name | role | actor | faces | who
+  {cast}
+  ## Credited persons (hints: the uploader's credits)
+  {credits}
+
+answer: |
+  ## Your reply
+  Decide whose face {face} is, from the pictures, the two rows' descriptions, the cast list and the credits:
+  - "move": the face is the lead row's, the roster gave it to the wrong row (the face leaves "{holder}" and goes to "{lead}"; a credit bound to the face follows it).
+  - "swap": the face is rightly "{holder}"'s and "{holder}" is really the lead: the two rows exchange roles ("{holder}" becomes the lead; the cover follows the lead rows).
+  - "leave": you cannot tell, or the cast is right as it is (the lead's face is simply not among the sampled ones).
+  Reply with ONE JSON object and nothing else: {"decision": "move", "why": "one short line"}

@@ -144,4 +144,59 @@ public class ProminentFacesTests
         Assert.Contains(ProminentFaces.Source, (string)props["entryProblems"]!);
         Assert.Contains("Wei Ming", (string)props["entryCast"]!);
     }
+
+    static JsonArray LeadCast() => (JsonArray)JsonNode.Parse("""
+        [{"role":"lead","actor":null,"actorEn":null,"who":"the groom","character":{"en":"Yun Jinchen","zh":"云锦宸"},"cluster":null,"faces":[]},
+         {"role":"second lead","actor":"一航","actorEn":"Yi Hang","who":"the rival","character":{"en":"Huo Xiao","zh":"霍骁"},"cluster":1,"faces":[1]}]
+        """)!;
+    static Dictionary<int, List<double>> LeadSamples() => new() { [1] = Enumerable.Range(0, 50).Select(x => (double)x * 10).ToList(), [2] = [5, 6, 7] };
+    static JsonObject Row(string cast) => new() { ["entryCast"] = cast, ["entryProblems"] = null };
+    static Func<string, IReadOnlyList<byte[]>, Task<JsonObject?>> Says(string d) => (p, s) => Task.FromResult<JsonObject?>(new JsonObject { ["decision"] = d, ["why"] = "w" });
+    static Task<JsonObject?> No(string p, IReadOnlyList<byte[]> s) => Task.FromResult<JsonObject?>(null);
+
+    [Fact]
+    public void The_lead_case_names_the_faceless_lead_and_the_face_holder()
+    {
+        var c = ProminentFaces.LeadCase(LeadCast(), LeadSamples());
+        Assert.Equal("Yun Jinchen", (string?)c!.Value.Lead["character"]!["en"]);
+        Assert.Equal("Huo Xiao", (string?)c.Value.Holder["character"]!["en"]);
+        Assert.Equal(1, c.Value.Face.Id);
+        Assert.Null(ProminentFaces.LeadCase(Cast(), LeadSamples()));
+    }
+
+    [Fact]
+    public async Task Move_gives_the_face_to_the_lead_and_the_credit_follows_it()
+    {
+        var row = Row(LeadCast().ToJsonString());
+        var g = await ProminentFaces.GateAsync(row, LeadSamples(), No, null, Says("move"));
+        var cast = JsonNode.Parse((string)row["entryCast"]!)!.AsArray();
+        Assert.Equal([1], cast[0]!["faces"]!.AsArray().Select(x => (int)x!));
+        Assert.Empty(cast[1]!["faces"]!.AsArray());
+        Assert.Equal("一航", (string?)cast[0]!["actor"]); Assert.Null((string?)cast[1]!["actor"]);
+        Assert.Contains("repaired", (string)row["entryProblems"]!); Assert.Contains(ProminentFaces.LeadDecisionSource, (string)row["entryProblems"]!);
+        Assert.True(g!.Changed);
+    }
+
+    [Fact]
+    public async Task Swap_exchanges_the_roles_and_leaves_the_face_and_the_credit_with_its_row()
+    {
+        var row = Row(LeadCast().ToJsonString());
+        await ProminentFaces.GateAsync(row, LeadSamples(), No, null, Says("swap"));
+        var cast = JsonNode.Parse((string)row["entryCast"]!)!.AsArray();
+        Assert.Equal("second lead", (string?)cast[0]!["role"]); Assert.Equal("lead", (string?)cast[1]!["role"]);
+        Assert.Equal("一航", (string?)cast[1]!["actor"]);
+        Assert.Contains("entryCover", (string)row["entryProblems"]!);   // the cover follows by a picture repair: recorded open
+    }
+
+    [Fact]
+    public async Task Leave_and_no_answer_change_nothing_and_stay_open()
+    {
+        foreach (var ask in new[] { Says("leave"), (Func<string, IReadOnlyList<byte[]>, Task<JsonObject?>>)No })
+        {
+            var row = Row(LeadCast().ToJsonString()); var before = row["entryCast"]!.ToString();
+            var g = await ProminentFaces.GateAsync(row, LeadSamples(), No, null, ask);
+            Assert.Equal(before, (string)row["entryCast"]!); Assert.False(g!.Changed);
+            Assert.Contains("open", (string)row["entryProblems"]!); Assert.Contains(ProminentFaces.LeadDecisionSource, (string)row["entryProblems"]!);
+        }
+    }
 }

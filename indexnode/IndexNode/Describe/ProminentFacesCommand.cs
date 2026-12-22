@@ -73,7 +73,7 @@ public static class ProminentFacesCommand
                     var full = await table.GetAsync(MediaTables.Upload, id, ["entryCast", "entryProblems", "entryVersion"], default) ?? throw new InvalidOperationException("no upload row");
                     var urow = new JsonObject { ["entryCast"] = full.Str("entryCast") ?? "[]", ["entryProblems"] = full.Str("entryProblems") };
                     var job = new StoreJob(store, paths, id);
-                    var gate = await ProminentFaces.GateAsync(urow, samples, (p, imgs) => gateRun!.FaceCallAsync(p, imgs, default), f => ProminentFaces.StillsAsync(job, f.Id, default).GetAwaiter().GetResult());
+                    var gate = await ProminentFaces.GateAsync(urow, samples, (p, imgs) => gateRun!.FaceCallAsync(p, imgs, default), f => ProminentFaces.StillsAsync(job, f.Id, default).GetAwaiter().GetResult(), (p, imgs) => gateRun!.FaceCallAsync(p, imgs, default, "record_lead_face"));
                     if (gate != null)
                     {
                         Console.WriteLine($"{raw}: gate: {ProminentFaces.Summarize(gate.Found)}; settled {gate.Done.Count} ({string.Join(" | ", gate.Done)}), left {gate.Left.Count}, lead without face {gate.LeadFace.Count}");
