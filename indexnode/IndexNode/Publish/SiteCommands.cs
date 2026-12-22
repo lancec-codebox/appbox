@@ -193,6 +193,7 @@ public static class SiteCommands
         if (a.Positional.FirstOrDefault() == "relabel-roles") return await RelabelRolesCommand.RunAsync(a);
         if (a.Positional.FirstOrDefault() == "repair-credits") return await RepairCreditsCommand.RunAsync(a);
         if (a.Positional.FirstOrDefault() == "bind-credits") return await BindCreditsCommand.RunAsync(a);
+        if (a.Positional.FirstOrDefault() == "prominent-faces") return await ProminentFacesCommand.RunAsync(a);
         if (a.Positional.FirstOrDefault() == "face-census") return await FaceCensusCommand.RunAsync(a);
         if (a.Positional.FirstOrDefault() == "repair-pictures") return await RepairPicturesCommand.RunAsync(a);
         if (a.Positional.FirstOrDefault() == "gate")
