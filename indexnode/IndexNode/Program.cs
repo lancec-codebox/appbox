@@ -90,6 +90,7 @@ public static class Program
         indexnode sample <id|url> --output-local <dir> [--timebox 120]   (0.13.16: ONLY the sample download (two 5-minute segments at 0.30/0.70, 360p, the first segment's audio, info, description, thumbnail) into <dir>/<id>/; writes no store or queue; prints the time split; run it on lancecl1, never the hexad host)
         indexnode check <id|url> --input-local <dir> [--exclude-self] [--output-local <dir>] [--timebox 120] [--threads N]   (0.13.16: ONLY the check on those local sample files (the search index is read from the store, read-only): record and time split; writes no store or queue; run it on the hexad host)
         indexnode jobs sample-first --download   (0.13.52: counts the pending downloads of uploads never sampled in the full download queue; the download service converts them itself, sample first)
+        indexnode entries validate [--ids <file>] [--limit N] [--out <dir>] [--checks schema,files,vectors,identity,cast,cover,credits,twostory,prominent,ready] [--resume] [--rate 10] [--parallel 4] [--no-models] [--no-store]   (read-only: checks the entry manifests on R2 (entries/v1/d), their pictures, links and the actor centres; writes <out>/report.tsv, summary.txt, examples/; needs DH_SEARCH_R2_ENDPOINT / _ACCESS_KEY_ID / _SECRET_ACCESS_KEY)
         indexnode jobs sample-first [--dry-run]   (0.13.16: pending downloads become sample entries, pending process entries get a check entry; priority and due kept; batched, idempotent; prints the counts)
         indexnode seq assign [--dry-run]   (0.13.10: give every existing drama its sequence number, by first pre-check)
         indexnode seq clear-ungrouped [--dry-run]   (0.13.43, once at the cutover with no node running: numbers given at a pre-check to dramas not yet grouped are cleared; a drama is numbered when its group step starts)
@@ -260,6 +261,7 @@ public static class Program
                 "thumbs-bench" => await ThumbsBench.RunAsync(a),
                 "dino-bench" => await DinoBench.RunAsync(a),
                 "describe" => await SiteCommands.DescribeAsync(a),
+                "entries" => await EntriesValidateCommand.RunAsync(a),   // read-only validator of the entry manifests (designs/entry-manifest.md)
                 "export" when a.Positional.FirstOrDefault() == "entries" => await ExportEntriesCommand.RunAsync(a),   // 0.13.174: read-only, for the Cloudflare site
                 "process" => await SiteCommands.ProcessAsync(a),
                   "consolidate" => await Consolidate.RunAsync(a),   // pieces in D1 -> segments on R2 (docs/pieces-d1.md in dramahound)
