@@ -51,7 +51,8 @@ jobs:
 
   plan:
     # Does this push carry a version nobody has released yet? (Cheap; the release job checks again under its lock.)
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    # IndexNode releases from dhindex/appbox now (docs/releases-dhindex.md); this repository no longer publishes it
+    if: github.repository != 'lancec-codebox/appbox' && (github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch'))
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.v.outputs.version }}
@@ -77,7 +78,8 @@ jobs:
 
   release:
     # The self-contained, framework-dependent and GPU single files of this commit become the versioned release. Only from main, only for a version without a tag.
-    if: needs.plan.outputs.publish == 'true'
+    # IndexNode releases from dhindex/appbox now (docs/releases-dhindex.md); this repository no longer publishes it
+    if: github.repository != 'lancec-codebox/appbox' && (needs.plan.outputs.publish == 'true')
     needs: [test, plan]
     runs-on: ubuntu-latest
     permissions:
@@ -149,7 +151,8 @@ jobs:
 
   sts-test:
     # Dry run (workflow_dispatch with test_tag): one small asset + its sha256 as release <test_tag> in dhindex/releases through the broker.
-    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.test_tag != ''
+    # IndexNode releases from dhindex/appbox now (docs/releases-dhindex.md); this repository no longer publishes it
+    if: github.repository != 'lancec-codebox/appbox' && (github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.test_tag != '')
     runs-on: ubuntu-latest
     permissions:
       contents: read
