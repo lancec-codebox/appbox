@@ -11,25 +11,25 @@ public class EntryPicturesTests
 
     [Fact] public void Two_female_leads_and_no_male_lead_both_go_on_the_cover_in_cast_order()
     {
-        var (p, why) = Cover(null, C("c1", "female lead", 0), C("c2", "female lead", 1), C("c3", "supporting", 2));
+        var (p, why) = Cover(null, C("c1", "lead", 0), C("c2", "lead", 1), C("c3", "supporting", 2));
         Assert.Equal(["c1", "c2"], p.Select(x => x.Cast)); Assert.Null(why);
     }
 
     [Fact] public void At_most_two_leads_in_cast_order()
     {
-        var (p, _) = Cover(null, C("c1", "male lead", 4), C("c2", "female lead", 1), C("c3", "female lead", 2));
+        var (p, _) = Cover(null, C("c1", "lead", 4), C("c2", "lead", 1), C("c3", "lead", 2));
         Assert.Equal(["c1", "c2"], p.Select(x => x.Cast));
     }
 
-    [Fact] public void One_lead_is_filled_from_the_second_leads_by_screen_time()
-    {
-        var (p, _) = Cover(new() { [5] = 30, [6] = 300 }, C("c1", "female lead", 0), C("c2", "second male lead", 5), C("c3", "second female lead", 6));
-        Assert.Equal(["c1", "c3"], p.Select(x => x.Cast));
-    }
+      [Fact] public void One_lead_is_not_filled_from_the_second_leads()
+      {
+          var (p, _) = Cover(new() { [5] = 30, [6] = 300 }, C("c1", "lead", 0), C("c2", "second lead", 5), C("c3", "second lead", 6));
+          Assert.Equal(["c1"], p.Select(x => x.Cast));
+      }
 
     [Fact] public void A_heroine_alone_gets_a_one_person_cover()
     {
-        var (p, why) = Cover(null, C("c1", "female lead", 0), C("c2", "supporting", 1));
+        var (p, why) = Cover(null, C("c1", "lead", 0), C("c2", "supporting", 1));
         Assert.Single(p); Assert.Null(why);
     }
 
@@ -41,8 +41,8 @@ public class EntryPicturesTests
 
     [Fact] public void A_lead_without_a_face_is_named_in_the_reason()
     {
-        var (p, why) = Cover(null, C("c1", "female lead"));
-        Assert.Empty(p); Assert.Contains("female lead C1", why);
+        var (p, why) = Cover(null, C("c1", "lead"));
+        Assert.Empty(p); Assert.Contains("lead C1", why);
     }
 
     [Fact] public void One_panel_cover_is_one_panel_wide_and_two_are_two_plus_the_gap()

@@ -14,7 +14,7 @@ public static class Cast
     public const string Folder = "cast";
     /// <summary>X1: a repair-only role: the character stays in the roster and the claims but is left out of the entry's cast list (entryCast).</summary>
     public const string Extra = "extra";
-    public static readonly string[] Roles = ["female lead", "male lead", "second female lead", "second male lead", "main", "supporting", "minor"];
+    public static readonly string[] Roles = [RoleLabels.Lead, RoleLabels.SecondLead, "main", "supporting", "minor"];   // 2026-12-21: ungendered (owner); the gender is a private hint per row
 
     /// <summary>
     /// 0.13.172: after a same-person merge (window, fix-up or repair) the cast has exactly one row per character. Each id is redirected through gone
@@ -24,7 +24,7 @@ public static class Cast
     public static int Collapse(JsonArray cast, IReadOnlyDictionary<string, string>? gone, JsonArray? faces = null)
     {
         static string? Id(JsonNode? n) => n is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
-        static int Rank(string? r) { var i = Array.IndexOf(Roles, r ?? ""); return i < 0 ? Roles.Length : i; }
+        static int Rank(string? r) { var i = Array.IndexOf(Roles, RoleLabels.Normalize(r) ?? ""); return i < 0 ? Roles.Length : i; }
         string? To(string? id) => id == null || gone == null ? id : Windowed.Redirect(gone, id) ?? id;
         if (faces != null) foreach (var f in faces.OfType<JsonObject>()) if (Id(f["c"]) is { } fc && To(fc) is { } t && t != fc) f["c"] = t;
         var keep = new Dictionary<string, JsonObject>(); var extra = new List<JsonObject>();
@@ -33,7 +33,7 @@ public static class Cast
             var id = To(Id(m["c"])); if (id == null) continue;
             if (id != Id(m["c"])) m["c"] = id;
             if (!keep.TryGetValue(id, out var k)) { keep[id] = m; continue; }
-            if (Rank(Id(m["role"])) < Rank(Id(k["role"]))) k["role"] = Id(m["role"]);
+            if (Rank(Id(m["role"])) < Rank(Id(k["role"]))) k["role"] = RoleLabels.Normalize(Id(m["role"]));
             if ((bool?)m["villain"] == true) k["villain"] = true;
             if (m["faces"] is JsonArray mf)
             {
@@ -193,10 +193,12 @@ public static class Cast
                 else { notes.Add($"\"{id}\" is not in the roster: dropped"); continue; }
             }
             if (!seen.Add(id)) { notes.Add($"{id}: twice: the first kept"); continue; }
-            var role = (string?)x["role"] ?? ""; if (!Roles.Contains(role)) { notes.Add($"{id}: role \"{role}\" is not one of {string.Join(", ", Roles)}: minor"); role = "minor"; }
+            var rawRole = (string?)x["role"] ?? ""; var role = RoleLabels.Normalize(rawRole) ?? ""; var gender = RoleLabels.Hint(x["gender"]) ?? RoleLabels.LegacyGender(rawRole);   // an old gendered answer still reads: lead + the hint
+              if (!Roles.Contains(role)) { notes.Add($"{id}: role \"{role}\" is not one of {string.Join(", ", Roles)}: minor"); role = "minor"; }
             var villain = x["villain"] is JsonValue vv && vv.TryGetValue<bool>(out var vb) && vb;
             var actor = RealActor((string?)x["actor"]);   // a literal "null" is no actor
-            if (actor is { Length: > 0 } && Leads.CharacterOf(actor, charNames) is { } isChar) { notes.Add($"{id}: actor \"{actor}\" is the character name {isChar}: dropped"); actor = null; }
+            if (actor is { Length: > 0 } && CreditNames.Persons(actor).Count > 1) { notes.Add($"{id}: actor \"{actor}\" names {CreditNames.Persons(actor).Count} persons, not one: dropped (the credit stays unassigned)"); actor = null; }
+              if (actor is { Length: > 0 } && Leads.CharacterOf(actor, charNames) is { } isChar) { notes.Add($"{id}: actor \"{actor}\" is the character name {isChar}: dropped"); actor = null; }
             if (actor is { Length: > 0 } && !ActorSupported(actor, words)) { notes.Add($"{id}: actor \"{actor}\" is not in the uploader's description, credits or any comment: dropped"); actor = null; }
             if (actor is { Length: 0 }) actor = null;
             // cast-4: the name in Latin letters beside it; only with an actor, and only Latin letters (a Chinese name here is no romanization)
@@ -204,11 +206,11 @@ public static class Cast
             if (actor != null && actorEn == null) notes.Add($"{id}: actor \"{actor}\" has no name in Latin letters");
             var p = pres[id];
             if (Regex.IsMatch((string?)x["who"] ?? "", @"\b(later|eventually|turns out|revealed?|reveals|ends up|finally)\b", RegexOptions.IgnoreCase)) notes.Add($"{id}: who \"{x["who"]}\" tells what comes later (who is as first shown)");
-            cast.Add(new JsonObject { ["c"] = id, ["zh"] = (string?)chars[id]["zh"], ["en"] = (string?)chars[id]["en"], ["role"] = role, ["villain"] = villain, ["actor"] = actor, ["actorEn"] = actorEn, ["who"] = ((string?)x["who"] ?? "").Trim(),
+            cast.Add(new JsonObject { ["c"] = id, ["zh"] = (string?)chars[id]["zh"], ["en"] = (string?)chars[id]["en"], ["role"] = role, ["gender"] = gender, ["villain"] = villain, ["actor"] = actor, ["actorEn"] = actorEn, ["who"] = ((string?)x["who"] ?? "").Trim(),
                 ["faces"] = new JsonArray(p.Faces.Select(f => (JsonNode?)f).ToArray()), ["screen"] = p.Screen });
         }
         foreach (var id in chars.Keys.Where(k => !seen.Contains(k))) notes.Add($"{id} {chars[id]["en"]}: no role given");
-        foreach (var r in new[] { "female lead", "male lead" }) { var n = cast.Count(c => (string?)c!["role"] == r); if (n == 0) notes.Add($"no {r}"); else if (n > 2) notes.Add($"{n} characters are {r}"); }
+        { var n = cast.Count(c => RoleLabels.IsLead((string?)c!["role"])); if (n == 0) notes.Add("no lead"); else if (n > 2) notes.Add($"{n} characters are lead"); }
         var order = Roles.Select((r, i) => (r, i)).ToDictionary(x => x.r, x => x.i);
         foreach (var c in cast.OfType<JsonObject>().OrderBy(c => order[(string)c["role"]!]).ThenByDescending(c => (int)c["screen"]!))
             sb.AppendLine($"{c["role"],-18} {((bool)c["villain"]! ? "villain" : ""),-7} {c["zh"]} {c["en"],-26} {((string?)c["actor"] is { } ac ? "actor " + ac : ""),-28} faces {(((JsonArray)c["faces"]!).Count == 0 ? "-" : string.Join(",", ((JsonArray)c["faces"]!).Select(f => (int)f!)))} | {c["who"]}");

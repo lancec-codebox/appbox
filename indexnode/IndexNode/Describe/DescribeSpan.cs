@@ -71,7 +71,7 @@ public static class DescribeSpan
                 row["face"] = f; row["near"] = Math.Round(near, 2); rows.Add(row);
             }
         }
-        foreach (var c in castL.Where(c => S(c["role"]) is "male lead" or "female lead" or "main" && (c["faces"] as JsonArray ?? []).Count == 0))
+        foreach (var c in castL.Where(c => (RoleLabels.IsLead(S(c["role"])) || S(c["role"]) == "main") && (c["faces"] as JsonArray ?? []).Count == 0))
         {
             var id = S(c["c"]); var tc = T(id); if (tc.Count == 0) continue;
             var fit = samples.Where(kv => !paired.Contains(kv.Key) && kv.Value.Count > 0).Select(kv => (f: kv.Key, n: Near(kv.Value, tc, st.Window))).Where(x => x.n >= st.FitNear).OrderByDescending(x => x.n).FirstOrDefault();

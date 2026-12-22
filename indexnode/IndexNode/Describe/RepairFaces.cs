@@ -11,8 +11,7 @@ namespace IndexNode;
 public static class RepairFaces
 {
     public const string Mark = "faces re-paired 2026-12 (pairer v1)";
-    static readonly string[] Leads = ["female lead", "male lead"];
-    static string S(JsonNode? n) => n is JsonValue v && v.TryGetValue<string>(out var s) ? s : "";
+        static string S(JsonNode? n) => n is JsonValue v && v.TryGetValue<string>(out var s) ? s : "";
     static List<int> Faces(JsonNode? n) => (n as JsonArray ?? []).Select(x => x is JsonValue v && v.TryGetValue<int>(out var i) ? (int?)i : null).OfType<int>().ToList();
 
     public sealed class Outcome
@@ -22,7 +21,7 @@ public static class RepairFaces
         public required FacePairer.Result Pairing { get; init; }
         /// <summary>One entry per cast row whose faces changed (or that merged away): index in the stored cast, id, name, role, before, after, why.</summary>
         public List<JsonObject> Changes { get; } = [];
-        public int LeadChanges => Changes.Count(c => Leads.Contains(S(c["role"])));
+        public int LeadChanges => Changes.Count(c => RoleLabels.IsLead(S(c["role"])));
         public int Merges => Pairing.Merges.Count;
         public required JsonObject Report { get; init; }
     }
@@ -55,8 +54,8 @@ public static class RepairFaces
         for (int i = 0; i < items.Count; i++)
         {
             var c = items[i]; var ch = c["character"] as JsonObject; var id = ids[i];
-            roster.Add(new JsonObject { ["id"] = id, ["en"] = S(ch?["en"]), ["zh"] = S(ch?["zh"]), ["alt"] = (ch?["alt"] as JsonArray ?? []).DeepClone(), ["who"] = S(c["who"]), ["times"] = new JsonArray() });
-            cast.Add(new JsonObject { ["c"] = id, ["role"] = S(c["role"]) });
+            roster.Add(new JsonObject { ["id"] = id, ["en"] = S(ch?["en"]), ["zh"] = S(ch?["zh"]), ["alt"] = (ch?["alt"] as JsonArray ?? []).DeepClone(), ["who"] = S(c["who"]), ["gender"] = RoleLabels.Hint(c["gender"]), ["times"] = new JsonArray() });
+            cast.Add(new JsonObject { ["c"] = id, ["role"] = S(c["role"]), ["gender"] = RoleLabels.Hint(c["gender"]) });
             var f = Faces(c["faces"]); current[id] = f; cands[id] = f.Select(x => new FacePairer.Candidate(x, "stored tie")).ToList();
         }
         var looks = rows.Where(r => r["looks"] is JsonObject).ToDictionary(r => (int)r["face"]!, r => (JsonObject)r["looks"]!);

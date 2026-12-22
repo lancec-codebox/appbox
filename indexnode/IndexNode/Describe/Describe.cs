@@ -252,7 +252,7 @@ public static class Describe
     {
         var secs = d.Clusters.ToDictionary(c => c.Id, c => c.ScreenSeconds);
         double S(JsonNode c) => secs.GetValueOrDefault(c["cluster"]!.GetValue<int>());
-        var leads = cast.Where(c => c!["role"]!.GetValue<string>() is "female lead" or "male lead").Select(c => S(c!)).ToList();
+        var leads = cast.Where(c => RoleLabels.IsLead(c!["role"]!.GetValue<string>())).Select(c => S(c!)).ToList();
         if (leads.Count == 0) return;
         double floor = (min ?? MainMinScreen) * leads.Min();
         bool Named(JsonObject c) => named != null && (c["label"] is JsonObject lb ? lb["en"]?.GetValue<string>() : null) is { } n && named.Any(t => NamedIn(n, t));
@@ -308,7 +308,7 @@ public static class Describe
             string Role(string? s)
             {
                 s = (s ?? "").Trim().ToLowerInvariant();
-                return s is "female lead" or "male lead" or "main" ? s : "supporting";
+                s = RoleLabels.Normalize(s); return s is "lead" or "main" ? s : "supporting";
             }
             var ch = c["character"] as JsonObject;
             cast.Add(new JsonObject

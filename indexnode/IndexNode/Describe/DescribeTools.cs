@@ -41,7 +41,7 @@ public static class DescribeTools
         ("story", "record_claims", "The story as claims with times; the first claims state the premise.", () => O(("claims", A(Claim)))),
         ("plot", "record_plot", "The plot outline.", () => O(("plotOutline", O(("en", S))))),
         ("description", "record_description", "The description, title and official name.", () => O(("description", O(("en", S))), ("title", EnZh), ("officialName", OrNull(O(("zh", Null("string")), ("en", Null("string"))))))),
-        ("cast", "record_cast", "The cast: role, villain, actor and who each is as first shown.", () => O(("cast", A(O(("c", S), ("role", S), ("villain", T("boolean")), ("actor", Null("string")), ("actorEn", Null("string")), ("who", S)))))),
+        ("cast", "record_cast", "The cast: role, villain, actor and who each is as first shown.", () => O(("cast", A(O(("c", S), ("role", S), ("gender", Null("string")), ("villain", T("boolean")), ("actor", Null("string")), ("actorEn", Null("string")), ("who", S)))))),
         // T4 (owner 2026-12-09): the checklist form: every list tag answered yes or no in list order (T2/T3: 97 tags stable in 3 runs against 76, unstable central 10 against 20); Windowed.FromChecklist makes tropes of it
         ("tags", "record_tags", "The period, every list tag answered: the yes tags with weight, times and why, the ids of the no tags; other tags, wakesAs.", () => O(
             ("period", OrNull(O(("period", S), ("era", Null("string")), ("why", S)))),
@@ -72,7 +72,7 @@ public static class DescribeTools
         // 2026-12-12 the leads call (Leads.cs, Prompts/leads.yaml): one call per drama over ALL its comments; the male and female lead's actor (each null when not stated, a name with the comment ids it is copied from)
         ("leads", "record_leads", "The actors of the male and female lead named in the comments, each with the ids of the comments it is copied from; null when not stated.", () => O(
             ("male", OrNull(LeadActor)), ("female", OrNull(LeadActor)),
-            ("others", A(O(("role", Enum("second male lead", "second female lead", "villain")), ("name", S), ("other", Null("string")), ("character", Null("string")), ("comments", A(S))))))),
+            ("others", A(O(("role", Enum("second lead", "villain")), ("name", S), ("other", Null("string")), ("character", Null("string")), ("comments", A(S))))))),
         // face pairing v1 (2026-12-19): the one short call when two characters' best face is the same cluster: same person under two names?
         ("alias", "record_alias", "Whether two roster names are one person: same (true/false) and why.", () => O(("same", T("boolean")), ("shared", T("boolean")), ("why", S))),
         // 0.13.171 the repair call (briefs/describe-stage-problems-repair.md): one answer per numbered problem, repaired field or why it stands

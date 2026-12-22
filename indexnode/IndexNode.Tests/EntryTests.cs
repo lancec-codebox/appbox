@@ -45,7 +45,7 @@ public class EntryTests
         {"v":1,"upload":"up1","source":"test","title":{"en":"She Walks Away From the Script","zh":"穿书女配不走剧情"},"officialName":{"zh":"黑千金每天都在线打脸","en":"The Black-Hearted Heiress"},
          "description":{"en":"Waking up as a novel's doomed side character, she drops the hero and marries into a powerful family instead."},
          "plotOutline":{"en":"Part one. Part two. The ending."},
-         "cast":[{"role":"female lead","cluster":3,"character":{"en":"Lin Wan","zh":"林婉"},"actor":"Lin Junyi","who":"a novel's side character"},{"role":"male lead","cluster":null,"character":{"en":"Gu Yan","zh":"顾言"},"actor":null,"who":"heir"}],
+         "cast":[{"role":"lead","cluster":3,"character":{"en":"Lin Wan","zh":"林婉"},"actor":"Lin Junyi","who":"a novel's side character"},{"role":"lead","cluster":null,"character":{"en":"Gu Yan","zh":"顾言"},"actor":null,"who":"heir"}],
          "cues":null}
         """)!.AsObject();
 
@@ -120,6 +120,6 @@ public class EntryTests
         Assert.Equal(["entry/cues.en.json", "entry/plot.en.txt"], p.Blobs.Keys.OrderBy(k => k, StringComparer.Ordinal));
         var b = Answer(); b["upload"] = "other"; b["title"]!["en"] = "穿书"; b["description"]!["en"] = ""; b["cast"]![0]!["cluster"] = 42; b["cast"]![0]!["role"] = "hero"; b["cast"]![1]!["role"] = "main"; b["source"] = "";
         var ex = Assert.Throws<ArgumentException>(() => Entry.Check(b, "up1", 600, [3, 7], "t"));
-        foreach (var w in new[] { "upload must be", "title.en has Chinese", "description.en is empty", "cluster 42", "\"hero\"", "no female lead", "source is empty" }) Assert.Contains(w, ex.Message);
+        foreach (var w in new[] { "upload must be", "title.en has Chinese", "description.en is empty", "cluster 42", "\"hero\"", "cast has no lead", "source is empty" }) Assert.Contains(w, ex.Message);
     }
 }

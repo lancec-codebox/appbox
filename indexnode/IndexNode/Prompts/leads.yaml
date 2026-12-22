@@ -24,7 +24,7 @@ rules: |
   - Be wary: a comment that names the actors of the novel's other adaptation, of a different cut or dub, or of a different drama with the same plot is NOT about this one. When several comments disagree, prefer what several comments agree on, and prefer a comment that others confirm in replies over a lone one. When it stays unclear, answer null.
   - For each name give: `name` EXACTLY as a comment writes it (same letters and spelling, copied, not translated or corrected); `other`: the same person's name in the other script or spelling when a comment gives both (Chinese and pinyin, for example "林君怡" and "Lin Junyi"), also copied exactly, else null; `comments`: the ids of the comment(s) the name is copied from (the name must stand in the text of those comments); `agree`: how many different comments state this same name for this role.
     - `name` and `other` are ALWAYS the real person who plays the part, never the name of the character, however often the comments use the character's name. When a comment pairs them ("ML: Liu Yuhang as Gu Chen", "Gu Chen - played by Liu Yuhang"), put the actor in `name` and the character in `character`, both copied exactly; `character` is null when no comment gives it. If the only name you have for a role is a character's name, answer null.
-    - `others`: any second male lead, second female lead or villain actor a comment states in the same way (role, name exactly as written, comment ids); an empty list when none.
+    - `others`: any second lead or villain actor a comment states in the same way (role, name exactly as written, comment ids); an empty list when none.
 
 answer: |
   ## Your reply

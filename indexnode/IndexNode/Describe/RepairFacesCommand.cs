@@ -132,7 +132,7 @@ public static class RepairFacesCommand
     static async Task CopyPortraitsAsync(IStore store, Paths paths, string id, Loaded l, RepairFaces.Outcome o, string outDir, CancellationToken ct)
     {
         var dir = Path.Combine(outDir, id + "-portraits");
-        foreach (var ch in o.Changes.Where(c => c["role"]?.ToString() is "female lead" or "male lead" or "second female lead" or "second male lead"))
+        foreach (var ch in o.Changes.Where(c => RoleLabels.IsLead(c["role"]?.ToString()) || RoleLabels.IsSecond(c["role"]?.ToString())))
             foreach (var key in new[] { "before", "after" })
                 foreach (var f in (ch[key] as JsonArray ?? []).Select(x => (int)x!))
                 {

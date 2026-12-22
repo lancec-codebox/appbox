@@ -88,24 +88,24 @@ public class RosterMergeTests
     [Fact]
     public void D5_checks_raise_rows_with_both_ids()
     {
-        var cast = new JsonArray(Member("female lead", "Chen Wanting", "陈婉婷", 4), Member("main", "Mu Yunze", "慕云泽", 5), Member("main", "Wei Qixuan", "魏启轩", 5),
-            Member("female lead", "Mrs. Fu", "陈婉婷"), Member("minor", "the shop's craftsmen", "工匠们"));
+        var cast = new JsonArray(Member("lead", "Chen Wanting", "陈婉婷", 4), Member("lead", "Mu Yunze", "慕云泽", 5), Member("main", "Wei Qixuan", "魏启轩", 5),
+            Member("lead", "Mrs. Fu", "陈婉婷"), Member("minor", "the shop's craftsmen", "工匠们"));
         var claims = JsonNode.Parse("""[{"claim":"Chen Wanting meets Mu Yunze and Wei Qixuan."}]""")!.AsArray();
         var rows = Entry.RosterChecks(cast, ["c1", "c2", "c3", "c4", "c5"], claims);
         string[] src = rows.Select(r => (string)r["source"]!).ToArray();
-        Assert.Contains("check:no-male-lead", src);
-        Assert.Contains("check:two-female-lead", src);
+        Assert.DoesNotContain("check:no-lead", src);
+        Assert.Contains("check:many-lead", src);
         Assert.Contains("check:shared-face", src);
         Assert.Contains("check:same-name", src);
         Assert.Contains(rows, r => (string?)r["source"] == "check:unnamed-in-claims" && (string?)r["c"] == "c5");
-        var two = rows.First(r => (string?)r["source"] == "check:two-female-lead");
+        var two = rows.First(r => (string?)r["source"] == "check:many-lead");
         Assert.Equal("c4", (string?)two["c"]); Assert.Equal("c1", (string?)two["other"]);
     }
 
     [Fact]
     public void Leads_present_and_distinct_raise_no_rows()
     {
-        var cast = new JsonArray(Member("female lead", "Chen Wanting", "陈婉婷", 4), Member("male lead", "Fu Lingsheng", "傅凌生", 1));
+        var cast = new JsonArray(Member("lead", "Chen Wanting", "陈婉婷", 4), Member("lead", "Fu Lingsheng", "傅凌生", 1));
         var claims = JsonNode.Parse("""[{"claim":"Chen Wanting marries Fu Lingsheng."}]""")!.AsArray();
         Assert.Empty(Entry.RosterChecks(cast, ["c1", "c2"], claims));
     }
@@ -116,7 +116,7 @@ public class RosterMergeTests
         var dir = Path.Combine(Path.GetTempPath(), "rm-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(dir);
         try
         {
-            File.WriteAllText(Path.Combine(dir, "cast.json"), """{"cast":[{"c":"c1","role":"male lead"},{"c":"c2","role":"male lead"},{"c":"c3","role":"female lead"}]}""");
+            File.WriteAllText(Path.Combine(dir, "cast.json"), """{"cast":[{"c":"c1","role":"lead"},{"c":"c2","role":"lead"},{"c":"c3","role":"lead"}]}""");
             File.WriteAllText(Path.Combine(dir, "faces.json"), """{"faces":[{"face":1,"c":"c1"},{"face":7,"c":"c2"}]}""");
             var rows = DescribeProblems.Number([DescribeProblems.Row("check:two-male-lead", "cast", "cast.role", "two male leads", "c2", ["cast.role", "cast.same"])]);
             var bad = DescribeProblems.Apply(dir, rows, JsonNode.Parse("""[{"n":1,"action":"repair","field":"cast.same","c":"c2","to":"c9","why":"x"}]""")!.AsArray());

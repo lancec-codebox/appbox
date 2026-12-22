@@ -150,12 +150,12 @@ public class ChunksTests
         File.WriteAllText(Path.Combine(d, Story.Folder, "checked.json"), """{"claims":[{"claim":"Fu Lingsheng sets 99 conditions and Chu Ruoxue agrees","times":["0:00:10"]}]}""");
         var prompt = File.ReadAllText(Cast.BuildPrompt(d));
         Assert.Contains("- c1 | 楚若雪 | Chu Ruoxue | the heroine | face on screen in 2 frames, named in 0 lines, in 1 facts", prompt); Assert.Contains("FL：Lin Junyi/林君怡", prompt);
-        var r = Cast.Check(d, """{"cast":[{"c":"c1","role":"female lead","villain":false,"actor":"Lin Junyi","who":"the heroine"},{"c":"c2","role":"male lead","villain":false,"actor":"Li Yutong","who":"her fiance"},{"c":"c9","role":"main"}]}""");
+        var r = Cast.Check(d, """{"cast":[{"c":"c1","role":"lead","villain":false,"actor":"Lin Junyi","who":"the heroine"},{"c":"c2","role":"lead","villain":false,"actor":"Li Yutong","who":"her fiance"},{"c":"c9","role":"main"}]}""");
         Assert.Empty(r.Errors);
         var cast = ((JsonArray)r.Checked["cast"]!).OfType<JsonObject>().ToList();
         Assert.Equal("Lin Junyi", (string)cast[0]["actor"]!); Assert.Null(cast[1]["actor"]);   // Li Yutong is not in the uploader's words here
         Assert.Contains(r.Notes, n => n.Contains("\"Li Yutong\" is not in the uploader")); Assert.Contains(r.Notes, n => n.Contains("\"c9\" is not in the roster"));
-        Assert.Contains("female lead", r.Readable); Assert.Contains("actor Lin Junyi", r.Readable);
+        Assert.Contains("lead", r.Readable); Assert.Contains("actor Lin Junyi", r.Readable);
     }
 
     [Fact]
@@ -166,10 +166,10 @@ public class ChunksTests
         File.WriteAllText(Path.Combine(d, Roster.CheckedFile), """{"premise":{"en":"p"},"characters":[{"id":"c1","zh":"楚若雪","en":"Chu Ruoxue","alt":["Chloe"]},{"id":"c2","zh":"傅凌声","en":"Fu Lingsheng","alt":[]}]}""");
         Directory.CreateDirectory(Path.Combine(d, "faces")); File.WriteAllText(Path.Combine(d, "faces", "checked.json"), """{"faces":[{"face":3,"c":"c1"}]}""");
         Directory.CreateDirectory(Path.Combine(d, Story.Folder)); File.WriteAllText(Path.Combine(d, Story.Folder, "checked.json"), """{"claims":[]}""");
-        var r = Cast.Check(d, """{"cast":[{"c":"chu  ruoxue","role":"female lead"},{"c":"傅凌声","role":"male lead"},{"c":"Chloe","role":"main"},{"c":"Nobody","role":"minor"}]}""");
+        var r = Cast.Check(d, """{"cast":[{"c":"chu  ruoxue","role":"lead"},{"c":"傅凌声","role":"lead"},{"c":"Chloe","role":"main"},{"c":"Nobody","role":"minor"}]}""");
         var cast = ((JsonArray)r.Checked["cast"]!).OfType<JsonObject>().ToList();
         Assert.Equal(["c1", "c2"], cast.Select(c => (string)c["c"]!));
-        Assert.Equal("female lead", (string)cast[0]["role"]!);
+        Assert.Equal("lead", (string)cast[0]["role"]!);
         Assert.Contains(r.Notes, n => n.Contains("mapped to c1 (repaired)")); Assert.Contains(r.Notes, n => n.Contains("mapped to c2 (repaired)"));
         Assert.Contains(r.Notes, n => n.Contains("\"Nobody\" is not in the roster: dropped")); Assert.Contains(r.Notes, n => n.Contains("c1: twice"));
     }
@@ -195,15 +195,15 @@ public class ChunksTests
         File.WriteAllText(Path.Combine(d, "faces", "checked.json"), """{"faces":[{"face":3,"c":"c1"}]}""");
         File.WriteAllText(Path.Combine(d, Story.Folder, "checked.json"), """{"claims":[{"claim":"Fu Lingsheng sets 99 conditions","times":["0:00:10"]}]}""");
         File.WriteAllText(Path.Combine(d, Summary.Folder, "checked.json"), """{"title":{"en":"A Title","zh":"标题"},"officialName":null,"description":{"en":"A woman wakes up as Chu Ruoxue."},"plotOutline":{"en":"The story."},"stats":{"needsShortening":false}}""");
-        File.WriteAllText(Path.Combine(d, Cast.Folder, "checked.json"), """{"cast":[{"c":"c1","role":"female lead","villain":false,"actor":"Lin Junyi","who":"the heroine","faces":[3]},{"c":"c2","role":"male lead","villain":false,"actor":null,"who":"her husband","faces":[]}]}""");
+        File.WriteAllText(Path.Combine(d, Cast.Folder, "checked.json"), """{"cast":[{"c":"c1","role":"lead","villain":false,"actor":"Lin Junyi","who":"the heroine","faces":[3]},{"c":"c2","role":"lead","villain":false,"actor":null,"who":"her husband","faces":[]}]}""");
         var (p1, w1) = Entry.FromSteps(d, "up1", "2026-12-03T00:00:00Z");
-        Assert.Null(p1); Assert.Equal(["cast: the male lead Fu Lingsheng has no face (the faces step paired none with them)"], w1);   // across the steps: a lead without a face stops the write
-        File.WriteAllText(Path.Combine(d, Cast.Folder, "checked.json"), """{"cast":[{"c":"c1","role":"female lead","villain":false,"actor":"Lin Junyi","who":"the heroine","faces":[3]},{"c":"c2","role":"male lead","villain":false,"actor":null,"who":"her husband","faces":[7]}]}""");
+        Assert.Null(p1); Assert.Equal(["cast: the lead Fu Lingsheng has no face (the faces step paired none with them)"], w1);   // across the steps: a lead without a face stops the write
+        File.WriteAllText(Path.Combine(d, Cast.Folder, "checked.json"), """{"cast":[{"c":"c1","role":"lead","villain":false,"actor":"Lin Junyi","who":"the heroine","faces":[3]},{"c":"c2","role":"lead","villain":false,"actor":null,"who":"her husband","faces":[7]}]}""");
         var (p2, w2) = Entry.FromSteps(d, "up1", "2026-12-03T00:00:00Z");
         Assert.Empty(w2);
         Assert.Equal(("A Title", 2, "entry/claims.en.json"), ((string)p2!.Row["entryTitle"]!, (int)p2.Row["entryVersion"]!, (string)p2.Row["entryClaimsBlob"]!));
         var c = JsonNode.Parse((string)p2.Row["entryCast"]!)!.AsArray();
-        Assert.Equal(("female lead", 3, "Chloe"), ((string)c[0]!["role"]!, (int)c[0]!["cluster"]!, (string)c[0]!["character"]!["alt"]![0]!)); Assert.Null(c[0]!["portrait"]);   // no portrait in the entry (owner): the site takes the cast stage's
+        Assert.Equal(("lead", 3, "Chloe"), ((string)c[0]!["role"]!, (int)c[0]!["cluster"]!, (string)c[0]!["character"]!["alt"]![0]!)); Assert.Null(c[0]!["portrait"]);   // no portrait in the entry (owner): the site takes the cast stage's
         Assert.True(p2.Blobs.ContainsKey("entry/claims.en.json")); Assert.StartsWith("pipeline: roster-", (string)p2.Row["entrySource"]!);
     }
 
