@@ -5,18 +5,82 @@ using System.Text.RegularExpressions;
 namespace IndexNode;
 
 /// <summary>The live read-only environment: R2 (entries, images, links, centres), the store (face tables) and the ONNX face models.</summary>
-public sealed class LiveEnv(IBlobSource r2, IFaceProbe? probe, Centres? centres, IStore? store, Paths paths, IReadOnlySet<string>? indexIds = null) : IValidateEnv
+public sealed class LiveEnv(IBlobSource r2, IFaceProbe? probe, Centres? centres, IStore? store, Paths paths, IReadOnlySet<string>? indexIds = null, string? cacheDir = null, long cacheCapBytes = 0) : IValidateEnv
 {
+    public long LinksFromHead, LinksFromOld;   // entries whose links came from people/head.json's version / from the old people/ folder
+    public string? LinksBase;                  // what the head resolved to (null: no usable head, the old people/ links were read)
+    readonly SemaphoreSlim headGate = new(1); bool headRead;
+
+    async Task<string> LinksPrefixAsync(CancellationToken ct)
+    {
+        await headGate.WaitAsync(ct);
+        try
+        {
+            if (!headRead)
+            {
+                headRead = true;
+                try
+                {
+                    if (await r2.GetAsync("people/head.json", ct) is { } hb && JsonNode.Parse(hb) is JsonObject h)
+                    {
+                        var v = h["version"] is JsonValue jv ? (jv.TryGetValue<string>(out var vs) ? vs : jv.ToString()) : null;
+                        var custom = h["links"] is JsonValue lv && lv.TryGetValue<string>(out var ls) ? ls : null;
+                        if (!string.IsNullOrEmpty(custom)) LinksBase = custom.TrimEnd('/') + "/";
+                        else if (!string.IsNullOrEmpty(v)) LinksBase = (v.StartsWith("people") ? v : "people-" + v).TrimEnd('/') + "/links/";
+                    }
+                }
+                catch (Exception e) when (e is not OperationCanceledException) { Console.WriteLine("WARNING: people/head.json unreadable (" + e.GetType().Name + "): reading the OLD people/links"); }
+                Console.WriteLine(LinksBase != null ? $"identity links: people/head.json -> {LinksBase}" : "WARNING: no usable people/head.json: identity links are read from the OLD people/links/ and may be stale");
+            }
+            return LinksBase ?? "people/links/";
+        }
+        finally { headGate.Release(); }
+    }
+
+    /// <summary>An entry's store reads are done: the cache is checked against its cap, then the upload's downloaded zips and .part files go (the cleanup a claim end runs).</summary>
+    public void ReleaseUpload(string upload)
+    {
+        if (store == null) return;
+        try { if (cacheDir != null) ValidateCache.Check(cacheDir, cacheCapBytes); }
+        finally { StageZipStore.ReleaseAll(store, upload); }
+    }
+
     public IReadOnlySet<string>? IndexIds => indexIds;
     public IBlobSource R2 => r2; public IFaceProbe? Probe => probe; public Centres? Centres => centres;
 
     public async Task<JsonObject?> LinksAsync(string dramaId, CancellationToken ct)
-        => await r2.GetAsync($"people/links/{dramaId}.json", ct) is { } b ? JsonNode.Parse(b) as JsonObject : null;
+    {
+        var pre = await LinksPrefixAsync(ct);
+        var b = await r2.GetAsync($"{pre}{dramaId}.json", ct);
+        if (b != null) { if (LinksBase != null) Interlocked.Increment(ref LinksFromHead); else Interlocked.Increment(ref LinksFromOld); }
+        else if (LinksBase != null && await r2.GetAsync($"people/links/{dramaId}.json", ct) is { } ob) { b = ob; Interlocked.Increment(ref LinksFromOld); }   // fallback, counted and reported
+        return b != null ? JsonNode.Parse(b) as JsonObject : null;
+    }
 
     /// <summary>Appearances per face (cluster) number: the cluster's own count when cast/clusters.json has one, else the faces of cast/faces.json tallied by their cluster.</summary>
+    readonly SemaphoreSlim storeGate = new(1); DateTime storeNext = DateTime.MinValue;
+    public double StorePerSecond = 0.4;   // uploads per second: one upload's cast.zip is about 5 store ops, so 0.4 is ~120 ops/min against the 200/min per-box breaker (--store-rate sets it)
+
+    /// <summary>One upload's face table, paced; a store-budget refusal waits and tries again instead of failing the entry.</summary>
     public async Task<Dictionary<int, int>?> AppearancesAsync(string upload, CancellationToken ct)
     {
         if (store == null) return null;
+        for (int attempt = 0; ; attempt++)
+        {
+            await storeGate.WaitAsync(ct);
+            try
+            {
+                var wait = storeNext - DateTime.UtcNow; if (wait > TimeSpan.Zero) await Task.Delay(wait, ct);
+                storeNext = DateTime.UtcNow.AddSeconds(1 / StorePerSecond);
+                return await ReadAppearancesAsync(upload, ct);
+            }
+            catch (Exception e) when (e.GetType().Name == "StorageBudgetExceeded" && attempt < 20) { storeNext = DateTime.UtcNow.AddSeconds(30); }
+            finally { storeGate.Release(); }
+        }
+    }
+
+    async Task<Dictionary<int, int>?> ReadAppearancesAsync(string upload, CancellationToken ct)
+    {
         if (await FrameChunks.ReadAsync(store, paths.Video(upload, "cast/clusters.json"), ct) is { } cb && JsonNode.Parse(cb)?["clusters"] is JsonArray ca)
         {
             var d = new Dictionary<int, int>();
@@ -63,7 +127,7 @@ public sealed class OnnxProbe(Scrfd det, ArcFace emb) : IFaceProbe, IDisposable
 /// <summary>`indexnode entries validate`: read-only; writes only report.tsv, summary.txt and examples/ under --out.</summary>
 public static class EntriesValidateCommand
 {
-    public const string Usage = "entries validate [--ids <file>] [--limit N] [--out <dir>] [--checks schema,files,vectors,identity,cast,cover,credits,twostory,prominent,ready] [--resume] [--rate 10] [--parallel 4] [--bucket dramahound-search] [--model mbf|r50] [--identity-cos 0.75] [--identity-fail 0.40] [--no-models] [--no-store]";
+    public const string Usage = "entries validate [--ids <file>] [--limit N] [--out <dir>] [--checks schema,files,vectors,identity,cast,cover,credits,twostory,prominent,ready] [--resume] [--rate 10] [--store-rate 120] [--cache-max-gb 5] [--cache-dir <dir>] [--parallel 4] [--bucket dramahound-search] [--model mbf|r50] [--identity-cos 0.75] [--identity-fail 0.40] [--no-models] [--no-store]";
     static readonly Regex Secret = new(@"(?i)\b(key|token|sig|signature|secret)=[^&\s;""]+", RegexOptions.Compiled);
     public static string Redact(string s) => Secret.Replace(s, "$1=***");
     static string Cell(string s) => Redact(s).Replace('\t', ' ').Replace('\r', ' ').Replace('\n', ' ');
@@ -95,10 +159,14 @@ public static class EntriesValidateCommand
             centres = Centres.Parse(await r2.GetAsync(b + "centres.i8", ct) ?? throw new InvalidOperationException(b + "centres.i8 missing"), await r2.GetAsync(b + "centres.json", ct) ?? throw new InvalidOperationException(b + "centres.json missing"));
             Console.WriteLine($"centres {ver}: {centres.Identities} identities");
         }
-        if (!a.Has("no-store") && on.Contains("7b-prominent")) { var cfg = NodeConfig.Load(); if (!string.IsNullOrEmpty(cfg.Sas)) store = StageZipStore.Wrap(new OpCountingStore(new RestStore(http, cfg.Sas), true)); /* the cast files are inside cast.zip */ else Console.WriteLine("no store SAS: check 7b will be skipped"); }
+        var capGb = double.Parse(a.Get("cache-max-gb") ?? "5", System.Globalization.CultureInfo.InvariantCulture); var capBytes = (long)(capGb * (1L << 30));
+        var cacheRoot = ValidateCache.Root(a.Get("cache-dir")); var cacheDir = ValidateCache.Dir(cacheRoot);
+        if (!a.Has("no-store") && on.Contains("7b-prominent")) { var cfg = NodeConfig.Load(); if (!string.IsNullOrEmpty(cfg.Sas)) { try { StageZipStore.SweepStaleDirs(cacheRoot); } catch { } Directory.CreateDirectory(cacheDir); store = StageZipStore.Wrap(new OpCountingStore(new RestStore(http, cfg.Sas), true), cacheDir); Console.WriteLine($"zip cache {cacheDir}, cap {capGb} GB"); } /* the cast files are inside cast.zip */ else Console.WriteLine("no store SAS: check 7b will be skipped"); }
         using var _p = probe;
         var indexIds = JsonNode.Parse(await r2.GetAsync("entries/v1/index.json", ct) ?? throw new InvalidOperationException("entries/v1/index.json is not on R2")) is JsonArray ia ? ia.OfType<JsonObject>().Select(x => (string?)x["dramaId"]).OfType<string>().ToHashSet(StringComparer.Ordinal) : [];
-        var env = new LiveEnv(r2, probe, centres, store, new Paths(a.Get("prefix") ?? "index/"), indexIds);
+        var env = new LiveEnv(r2, probe, centres, store, new Paths(a.Get("prefix") ?? "index/"), indexIds, cacheDir, capBytes);
+        if (a.Get("store-rate") is { } sr) env.StorePerSecond = double.Parse(sr, System.Globalization.CultureInfo.InvariantCulture) / 60.0 / 5.0;   // ops/min -> uploads/s at ~5 ops each
+        else if (a.Has("store-rate")) throw new ArgumentException("--store-rate <ops/min>");
 
         var listed = (await r2.ListAsync("entries/v1/d/", ct)).Where(k => k.EndsWith(".json")).Select(k => k["entries/v1/d/".Length..^5]).ToHashSet(StringComparer.Ordinal);
         Console.WriteLine($"entries/v1/d: {listed.Count} files; index.json: {indexIds.Count} rows; in d but not in the index {listed.Count(x => !indexIds.Contains(x))}; in the index but no file {indexIds.Count(x => !listed.Contains(x))}");
@@ -111,7 +179,14 @@ public static class EntriesValidateCommand
         }
         var reportPath = Path.Combine(outDir, "report.tsv"); var exDir = Path.Combine(outDir, "examples");
         var done = new HashSet<string>(StringComparer.Ordinal);
-        if (a.Has("resume") && File.Exists(reportPath)) foreach (var l in File.ReadLines(reportPath).Skip(1)) done.Add(l.Split('\t')[0]);
+        if (a.Has("resume") && File.Exists(reportPath))
+        {
+            // append only: an entry whose rows are just an error row runs again and its new rows are appended after the old error row (the summary drops an error row that a later run superseded)
+            var rows = File.ReadLines(reportPath).Skip(1).Select(l => l.Split('\t')).Where(p => p.Length > 1).ToList();
+            var errored = rows.Where(p => p[1] == "error").Select(p => p[0]).Except(rows.Where(p => p[1] != "error").Select(p => p[0])).ToHashSet(StringComparer.Ordinal);
+            foreach (var p in rows) if (!errored.Contains(p[0])) done.Add(p[0]);
+            if (errored.Count > 0) Console.WriteLine($"resume: {errored.Count} entries ended in an error last time; they run again");
+        }
         else { File.WriteAllText(reportPath, "dramaId\tcheck\tstatus\treason\n"); if (Directory.Exists(exDir)) Directory.Delete(exDir, true); }
         if (a.Get("limit") is { } lim) ids = ids.Take(int.Parse(lim)).ToList();
         var todo = ids.Where(i => !done.Contains(i)).ToList();
@@ -136,9 +211,12 @@ public static class EntriesValidateCommand
             n += batch.Count; if (n % 100 < par || n == todo.Count) Console.WriteLine($"{n}/{todo.Count} entries, {sw.Elapsed.TotalMinutes:0.0} min, {r2.Requests} R2 requests");
         }
         var all = ReadReport(reportPath);
+        var linkNote = env.LinksBase != null ? $"identity links read from {env.LinksBase} ({env.LinksFromHead} entries; {env.LinksFromOld} fell back to the old people/ folder)" : (env.LinksFromOld > 0 ? $"WARNING: identity links were read from the OLD people/ folder ({env.LinksFromOld} entries): no usable people/head.json, so identity results may be stale-link artefacts" : "identity links: none read");
+        Console.WriteLine(linkNote);
         File.WriteAllText(Path.Combine(outDir, "summary.txt"), Summary(all));
         Console.WriteLine(Summary(all));
-        File.AppendAllText(Path.Combine(outDir, "summary.txt"), $"\nface model w600k_{(a.Get("model") ?? "mbf")}; identity: ok >= {EntryValidator.IdentityCos}, warn >= {EntryValidator.IdentityHard}, fail below; R2 requests this run {r2.Requests}\n");
+        File.AppendAllText(Path.Combine(outDir, "summary.txt"), $"\nface model w600k_{(a.Get("model") ?? "mbf")}; identity: ok >= {EntryValidator.IdentityCos}, warn >= {EntryValidator.IdentityHard}, fail below; R2 requests this run {r2.Requests}\n{linkNote}\n");
+        if (store != null) try { Directory.Delete(cacheDir, true); } catch { }
         return 0;
     }
 
@@ -152,13 +230,18 @@ public static class EntriesValidateCommand
             if (e == null) return ([new CheckResult(id, "1-schema", EntryValidator.Fail, "entry file is not a JSON object")], []);
             return await EntryValidator.ValidateAsync(id, e, env, checks, ct);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (ex is not OperationCanceledException and not CacheCapExceededException)
         {
             return ([new CheckResult(id, "error", EntryValidator.Fail, ex.GetType().Name + ": " + ex.Message)], []);
         }
     }
 
-    public static List<CheckResult> ReadReport(string path) => File.ReadLines(path).Skip(1).Select(l => l.Split('\t')).Where(p => p.Length >= 3).Select(p => new CheckResult(p[0], p[1], p[2], p.Length > 3 ? p[3] : "")).ToList();
+    public static List<CheckResult> ReadReport(string path)
+    {
+        var all = File.ReadLines(path).Skip(1).Select(l => l.Split('\t')).Where(p => p.Length >= 3).Select(p => new CheckResult(p[0], p[1], p[2], p.Length > 3 ? p[3] : "")).ToList();
+        var good = all.Where(r => r.Check != "error").Select(r => r.DramaId).ToHashSet(StringComparer.Ordinal);
+        return all.Where(r => r.Check != "error" || !good.Contains(r.DramaId)).ToList();   // an error row superseded by a later run of the entry is history
+    }
 
     static string Shape(string reason) => Regex.Replace(reason, @"\d+(\.\d+)?|P\d{3,}|g-[\w-]+", "N");
 

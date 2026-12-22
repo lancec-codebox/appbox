@@ -28,6 +28,8 @@ public interface IValidateEnv
     Task<Dictionary<int, int>?> AppearancesAsync(string upload, CancellationToken ct);
     /// <summary>A picture of the face k of an upload's cast from the store (for the examples).</summary>
     Task<byte[]?> FaceCropAsync(string upload, int k, CancellationToken ct);
+    /// <summary>The entry is done with this upload's store reads: delete what they downloaded (zips, .part files) and check the cache cap.</summary>
+    void ReleaseUpload(string upload) { }
 }
 
 /// <summary>Unit centres of the actor index (actors-centres/&lt;version&gt;/centres.i8 + centres.json): per identity up to four unit-length vectors.</summary>
@@ -407,6 +409,11 @@ public static class EntryValidator
         var rep = (cx.E["uploads"] as JsonArray)?.OfType<JsonObject>().FirstOrDefault(u => u["representative"] is JsonValue rv && rv.TryGetValue<bool>(out var rb) && rb);
         var up = S(cx.E["describedUpload"]) ?? (rep == null ? null : S(rep["upload"]));
         if (string.IsNullOrEmpty(up)) { cx.Add("7b-prominent", Skip, "no described upload"); return; }
+        try { await ProminentCoreAsync(cx, up); } finally { cx.Env.ReleaseUpload(up); }
+    }
+
+    static async Task ProminentCoreAsync(Ctx cx, string up)
+    {
         var app = await cx.Env.AppearancesAsync(up, cx.Ct);
         if (app == null || app.Count == 0) { cx.Add("7b-prominent", Skip, $"no face table in the store for {up}"); return; }
         var cast = CastRows(cx.E).SelectMany(FacesOf).ToHashSet();
