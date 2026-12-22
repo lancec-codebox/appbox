@@ -84,11 +84,9 @@ public static class Entry
         var res = new List<string>();
         foreach (var line in Fold(text ?? "").Split('\n'))
             foreach (System.Text.RegularExpressions.Match m in CreditLine.Matches(line))
-                foreach (var part in System.Text.RegularExpressions.Regex.Split(m.Groups[1].Value, @"\s*(?:[/,&|;]|\band\b|和|及)\s*"))
-                {
-                    var n = System.Text.RegularExpressions.Regex.Replace(part, @"[^\p{IsCJKUnifiedIdeographs}A-Za-z .·'-]", "").Trim(' ', '.', '-');
-                    if (n.Length >= 2 && n.Length <= 30 && !res.Contains(n)) res.Add(n);
-                }
+                foreach (var person in CreditNames.Persons(m.Groups[1].Value))   // 2026-12-21: one person per slot entry; "A / B" of two persons is two names, never one
+                    foreach (var n in person.Names)
+                        if (n.Length >= 2 && n.Length <= 30 && !res.Contains(n)) res.Add(n);
         return res;
     }
     static readonly System.Text.RegularExpressions.Regex CreditLine = new(RoleWord + @"\s*[:\-]\s*([^\n#]{2,80})", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);

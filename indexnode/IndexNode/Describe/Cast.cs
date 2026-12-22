@@ -197,7 +197,8 @@ public static class Cast
               if (!Roles.Contains(role)) { notes.Add($"{id}: role \"{role}\" is not one of {string.Join(", ", Roles)}: minor"); role = "minor"; }
             var villain = x["villain"] is JsonValue vv && vv.TryGetValue<bool>(out var vb) && vb;
             var actor = RealActor((string?)x["actor"]);   // a literal "null" is no actor
-            if (actor is { Length: > 0 } && Leads.CharacterOf(actor, charNames) is { } isChar) { notes.Add($"{id}: actor \"{actor}\" is the character name {isChar}: dropped"); actor = null; }
+            if (actor is { Length: > 0 } && CreditNames.Persons(actor).Count > 1) { notes.Add($"{id}: actor \"{actor}\" names {CreditNames.Persons(actor).Count} persons, not one: dropped (the credit stays unassigned)"); actor = null; }
+              if (actor is { Length: > 0 } && Leads.CharacterOf(actor, charNames) is { } isChar) { notes.Add($"{id}: actor \"{actor}\" is the character name {isChar}: dropped"); actor = null; }
             if (actor is { Length: > 0 } && !ActorSupported(actor, words)) { notes.Add($"{id}: actor \"{actor}\" is not in the uploader's description, credits or any comment: dropped"); actor = null; }
             if (actor is { Length: 0 }) actor = null;
             // cast-4: the name in Latin letters beside it; only with an actor, and only Latin letters (a Chinese name here is no romanization)
