@@ -26,6 +26,21 @@ public static class ProminentFacesCommand
         }
         if (ids.Count == 0) throw new ArgumentException("describe prominent-faces <id>|--ids <file> [--random N] --dry-run");
         var cfg = NodeConfig.Load();
+        if (a.Has("show"))
+        {   // read-only: what the stored row holds (entryCast, entryFaces, entryProblems, entryVersion/Source/At) for each id
+            var sh = Commands.NewHttp(); var tb = cfg.OpenCommandTable(sh, true);
+            foreach (var raw0 in ids)
+            {
+                var id0 = RepairFacesCommand.Resolve(raw0, export);
+                var r0 = await tb.GetAsync(MediaTables.Upload, id0, ["entryCast", "entryFaces", "entryVersion", "entrySource", "entryAt", "entryProblems"], default);
+                Console.WriteLine($"== {raw0} ({id0}) version {r0?.Num("entryVersion")} source {r0?.Str("entrySource")} at {r0?.Str("entryAt")}");
+                Console.WriteLine("entryCast: " + (r0?.Str("entryCast") ?? "(none)"));
+                Console.WriteLine("entryFaces: " + (r0?.Str("entryFaces") ?? "(none)"));
+                Console.WriteLine("entryProblems: " + (r0?.Str("entryProblems") ?? "(none)"));
+                await Task.Delay(1500);
+            }
+            return 0;
+        }
         if (string.IsNullOrEmpty(cfg.Sas) || !cfg.HasTable) throw new InvalidOperationException("prominent-faces needs the store SAS and the media table");
         var http = Commands.NewHttp(); var paths = new Paths(a.Get("prefix") ?? "index/");
         var store = new OpCountingStore(new RestStore(http, cfg.Sas), true); IMediaTable table = cfg.OpenCommandTable(http, true);

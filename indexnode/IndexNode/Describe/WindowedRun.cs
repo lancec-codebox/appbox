@@ -317,6 +317,20 @@ public sealed class WindowedRun(HttpClient http, DescribeRunConfig cfg, Func<Tim
         return (fx, null, ans["roster"] as JsonArray);
     }
 
+    /// <summary>Prominent-face gate: one reviewer call (tool record_face) with the face's stills, to the repair endpoint list. The answer object, or null (a failed call is not a refusal: the face stays open).</summary>
+    public async Task<JsonObject?> FaceCallAsync(string prompt, IReadOnlyList<byte[]> stills, CancellationToken ct)
+    {
+        var sw = Stopwatch.StartNew(); LimitHold = null;
+        try
+        {
+            var r = await ReviewerEndpoints.CallAsync(cfg.RepairList(), http, cfg.RepairEffort, cfg.RepairKey, Env, prompt, "record_face", ct, CopilotHttp, stills);
+            Log(new JsonObject { ["drama"] = drama, ["kind"] = "prominent-face", ["step"] = "prominent-face", ["model"] = r.By?.Model, ["endpoint"] = r.By?.Name, ["status"] = r.Answer != null ? "completed" : "failed", ["error"] = r.Answer != null ? null : string.Join("; ", r.Tried), ["images"] = stills.Count, ["seconds"] = Math.Round(sw.Elapsed.TotalSeconds, 1), ["at"] = DateTime.Now.ToString("yyyy-MM-ddTHH:mm:ss") });
+            if (r.Answer == null && r.Last is AiRateLimitException rl) LimitHold = rl.RetryAfter is { } ra && ra > TimeSpan.Zero ? ra : DefaultHold;
+            return r.Answer;
+        }
+        catch (Exception e) when (!ct.IsCancellationRequested) { errorLine($"prominent-face call failed: {e.Message}"); return null; }
+    }
+
     /// <summary>0.13.171 the repair call: one chat call, tool record_repairs forced, to the repair endpoint (default the fix-up's). (repairs, null, usage) or (null, why, null); a 429 sets <see cref="LimitHold"/>.</summary>
     public async Task<(JsonArray? Repairs, string? Skipped, JsonObject? Call)> RepairCallAsync(string prompt, CancellationToken ct)
     {

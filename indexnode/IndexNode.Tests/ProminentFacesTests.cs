@@ -115,4 +115,20 @@ public class ProminentFacesTests
         Assert.Equal(2, Assert.Single(ProminentFaces.UncastFromSteps(d)).Id);
         Assert.Equal(ProminentFaces.Source, (string)ProminentFaces.Row("x")["source"]!);
     }
+
+    [Fact]
+    public async Task The_gate_gives_the_uncast_face_a_row_and_records_gate_rows()
+    {
+        var row = new JsonObject { ["entryCast"] = Cast().ToJsonString(), ["entryProblems"] = Problems };
+        var samples = Counts().ToDictionary(kv => kv.Key, kv => Enumerable.Range(0, kv.Value).Select(i => i * 2.0).ToList());
+        var asked = new List<string>();
+        var o = await ProminentFaces.GateAsync(row, samples, (p, imgs) => { asked.Add(p); return Task.FromResult<JsonObject?>(asked.Count == 1 ? (JsonObject)JsonNode.Parse("""{"character":{"en":"Lan Bo","zh":"蓝博"},"role":"lead","actor":"蓝博","who":"the rival"}""")! : null); }, f => [[1, 2, 3]]);
+        Assert.NotNull(o); Assert.True(o!.Changed);
+        Assert.Contains("蓝博 / Lan Bo", asked[0]);
+        var cast = (JsonArray)JsonNode.Parse((string)row["entryCast"]!)!;
+        Assert.Equal("蓝博", (string)cast.OfType<JsonObject>().Single(c => (int?)c["cluster"] == 2)["actor"]!);
+        var pr = (string)row["entryProblems"]!;
+        Assert.Contains(ProminentFaces.Source, pr); Assert.Contains("open", pr);   // faces 3..5 got no answer: open rows
+        Assert.Null(await ProminentFaces.GateAsync(new JsonObject { ["entryCast"] = Cast().ToJsonString() }, new Dictionary<int, List<double>> { [0] = [1, 2], [1] = [3] }, (p, i) => Task.FromResult<JsonObject?>(null)));
+    }
 }

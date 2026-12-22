@@ -147,6 +147,42 @@ public static class ProminentFaces
         return how;
     }
 
+    /// <summary>What the gate did to a plan's upload row: the faces it found, what the reviewer settled, the ones left, the lead-face rows.</summary>
+    public sealed record Outcome(List<Face> Found, List<string> Done, List<Face> Left, List<string> LeadFace, bool Changed);
+
+    /// <summary>
+    /// THE GATE, after the cast and before the write (owner 2026-12-21): the plan row's entryCast against the face samples of the run (cast.zip's cast/faces.json, read by the caller: face -> times).
+    /// Prominent uncast faces and lead rows without a face (while a second lead has a prominent face) each go to the reviewer (<paramref name="ask"/>: prompt and stills -> answer); its answers are applied
+    /// to the entryCast, and a <see cref="Source"/> / <see cref="LeadFaceSource"/> row is added to entryProblems for each (settled when the reviewer gave the face a row, open when not). Returns null when nothing triggers.
+    /// </summary>
+    public static async Task<Outcome?> GateAsync(JsonObject uploadRow, IReadOnlyDictionary<int, List<double>> samples, Func<string, IReadOnlyList<byte[]>, Task<JsonObject?>> ask, Func<Face, IReadOnlyList<byte[]>>? stills = null)
+    {
+        var cast = JsonNode.Parse((string?)uploadRow["entryCast"] ?? "[]") as JsonArray ?? [];
+        var counts = samples.ToDictionary(kv => kv.Key, kv => kv.Value.Count);
+        var found = Uncast(samples, CastFaces(cast)); var smell = LeadFaceSmells(cast, counts);
+        if (found.Count == 0 && smell.Count == 0) return null;
+        var un = UnassignedCredits(uploadRow["entryProblems"] is JsonValue pv && pv.TryGetValue<string>(out var ps) ? ps : null, cast);
+        var (done, left) = await ReviewAsync(ask, cast, found, un, stills);
+        string? problems = uploadRow["entryProblems"] is JsonValue v && v.TryGetValue<string>(out var s0) ? s0 : null;
+        foreach (var d in done) problems = RepairRecord.AddProblem(problems, Source, "cast", "cast.face", d);
+        foreach (var f in left) problems = RepairRecord.AddProblem(problems, Source, "cast", "cast.face", $"{Summarize([f])} has no cast row (the reviewer gave none)", "open");
+        var stillLead = LeadFaceSmells(cast, counts);
+        foreach (var l in smell) problems = RepairRecord.AddProblem(problems, LeadFaceSource, "cast", "cast.face", $"the lead {l} has no face while a second lead has a prominent face{(stillLead.Contains(l) ? "" : " (settled by the reviewer)")}", stillLead.Contains(l) ? "open" : "repaired");
+        bool changed = done.Count > 0;
+        if (changed) uploadRow["entryCast"] = cast.ToJsonString();
+        uploadRow["entryProblems"] = problems;
+        return new Outcome(found, done, left, smell, changed);
+    }
+
+    /// <summary>The face's stills from cast.zip: its portrait and up to two candidate head shots (cast/portrait_&lt;face&gt;.jpg, cast/cand_hs_&lt;face&gt;_&lt;k&gt;.jpg); nothing when the zip holds none.</summary>
+    public static async Task<IReadOnlyList<byte[]>> StillsAsync(IJobSource src, int face, CancellationToken ct)
+    {
+        var res = new List<byte[]>();
+        if (await src.ReadAsync($"cast/portrait_{face}.jpg", ct) is { Length: > 0 } p) res.Add(p);
+        for (int k = 0; k < 4 && res.Count < 3; k++) if (await src.ReadAsync($"cast/cand_hs_{face}_{k}.jpg", ct) is { Length: > 0 } b) res.Add(b);
+        return res;
+    }
+
     /// <summary>One reviewer call per uncast face (stills: the face's picture bytes when known). Faces with no usable answer stay in <paramref name="left"/>.</summary>
     public static async Task<(List<string> Done, List<Face> Left)> ReviewAsync(Func<string, IReadOnlyList<byte[]>, Task<JsonObject?>> ask, JsonArray cast, IReadOnlyList<Face> faces, IReadOnlyList<string> unassigned,
         Func<Face, IReadOnlyList<byte[]>>? stills = null)
