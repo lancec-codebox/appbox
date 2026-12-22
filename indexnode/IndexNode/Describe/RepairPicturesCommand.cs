@@ -108,8 +108,12 @@ public static class RepairPicturesCommand
         return 0;
     }
 
+    /// <summary>Covers applied by the last <see cref="RunAsync"/> (for the prominent-faces swap chain).</summary>
+    public static int LastApplied;
+
     public static async Task<int> RunAsync(Args a)
     {
+        LastApplied = 0;
         var ct = CancellationToken.None;
         bool dry = a.Has("dry-run") || a.Has("dry");
         if (!a.Has("landscape")) throw new ArgumentException("describe repair-pictures needs --landscape (the only repair this build has)");
@@ -165,6 +169,7 @@ public static class RepairPicturesCommand
             catch (Exception e) { failed++; Console.WriteLine($"{id}: FAILED {RepairFacesCommand.Redact(e.Message)}"); }
         }
         if (outDir != null) await File.WriteAllTextAsync(Path.Combine(outDir, "landscape.repair.json"), new JsonObject { ["seen"] = seen, ["landscape"] = landscape, ["portrait"] = portrait, ["noSource"] = noSource, ["noCover"] = noCover, ["failed"] = failed, ["entries"] = report }.ToJsonString(Roster.Pretty), ct);
+        LastApplied = applied;
         Console.WriteLine($"totals: {seen} entr(y/ies): {landscape} landscape ({noCover} without a cover), {portrait} portrait, {noSource} no source, {failed} failed, {applied} applied; {shown} before/after cover pair(s); store reads {store.Reads} (writes {store.Writes})");
         return failed == 0 ? 0 : 1;
     }

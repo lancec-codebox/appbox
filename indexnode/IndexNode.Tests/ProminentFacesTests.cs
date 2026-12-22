@@ -199,4 +199,21 @@ public class ProminentFacesTests
             Assert.Contains("open", (string)row["entryProblems"]!); Assert.Contains(ProminentFaces.LeadDecisionSource, (string)row["entryProblems"]!);
         }
     }
+
+    [Fact]
+    public void Dedupe_keeps_one_of_each_lead_face_row_and_the_counts_follow()
+    {
+        var p = (string?)null;
+        for (int k = 0; k < 3; k++) { p = RepairRecord.AddProblem(p, ProminentFaces.LeadFaceSource, "cast", "cast.face", "lead has no face", "open"); p = RepairRecord.AddProblem(p, ProminentFaces.LeadDecisionSource, "cast", "cast.face", "left", "open"); }
+        var d = JsonNode.Parse(ProminentFaces.DedupeLead(p)!)!;
+        Assert.Equal(2, d["problems"]!.AsArray().Count); Assert.Equal(2, (int)d["open"]!); Assert.Equal(2, (int)d["found"]!);
+    }
+
+    [Fact]
+    public void Cover_repaired_closes_the_open_entryCover_row()
+    {
+        var p = RepairRecord.AddProblem(null, ProminentFaces.LeadDecisionSource, "pictures", "entryCover", "cover not rebuilt", "open");
+        var d = JsonNode.Parse(ProminentFaces.CoverRepaired(p)!)!;
+        Assert.Equal("repaired", (string?)d["problems"]![0]!["status"]); Assert.Equal(0, (int)d["open"]!); Assert.Equal(1, (int)d["repaired"]!);
+    }
 }

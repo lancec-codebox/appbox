@@ -149,6 +149,35 @@ public static class ProminentFaces
 
     public const string LeadDecisionSource = "gate:lead-face";
 
+    /// <summary>Keeps one row per (source, status, what) of the check:lead-face / gate:lead-face rows (repeated passes stacked identical ones); found/open/repaired follow.</summary>
+    public static string? DedupeLead(string? problems)
+    {
+        if (string.IsNullOrWhiteSpace(problems) || JsonNode.Parse(problems) is not JsonObject o || o["problems"] is not JsonArray rows) return problems;
+        var seen = new HashSet<string>(); int dropOpen = 0, dropRep = 0;
+        foreach (var r in rows.OfType<JsonObject>().ToList())
+        {
+            var src = (string?)r["source"]; if (src != LeadFaceSource && src != LeadDecisionSource) continue;
+            if (seen.Add($"{src}|{(string?)r["status"]}|{(string?)r["what"]}")) continue;
+            rows.Remove(r); if ((string?)r["status"] == "repaired") dropRep++; else dropOpen++;
+        }
+        if (dropOpen + dropRep == 0) return problems;
+        void Sub(string k, int n) { if (n > 0 && o[k] is JsonValue v && v.TryGetValue<int>(out var x)) o[k] = Math.Max(0, x - n); }
+        Sub("found", dropOpen + dropRep); Sub("open", dropOpen); Sub("repaired", dropRep);
+        return o.ToJsonString(new System.Text.Json.JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
+    }
+
+    /// <summary>Marks the open gate:lead-face entryCover row repaired (the cover was rebuilt); counts follow. Returns the problems unchanged when there is none.</summary>
+    public static string? CoverRepaired(string? problems)
+    {
+        if (string.IsNullOrWhiteSpace(problems) || JsonNode.Parse(problems) is not JsonObject o || o["problems"] is not JsonArray rows) return problems;
+        int n = 0;
+        foreach (var r in rows.OfType<JsonObject>().Where(r => (string?)r["source"] == LeadDecisionSource && (string?)r["field"] == "entryCover" && (string?)r["status"] == "open")) { r["status"] = "repaired"; n++; }
+        if (n == 0) return problems;
+        if (o["open"] is JsonValue ov && ov.TryGetValue<int>(out var x)) o["open"] = Math.Max(0, x - n);
+        o["repaired"] = (o["repaired"] is JsonValue rv && rv.TryGetValue<int>(out var y) ? y : 0) + n;
+        return o.ToJsonString(new System.Text.Json.JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
+    }
+
     static string RowLine(JsonObject c) => $"{(string?)c["character"]?["en"]} | {(string?)c["character"]?["zh"] ?? "-"} | {(string?)c["role"]} | actor {((string?)c["actor"] is { Length: > 0 } a ? a : "-")} | faces {c["faces"]?.ToJsonString() ?? "[]"} | {(string?)c["who"]}";
     static bool HasFace(JsonObject c) => ((c["faces"] as JsonArray) ?? []).Any(x => x is JsonValue v && v.TryGetValue<int>(out var i) && i >= 0);
 
@@ -235,7 +264,7 @@ public static async Task<Outcome?> GateAsync(JsonObject uploadRow, IReadOnlyDict
         foreach (var l in smell) problems = RepairRecord.AddProblem(problems, LeadFaceSource, "cast", "cast.face", $"the lead {l} has no face while a second lead has a prominent face{(stillLead.Contains(l) ? "" : " (settled by the reviewer)")}", stillLead.Contains(l) ? "open" : "repaired");
         bool changed = done.Count > 0 || leadDone > 0;
         if (changed) uploadRow["entryCast"] = cast.ToJsonString();
-        uploadRow["entryProblems"] = problems;
+        uploadRow["entryProblems"] = DedupeLead(problems);
         return new Outcome(found, done, left, smell, changed);
     }
 

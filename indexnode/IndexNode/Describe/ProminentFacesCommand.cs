@@ -77,12 +77,26 @@ public static class ProminentFacesCommand
                     if (gate != null)
                     {
                         Console.WriteLine($"{raw}: gate: {ProminentFaces.Summarize(gate.Found)}; settled {gate.Done.Count} ({string.Join(" | ", gate.Done)}), left {gate.Left.Count}, lead without face {gate.LeadFace.Count}");
-                        if (!gate.Changed) Console.WriteLine($"{raw}: nothing written (the reviewer changed no cast row; entryVersion stays {full.Num("entryVersion")})");
+                        var origProblems = full.Str("entryProblems"); bool dupes = ProminentFaces.DedupeLead(origProblems) != origProblems;
+                        if (!gate.Changed && !dupes) Console.WriteLine($"{raw}: nothing written (the reviewer changed no cast row; entryVersion stays {full.Num("entryVersion")})");
                         else
                         {
+                            if (!gate.Changed) urow["entryProblems"] = ProminentFaces.DedupeLead(origProblems);   // only the stored duplicates go; nothing else changes
                             var props = LiveProps(urow, (int)(full.Num("entryVersion") ?? 0));
                             await table.MergeAsync(MediaTables.Upload, id, props, default); written++;
-                            Console.WriteLine($"{raw}: written (entryVersion {full.Num("entryVersion")} -> {props["entryVersion"]}; cast changed)");
+                            Console.WriteLine($"{raw}: written (entryVersion {full.Num("entryVersion")} -> {props["entryVersion"]}; cast {(gate.Changed ? "changed" : "unchanged, duplicate lead-face rows removed")})");
+                            if ((urow["entryProblems"]?.ToString() ?? "").Contains("roles swapped"))
+                            {   // the lead rows changed: re-cut the cover (repair-pictures --landscape; portrait entries are skipped by it) and clear the open entryCover row when it applied
+                                var rc = await RepairPicturesCommand.RunAsync(Args.Parse(["repair-pictures", "--landscape", id]));
+                                if (rc == 0 && RepairPicturesCommand.LastApplied > 0)
+                                {
+                                    var again = await table.GetAsync(MediaTables.Upload, id, ["entryProblems", "entryVersion"], default);
+                                    var np = ProminentFaces.CoverRepaired(again?.Str("entryProblems"));
+                                    await table.MergeAsync(MediaTables.Upload, id, new JsonObject { ["entryProblems"] = np, ["entryVersion"] = (again?.Num("entryVersion") ?? 0) + 1 }, default);
+                                    Console.WriteLine($"{raw}: cover rebuilt after the swap; entryCover row cleared");
+                                }
+                                else Console.WriteLine($"{raw}: swap: the cover was not rebuilt (repair-pictures applied {RepairPicturesCommand.LastApplied}; it only re-cuts landscape entries): the entryCover row stays open");
+                            }
                         }
                     }
                 }
