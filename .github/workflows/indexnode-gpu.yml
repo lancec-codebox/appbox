@@ -18,6 +18,8 @@ permissions:
 
 jobs:
   image:
+    # IndexNode releases from dhindex/appbox now (docs/releases-dhindex.md); this repository no longer publishes it
+    if: github.repository != 'lancec-codebox/appbox'
     runs-on: ubuntu-latest
     permissions:
       contents: read

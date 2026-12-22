@@ -112,7 +112,8 @@ jobs:
     # main only. A new host version publishes the APK as release indexnode-android-v<version>; a new plugin version replaces the assets of the rolling release indexnode-android-plugin;
     # a new page version (the ui-version meta tag of index.html) replaces ui.html and ui.json there.
     needs: build
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    # IndexNode releases from dhindex/appbox now (docs/releases-dhindex.md); this repository no longer publishes it
+    if: github.repository != 'lancec-codebox/appbox' && (github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch'))
     runs-on: ubuntu-latest
     permissions:
       contents: write
