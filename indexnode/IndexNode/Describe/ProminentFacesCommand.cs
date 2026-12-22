@@ -73,13 +73,17 @@ public static class ProminentFacesCommand
                     var full = await table.GetAsync(MediaTables.Upload, id, ["entryCast", "entryProblems", "entryVersion"], default) ?? throw new InvalidOperationException("no upload row");
                     var urow = new JsonObject { ["entryCast"] = full.Str("entryCast") ?? "[]", ["entryProblems"] = full.Str("entryProblems") };
                     var job = new StoreJob(store, paths, id);
-                    var gate = await ProminentFaces.GateAsync(urow, samples, (p, imgs) => gateRun!.FaceCallAsync(p, imgs, default), f => ProminentFaces.StillsAsync(job, f.Id, default).GetAwaiter().GetResult(), (p, imgs) => gateRun!.FaceCallAsync(p, imgs, default, "record_lead_face"));
+                    var gate = await ProminentFaces.GateAsync(urow, samples, (p, imgs) => gateRun!.FaceCallAsync(p, imgs, default), f => RepairFacesCommand.StillsAsync(store, paths, id, f.Id, default).GetAwaiter().GetResult(), async (p, imgs) => { var ans = await gateRun!.FaceCallAsync(p, imgs, default, "record_lead_face"); Console.WriteLine($"{raw}: lead reviewer answered {(ans == null ? "(nothing: the call failed)" : ans.ToJsonString())}; {imgs.Count} still(s)"); return ans; });
                     if (gate != null)
                     {
                         Console.WriteLine($"{raw}: gate: {ProminentFaces.Summarize(gate.Found)}; settled {gate.Done.Count} ({string.Join(" | ", gate.Done)}), left {gate.Left.Count}, lead without face {gate.LeadFace.Count}");
-                        var props = LiveProps(urow, (int)(full.Num("entryVersion") ?? 0));
-                        await table.MergeAsync(MediaTables.Upload, id, props, default); written++;
-                        Console.WriteLine($"{raw}: written (entryVersion {full.Num("entryVersion")} -> {props["entryVersion"]}; cast {(gate.Changed ? "changed" : "unchanged")})");
+                        if (!gate.Changed) Console.WriteLine($"{raw}: nothing written (the reviewer changed no cast row; entryVersion stays {full.Num("entryVersion")})");
+                        else
+                        {
+                            var props = LiveProps(urow, (int)(full.Num("entryVersion") ?? 0));
+                            await table.MergeAsync(MediaTables.Upload, id, props, default); written++;
+                            Console.WriteLine($"{raw}: written (entryVersion {full.Num("entryVersion")} -> {props["entryVersion"]}; cast changed)");
+                        }
                     }
                 }
                 report.Add(new JsonObject { ["id"] = raw, ["upload"] = id, ["stop"] = un.Count > 0 || smell.Count > 0, ["uncast"] = new JsonArray(un.Select(f => (JsonNode?)new JsonObject { ["face"] = f.Id, ["count"] = f.Count, ["rank"] = f.Rank, ["first"] = f.First, ["last"] = f.Last }).ToArray()), ["leadWithoutFace"] = new JsonArray(smell.Select(s => (JsonNode?)s).ToArray()), ["credits"] = new JsonArray(credits.Select(c => (JsonNode?)c).ToArray()) });

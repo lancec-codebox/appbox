@@ -119,6 +119,16 @@ public static class RepairFacesCommand
         return d;
     }
 
+    /// <summary>A face's stills for the reviewers: cast.zip's portrait and head shots, else the stored entry portrait.</summary>
+    internal static async Task<IReadOnlyList<byte[]>> StillsAsync(IStore store, Paths paths, string id, int face, CancellationToken ct)
+    {
+        var res = new List<byte[]>();
+        if (await ReadCastMemberAsync(store, paths, id, $"cast/portrait_{face}.jpg", ct) is { Length: > 0 } p) res.Add(p);
+        for (int k = 0; k < 4 && res.Count < 3; k++) if (await ReadCastMemberAsync(store, paths, id, $"cast/cand_hs_{face}_{k}.jpg", ct) is { Length: > 0 } b) res.Add(b);
+        if (res.Count == 0 && (await store.GetAsync(paths.Video(id, EntryPictures.PortraitBlob(face)), ct))?.Data is { Length: > 0 } d) res.Add(d);
+        return res;
+    }
+
     static async Task<byte[]?> ReadCastMemberAsync(IStore store, Paths paths, string id, string member, CancellationToken ct)
     {
         var blob = paths.Video(id, "cast.zip");
